@@ -1,5 +1,5 @@
-import { loadClientModule } from './compile.ts';
-import { loadSvelte, microtask } from './runtime.ts';
+import { loadClientComponent, loadClientModule } from './compile.ts';
+import { ensureDom, loadSvelte, microtask } from './runtime.ts';
 import type { TraceObservation, TraceValue } from '../types.ts';
 
 export type Scenario = {
@@ -937,6 +937,49 @@ export async function runSubscriberUpdate(): Promise<TraceObservation[]> {
   return trace;
 }
 
+export async function runOnMount(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  await ensureDom();
+  const api = await loadClientComponent<{
+    default: unknown;
+  }>(
+    `
+    <script>
+      import { onMount } from 'svelte';
+      let { log } = $props();
+      onMount(() => {
+        log.push('mount');
+        return () => log.push('clean');
+      });
+    </script>
+    <div></div>
+    `,
+    'on-mount'
+  );
+  const { mount, unmount, flushSync } = await loadSvelte();
+  const log: string[] = [];
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  let mounted = false;
+  let runs = 0;
+  let cleans = 0;
+  const snap = (): StateSnap => ({ mounted, runs, cleans });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  const instance = mount(api.default as never, { target, props: { log } });
+  flushSync();
+  if (log.join(',') !== 'mount') throw new Error(`onMount did not run: ${log.join(',')}`);
+  mounted = true;
+  runs = 1;
+  trace.push(step('Mount', snap()));
+  unmount(instance);
+  flushSync();
+  if (log.join(',') !== 'mount,clean') throw new Error(`onMount cleanup missed: ${log.join(',')}`);
+  mounted = false;
+  cleans = 1;
+  trace.push(step('Unmount', snap()));
+  return trace;
+}
+
 export const scenarios: Scenario[] = [
   { id: 'state-batch', family: 'state', run: runStateBatch },
   { id: 'state-equality', family: 'state', run: runStateEquality },
@@ -947,5 +990,6 @@ export const scenarios: Scenario[] = [
   { id: 'untrack', family: 'untrack', run: runUntrack },
   { id: 'create-subscriber', family: 'create-subscriber', run: runSubscriber },
   { id: 'create-subscriber-shared', family: 'create-subscriber', run: runSubscriberShared },
-  { id: 'create-subscriber-update', family: 'create-subscriber', run: runSubscriberUpdate }
+  { id: 'create-subscriber-update', family: 'create-subscriber', run: runSubscriberUpdate },
+  { id: 'on-mount', family: 'on-mount', run: runOnMount }
 ];

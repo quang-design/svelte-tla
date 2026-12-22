@@ -185,6 +185,14 @@ describe('negative', () => {
     expect(failed(conformFamilyId('create-subscriber', trace))).toBe(true);
   });
 
+  it('rejects onMount cleanup without a mount run', () => {
+    const trace: TraceObservation[] = [
+      { state: { mounted: false, runs: 0, cleans: 0 } },
+      { action: 'Unmount', state: { mounted: false, runs: 0, cleans: 1 } }
+    ];
+    expect(failed(conformFamilyId('on-mount', trace))).toBe(true);
+  });
+
   it('rejects a derived unread run', () => {
     const trace: TraceObservation[] = [
       {

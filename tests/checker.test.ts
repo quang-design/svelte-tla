@@ -3,13 +3,14 @@ import { checkFamilyId, rejectJavaChecker } from '../src/checker.ts';
 import { loadFamilies } from '../src/models.ts';
 
 describe('checker', () => {
-  it('loads five families', () => {
+  it('loads six families', () => {
     expect(loadFamilies().map((family) => family.id)).toEqual([
       'state',
       'derived',
       'effect',
       'untrack',
-      'create-subscriber'
+      'create-subscriber',
+      'on-mount'
     ]);
   });
 

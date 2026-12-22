@@ -16,3 +16,12 @@ export async function loadSvelte() {
 export async function microtask(): Promise<void> {
   await Promise.resolve();
 }
+
+let domReady = false;
+
+export async function ensureDom(): Promise<void> {
+  if (domReady && typeof document !== 'undefined') return;
+  const { GlobalRegistrator } = await import('@happy-dom/global-registrator');
+  GlobalRegistrator.register();
+  domReady = true;
+}

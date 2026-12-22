@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "MountRunsOnce",
+    "find": "/\\ runs' = runs + 1",
+    "replace": "/\\ runs' = runs"
+  },
+  {
+    "invariant": "CleanOnUnmount",
+    "find": "/\\ cleans' = cleans + 1",
+    "replace": "/\\ cleans' = cleans"
+  },
+  {
+    "invariant": "CleanupOnce",
+    "find": "Unmount ==\n  /\\ mounted\n  /\\ mounted' = FALSE\n  /\\ cleans' = cleans + 1",
+    "replace": "Unmount ==\n  /\\ mounted\n  /\\ mounted' = FALSE\n  /\\ cleans' = cleans + 2"
+  }
+]

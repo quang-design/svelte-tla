@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ModelFamily } from './types.ts';
 
-const FAMILY_IDS = ['state', 'derived', 'effect', 'untrack', 'create-subscriber'] as const;
+const FAMILY_IDS = ['state', 'derived', 'effect', 'untrack', 'create-subscriber', 'on-mount'] as const;
 
 export type FamilyId = (typeof FAMILY_IDS)[number];
 
