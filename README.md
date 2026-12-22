@@ -10,8 +10,10 @@ Read skills/svelte-tla/SKILL.md and check this Svelte 5 repo.
 
 ## Install
 
+This checkout is `0.0.1`. The npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder, so install from this repo or a packed tarball.
+
 ```sh
-bun add -d svelte-tla svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.0.1.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 

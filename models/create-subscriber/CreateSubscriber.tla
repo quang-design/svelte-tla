@@ -28,7 +28,7 @@ AddReader ==
   /\ ~pendingStop
   /\ readers' = readers + 1
   /\ started' = TRUE
-  /\ starts' = IF started THEN starts ELSE 1
+  /\ starts' = IF started THEN starts ELSE starts + 1
   /\ runs' = runs + 1
   /\ dirty' = FALSE
   /\ pendingStop' = FALSE
@@ -87,7 +87,7 @@ TypeOK ==
   /\ untracked \in BOOLEAN
 
 StartOnTrack ==
-  runs > 0 => starts = 1
+  readers > 0 => started
 
 NoStartUntilTrack ==
   starts = 0 => ~started

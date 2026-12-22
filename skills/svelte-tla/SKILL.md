@@ -9,8 +9,10 @@ Use this skill mid-task when a Svelte 5 change touches `$state`, `$derived`, `$e
 
 ## Install
 
+Install from this checkout or a packed `svelte-tla-0.0.1.tgz`. Do not `bun add svelte-tla` from npm: that name currently resolves to an unrelated `0.0.0` placeholder.
+
 ```sh
-bun add -d svelte-tla svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.0.1.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ```
 
@@ -78,7 +80,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | create-subscriber | `createSubscriber` | StartOnTrack, NoStartUntilTrack, SharedStart, StopAfterLast, PendingStopIdle, UpdateDirties |
 | on-mount | `onMount` and its cleanup | MountRunsOnce, CleanOnUnmount, CleanupOnce |
 
-SYNC_COMMIT: aa99286284c8eb2865db3cbf10c7b7b77b65f5a8
+SYNC_COMMIT: pending-local
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 

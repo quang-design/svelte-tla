@@ -6,13 +6,18 @@
   },
   {
     "invariant": "SharedStart",
-    "find": "/\\ starts' = IF started THEN starts ELSE 1",
+    "find": "/\\ starts' = IF started THEN starts ELSE starts + 1",
     "replace": "/\\ starts' = starts + 1"
   },
   {
-    "invariant": "StopAfterLast",
-    "find": "DropReader ==\n  /\\ readers > 0\n  /\\ readers' = readers - 1\n  /\\ pendingStop' = (readers = 1)\n  /\\ dirty' = IF readers = 1 THEN FALSE ELSE dirty\n  /\\ UNCHANGED <<starts, stops, value, runs, started, untracked>>",
-    "replace": "DropReader ==\n  /\\ readers > 0\n  /\\ readers' = readers\n  /\\ pendingStop' = FALSE\n  /\\ dirty' = FALSE\n  /\\ started' = FALSE\n  /\\ UNCHANGED <<starts, stops, value, runs, untracked>>"
+    "invariant": "StartOnTrack",
+    "find": "  /\\ readers' = readers + 1\n  /\\ started' = TRUE",
+    "replace": "  /\\ readers' = readers + 1\n  /\\ started' = FALSE"
+  },
+  {
+    "invariant": "PendingStopIdle",
+    "find": "  /\\ pendingStop' = (readers = 1)",
+    "replace": "  /\\ pendingStop' = TRUE"
   },
   {
     "invariant": "UpdateDirties",

@@ -1,5 +1,20 @@
 [
   {
+    "invariant": "CleanSeesLatest",
+    "find": "/\\ lastT' = tracked\n  /\\ lastI' = ignored",
+    "replace": "/\\ lastT' = 0\n  /\\ lastI' = ignored"
+  },
+  {
+    "invariant": "FlushSeesIgnored",
+    "find": "/\\ lastT' = tracked\n  /\\ lastI' = ignored",
+    "replace": "/\\ lastT' = tracked\n  /\\ lastI' = 0"
+  },
+  {
+    "invariant": "UnreadZero",
+    "find": "  /\\ dirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ UNCHANGED <<ignored, runs, lastT, lastI, read>>",
+    "replace": "  /\\ dirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ runs' = 1\n  /\\ UNCHANGED <<ignored, lastT, lastI, read>>"
+  },
+  {
     "invariant": "IgnoredDoesNotSubscribe",
     "find": "/\\ cleanAtIgnored' = ~dirty\n  /\\ UNCHANGED <<tracked, runs, dirty, lastT, lastI, read>>",
     "replace": "/\\ cleanAtIgnored' = ~dirty\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<tracked, runs, lastT, lastI, read>>"

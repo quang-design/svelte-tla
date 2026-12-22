@@ -13,6 +13,7 @@ describe('mutants', () => {
         const verdict = checkMutant(family.id, mutant);
         expect(verdict.status).toBe('invariant');
         expect(verdict.exit).toBe(12);
+        expect(verdict.name).toBe(mutant.invariant);
       });
     }
   }

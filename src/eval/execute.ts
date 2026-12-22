@@ -52,18 +52,88 @@ async function mountFile(
     document.body.appendChild(target);
     const instance = mount(mod.default as never, { target, props });
     flushSync();
+    if (file.endsWith('code-block.svelte')) {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      flushSync();
+    }
     const html = target.innerHTML;
+    const behavior = observe(file, target, flushSync);
     unmount(instance);
     flushSync();
     return {
       file,
-      status: 'executed',
-      notes: `mounted ${html.length} chars, unmounted ${target.innerHTML.length} chars`
+      status: behavior.ok ? 'executed' : 'unsupported',
+      notes: `${behavior.notes}; mounted ${html.length} chars, unmounted ${target.innerHTML.length} chars`
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { file, status: 'unsupported', notes: message };
   }
+}
+
+function observe(
+  file: string,
+  target: HTMLElement,
+  flushSync: () => void
+): { ok: boolean; notes: string } {
+  const text = target.textContent ?? '';
+  if (file.endsWith('Minesweeper.svelte')) {
+    const cell = target.querySelector('button[aria-label*="Row 1 column 1"]') as HTMLButtonElement | null;
+    cell?.click();
+    flushSync();
+    const revealed = [...target.querySelectorAll('button')].filter((button) => {
+      const label = button.getAttribute('aria-label') ?? '';
+      return label.includes('Row') && !label.includes('hidden');
+    }).length;
+    return { ok: revealed >= 1, notes: `first click revealed ${revealed} cells` };
+  }
+  if (file.endsWith('status-bar.svelte')) {
+    const time = text.match(/\d{2}:\d{2}:\d{2}/)?.[0];
+    return { ok: Boolean(time) && !text.includes('--:--:--'), notes: `onMount clock ${time ?? 'missing'}` };
+  }
+  if (file.endsWith('subscribe.svelte')) {
+    const input = target.querySelector('#subscribe-email') as HTMLInputElement | null;
+    if (input) {
+      input.value = 'a@b.c';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    return { ok: input?.value === 'a@b.c', notes: `email bind ${input?.value ?? 'missing'}` };
+  }
+  if (file.endsWith('editable-text.svelte')) {
+    const edit = [...target.querySelectorAll('button')].find((button) => (button.textContent ?? '').includes('Edit'));
+    edit?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    const box = target.querySelector('[contenteditable="true"]');
+    return {
+      ok: Boolean(box) && (target.textContent ?? '').includes('Done'),
+      notes: box ? 'edit toggle opened contenteditable' : 'edit toggle missed'
+    };
+  }
+  if (file.endsWith('code-block.svelte')) {
+    return { ok: target.innerHTML.includes('shiki') || text.includes('const x'), notes: 'highlight painted or source visible' };
+  }
+  if (file.endsWith('text-editor.svelte')) {
+    return { ok: text.includes('hello'), notes: 'untrack seed visible' };
+  }
+  if (file.endsWith('nav-bar.svelte')) {
+    const inputs = [...target.querySelectorAll('input[type="search"]')] as HTMLInputElement[];
+    const first = inputs[0];
+    if (first) {
+      first.value = 'svelte';
+      first.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    return { ok: first?.value === 'svelte', notes: `search inputs ${inputs.length}` };
+  }
+  if (file.endsWith('+page.svelte')) {
+    return { ok: Boolean(target.querySelector('section')), notes: 'feed section mounted' };
+  }
+  if (file.endsWith('carousel.svelte')) {
+    return { ok: Boolean(target.querySelector('[data-slot="carousel"]')), notes: 'carousel region mounted' };
+  }
+  return { ok: true, notes: 'mounted' };
 }
 
 async function runHowTo(checkout: string): Promise<ExecuteResult[]> {

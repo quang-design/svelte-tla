@@ -1,5 +1,10 @@
 [
   {
+    "invariant": "CleanSeesValue",
+    "find": "/\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes",
+    "replace": "/\\ seen' = 0\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes"
+  },
+  {
     "invariant": "PendingMeansChange",
     "find": "THEN /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>",
     "replace": "THEN /\\ pending' = TRUE /\\ justFlushed' = FALSE /\\ UNCHANGED <<value, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>"
@@ -11,8 +16,8 @@
   },
   {
     "invariant": "FlushDrains",
-    "find": "/\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1",
-    "replace": "/\\ pending' = TRUE\n            /\\ effectRuns' = effectRuns + 1"
+    "find": "  /\\ IF pending \\/ effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites>>",
+    "replace": "  /\\ IF pending\n       THEN /\\ pending' = TRUE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ UNCHANGED <<value, writes, nanWrites, seenWrites>>\n       ELSE IF effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites>>"
   },
   {
     "invariant": "BatchOnce",

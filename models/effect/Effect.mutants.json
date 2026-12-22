@@ -1,5 +1,25 @@
 [
   {
+    "invariant": "PreMatchesEffect",
+    "find": "       THEN /\\ effectRuns' = 1\n            /\\ UNCHANGED <<preRuns, preCleans, effectCleans>>",
+    "replace": "       THEN /\\ effectRuns' = 1\n            /\\ preRuns' = 2\n            /\\ UNCHANGED <<preCleans, effectCleans>>"
+  },
+  {
+    "invariant": "DestroyCleans",
+    "find": "       ELSE /\\ preCleans' = preCleans + 1\n            /\\ effectCleans' = effectCleans + 1",
+    "replace": "       ELSE UNCHANGED <<preCleans, effectCleans>>"
+  },
+  {
+    "invariant": "LiveCleans",
+    "find": "       ELSE /\\ preCleans' = preCleans + 1\n            /\\ preRuns' = preRuns + 1\n            /\\ effectCleans' = effectCleans + 1\n            /\\ effectRuns' = effectRuns + 1",
+    "replace": "       ELSE /\\ preCleans' = preCleans + 2\n            /\\ preRuns' = preRuns + 1\n            /\\ effectCleans' = effectCleans + 2\n            /\\ effectRuns' = effectRuns + 1"
+  },
+  {
+    "invariant": "LastDepsValue",
+    "find": "  /\\ lastN' = n\n  /\\ order' = 1",
+    "replace": "  /\\ lastN' = 0\n  /\\ order' = 1"
+  },
+  {
     "invariant": "OrderPreThenEffect",
     "find": "/\\ order' = 1",
     "replace": "/\\ order' = 2"

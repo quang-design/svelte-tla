@@ -1,5 +1,15 @@
 [
   {
+    "invariant": "CacheHit",
+    "find": "ELSE UNCHANGED <<runCount, cached, dirty, read>>",
+    "replace": "ELSE /\\ cached' = 0 /\\ UNCHANGED <<runCount, dirty, read>>"
+  },
+  {
+    "invariant": "SameGeneration",
+    "find": "/\\ cGen' = aGen\n  /\\ sinkGen' = aGen",
+    "replace": "/\\ cGen' = 0\n  /\\ sinkGen' = aGen"
+  },
+  {
     "invariant": "UnreadZero",
     "find": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ UNCHANGED <<runCount, cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>",
     "replace": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ runCount' = runCount + 1\n  /\\ UNCHANGED <<cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>"
