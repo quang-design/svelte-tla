@@ -10,7 +10,6 @@ type Detector = {
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const CANCEL_NAMES = /^(cancelled|canceled|stale|aborted|ignore|ignored|token|generation|gen|seq|alive)$/i;
 const MUTATING_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
-const LOCAL_ARRAY_MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse']);
 const STATEMENT_MUTATORS = new Set(['set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
 const IMMEDIATE_METHODS = new Set(['map', 'filter', 'forEach', 'reduce', 'reduceRight', 'flatMap', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'from']);
 
@@ -42,6 +41,42 @@ function asNode(value: unknown): AstNode | undefined {
 
 function identName(node: AstNode | undefined): string | undefined {
   return node?.type === 'Identifier' && typeof node.name === 'string' ? node.name : undefined;
+}
+
+function collectPatternNames(node: AstNode | undefined, names: string[]): void {
+  if (!node) return;
+  if (node.type === 'Identifier' && typeof node.name === 'string') {
+    names.push(node.name);
+    return;
+  }
+  if (node.type === 'AssignmentPattern') {
+    collectPatternNames(asNode(node.left), names);
+    return;
+  }
+  if (node.type === 'RestElement') {
+    collectPatternNames(asNode(node.argument), names);
+    return;
+  }
+  if (node.type === 'ObjectPattern') {
+    const props = Array.isArray(node.properties) ? node.properties : [];
+    for (const item of props) {
+      const prop = asNode(item);
+      if (!prop) continue;
+      if (prop.type === 'RestElement') collectPatternNames(prop, names);
+      else collectPatternNames(asNode(prop.value), names);
+    }
+    return;
+  }
+  if (node.type === 'ArrayPattern') {
+    const elements = Array.isArray(node.elements) ? node.elements : [];
+    for (const item of elements) collectPatternNames(asNode(item), names);
+  }
+}
+
+function patternNames(node: AstNode | undefined): string[] {
+  const names: string[] = [];
+  collectPatternNames(node, names);
+  return names;
 }
 
 function calleeName(node: AstNode | undefined): string | undefined {
@@ -140,13 +175,7 @@ function collectBindings(program: AstNode): { states: Set<string>; derived: Set<
     if (node.type !== 'VariableDeclarator') return;
     const id = asNode(node.id);
     const init = asNode(node.init);
-    const names: string[] = [];
-    if (id?.type === 'Identifier' && typeof id.name === 'string') names.push(id.name);
-    if (id?.type === 'ObjectPattern' || id?.type === 'ArrayPattern') {
-      walkAst(id, (part) => {
-        if (part.type === 'Identifier' && typeof part.name === 'string') names.push(part.name);
-      });
-    }
+    const names = patternNames(id);
     const initName = calleeName(init?.type === 'CallExpression' ? asNode(init.callee) : undefined);
     for (const name of names) {
       if (initName === '$state' || initName === '$state.raw') {
@@ -297,30 +326,30 @@ function referencedNames(node: AstNode): Set<string> {
 
 function localsDeclaredIn(fn: AstNode): Set<string> {
   const names = new Set<string>();
-  const params = Array.isArray(fn.params) ? fn.params : [];
-  for (const param of params) {
-    const node = asNode(param);
-    if (node) walkAst(node, (part) => {
-      if (part.type === 'Identifier' && typeof part.name === 'string') names.add(part.name);
-    });
-  }
+  const addParams = (node: AstNode): void => {
+    const params = Array.isArray(node.params) ? node.params : [];
+    for (const param of params) {
+      for (const name of patternNames(asNode(param))) names.add(name);
+    }
+  };
+  addParams(fn);
   walkAst(fn, (part) => {
+    if (part !== fn && FUNCTION_TYPES.has(part.type)) addParams(part);
     if (part.type === 'VariableDeclarator') {
-      const id = asNode(part.id);
-      if (id) walkAst(id, (inner) => {
-        if (inner.type === 'Identifier' && typeof inner.name === 'string') names.add(inner.name);
-      });
+      for (const name of patternNames(asNode(part.id))) names.add(name);
     }
   });
   return names;
 }
 
-function snapshotsReactive(fn: AstNode, reactive: Set<string>): boolean {
+function snapshotsReactive(fn: AstNode, reactive: Set<string>, cleanupNames: Set<string>): boolean {
   const body = asNode(fn.body);
   if (!body) return false;
   let snap = false;
   walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
     if (node.type !== 'VariableDeclarator') return;
+    const idNames = patternNames(asNode(node.id));
+    if (!idNames.some((name) => cleanupNames.has(name))) return;
     const init = asNode(node.init);
     if (!init) return;
     const names = referencedNames(init);
@@ -368,10 +397,69 @@ function expressionStatementCalls(fn: AstNode): Set<AstNode> {
   return calls;
 }
 
+const TEMP_METHODS = new Set([
+  'split',
+  'filter',
+  'map',
+  'slice',
+  'concat',
+  'flat',
+  'flatMap',
+  'toReversed',
+  'toSorted',
+  'toSpliced',
+  'with'
+]);
+
+const BUILDER_CONSTRUCTORS = new Set(['Set', 'Map', 'SvelteSet', 'SvelteMap']);
+
+function isBuilderInit(node: AstNode | undefined): boolean {
+  if (!node) return false;
+  if (node.type === 'ArrayExpression' || node.type === 'ObjectExpression') return true;
+  if (node.type === 'NewExpression' && BUILDER_CONSTRUCTORS.has(identName(asNode(node.callee)) ?? '')) return true;
+  if (node.type === 'CallExpression') {
+    const callee = asNode(node.callee);
+    if (calleeName(callee) === 'Array.from') return true;
+    if (callee?.type === 'MemberExpression') {
+      const method = identName(asNode(callee.property));
+      if (method && TEMP_METHODS.has(method)) return true;
+    }
+  }
+  return false;
+}
+
+function builderLocals(fn: AstNode): Set<string> {
+  const names = new Set<string>();
+  walkAst(fn, (part) => {
+    if (part.type === 'VariableDeclarator' && isBuilderInit(asNode(part.init))) {
+      for (const name of patternNames(asNode(part.id))) names.add(name);
+    }
+    if (part.type !== 'CallExpression') return;
+    const callee = asNode(part.callee);
+    const method = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : undefined;
+    if (method !== 'reduce' && method !== 'reduceRight') return;
+    const args = Array.isArray(part.arguments) ? part.arguments : [];
+    const callback = asNode(args[0]);
+    if (!callback || !FUNCTION_TYPES.has(callback.type)) return;
+    const params = Array.isArray(callback.params) ? callback.params : [];
+    for (const name of patternNames(asNode(params[0]))) names.add(name);
+  });
+  return names;
+}
+
+function objectIsLocalOrTemp(node: AstNode | undefined, locals: Set<string>): boolean {
+  if (!node) return false;
+  if (node.type === 'Identifier' && typeof node.name === 'string') return locals.has(node.name);
+  if (node.type === 'ArrayExpression' || node.type === 'ObjectExpression') return true;
+  if (node.type === 'ChainExpression') return objectIsLocalOrTemp(asNode(node.expression), locals);
+  if (node.type === 'MemberExpression') return objectIsLocalOrTemp(asNode(node.object), locals);
+  if (node.type === 'CallExpression') return isBuilderInit(node);
+  return false;
+}
+
 function receiverIsLocal(callee: AstNode, locals: Set<string>): boolean {
   if (callee.type !== 'MemberExpression') return false;
-  const names = targetNames(asNode(callee.object));
-  return names.length > 0 && names.every((name) => locals.has(name));
+  return objectIsLocalOrTemp(asNode(callee.object), locals);
 }
 
 function localFunction(scope: AstNode, name: string): AstNode | undefined {
@@ -426,12 +514,13 @@ function walkDerivedImmediate(fn: AstNode, visit: (node: AstNode) => void, seen 
 
 function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
   const locals = localsDeclaredIn(fn);
+  const builders = builderLocals(fn);
   const statementCalls = expressionStatementCalls(fn);
   let found = false;
   walkDerivedImmediate(fn, (node) => {
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
-      if (target?.type === 'MemberExpression') found = true;
+      if (target?.type === 'MemberExpression' && !objectIsLocalOrTemp(asNode(target.object), builders)) found = true;
       for (const name of targetNames(target)) {
         if (outer.has(name) || !locals.has(name)) found = true;
       }
@@ -441,9 +530,9 @@ function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
       if (callee?.type === 'MemberExpression') {
         const method = identName(asNode(callee.property));
         if (method && MUTATING_METHODS.has(method)) {
-          const localArray = LOCAL_ARRAY_MUTATORS.has(method) && receiverIsLocal(callee, locals);
+          const localReceiver = receiverIsLocal(callee, builders);
           const unusedBuilder = STATEMENT_MUTATORS.has(method) && !statementCalls.has(node);
-          if (!localArray && !unusedBuilder) found = true;
+          if (!localReceiver && !unusedBuilder) found = true;
         }
       }
       const name = calleeName(callee);
@@ -545,7 +634,7 @@ function detectCleanupStaleRef(file: ParsedFile): HazardFinding[] {
       for (const cleanup of cleanupFunctions(fn, program)) {
         const refs = [...referencedNames(cleanup)].filter((name) => mutable.has(name) && !locals.has(name));
         if (refs.length === 0) continue;
-        const live = !snapshotsReactive(fn, reactive);
+        const live = !snapshotsReactive(fn, reactive, new Set(refs));
         findings.push(
           finding(
             file,
@@ -812,22 +901,6 @@ function loadFunctions(program: AstNode): AstNode[] {
   return found;
 }
 
-function loadTracksDeps(fn: AstNode): boolean {
-  let tracked = false;
-  walkAst(fn, (node) => {
-    if (node.type === 'CallExpression') {
-      const name = calleeName(asNode(node.callee));
-      if (name === 'fetch' || name === 'depends' || name?.endsWith('.fetch') || name?.endsWith('.depends')) tracked = true;
-    }
-    if (node.type === 'Identifier' && (node.name === 'url' || node.name === 'params' || node.name === 'route')) tracked = true;
-    if (node.type === 'MemberExpression') {
-      const object = identName(asNode(node.object));
-      if (object === 'url' || object === 'params' || object === 'route') tracked = true;
-    }
-  });
-  return tracked;
-}
-
 function moduleMutableNames(program: AstNode): Set<string> {
   const names = new Set<string>();
   const body = Array.isArray(program.body) ? program.body : [];
@@ -863,17 +936,14 @@ function detectKitStaleLoad(file: ParsedFile): HazardFinding[] {
     for (const fn of loadFunctions(program)) {
       const { reads, writes } = readsAndWrites(fn, mutable);
       const usesCache = [...reads, ...writes].length > 0;
-      const staleAsync = Boolean(fn.async) && !loadTracksDeps(fn);
-      if (!usesCache && !staleAsync) continue;
+      if (!usesCache) continue;
       findings.push(
         finding(
           file,
           fn,
           'kit-stale-load',
           'kit-load',
-          usesCache
-            ? 'load reads or writes module cache without depends, so invalidate can race'
-            : 'async load has no fetch, depends, url, params, or route dependency'
+          'load reads or writes module cache without depends, so invalidate can race'
         )
       );
     }
@@ -903,6 +973,7 @@ function writesNames(program: AstNode | undefined, names: Set<string>): boolean 
   if (!program || names.size === 0) return false;
   let found = false;
   const visit = (node: AstNode): void => {
+    if (node !== program && FUNCTION_TYPES.has(node.type)) return;
     const call = node.type === 'CallExpression' ? calleeName(asNode(node.callee)) : undefined;
     if (call === '$effect' || call === '$effect.pre' || call === '$effect.root' || call === '$derived' || call === '$derived.by') {
       return;

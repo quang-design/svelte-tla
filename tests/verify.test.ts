@@ -580,4 +580,127 @@ export async function load() {
     expect(hits).toHaveLength(1);
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
+
+  it('does not treat $props type names as reactive bindings', async () => {
+    const root = fixture({
+      'src/Typed.svelte': `<script lang="ts">
+  let { label }: { label?: string; value?: unknown } = $props();
+  const formatted = $derived.by(() => {
+    let value: unknown;
+    value = label;
+    return value;
+  });
+</script>
+<p>{formatted}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag $derived that pops a split temporary or sorts a filtered copy', async () => {
+    const root = fixture({
+      'src/Pop.svelte': `<script>
+  let file = $state({ target: 'a.svelte' });
+  let items = $state([{ n: 2 }, { n: 1 }]);
+  const language = $derived(file?.target?.split('.').pop() ?? 'svelte');
+  const ordered = $derived(items.filter((item) => item.n > 0).sort((a, b) => a.n - b.n));
+</script>
+<p>{language}{ordered.length}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag $derived that builds a local object or set', async () => {
+    const root = fixture({
+      'src/Build.svelte': `<script>
+  import { SvelteSet } from 'svelte/reactivity';
+  let items = $state(['a', 'b']);
+  const grouped = $derived.by(() => {
+    return items.reduce((acc, item) => {
+      if (!acc[item]) acc[item] = [];
+      acc[item].push(item);
+      return acc;
+    }, {});
+  });
+  const seen = $derived.by(() => {
+    const next = new SvelteSet();
+    for (const item of items) next.add(item);
+    return next;
+  });
+</script>
+<p>{Object.keys(grouped).length}{seen.size}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag an async load that only redirects or reads locals', async () => {
+    const root = fixture({
+      'src/routes/+page.server.ts': `import { redirect } from '@sveltejs/kit';
+
+export async function load({ locals }) {
+  if (!locals.user) redirect(303, '/login');
+  return { user: locals.user };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('still flags $derived that writes the DOM through a local element alias', async () => {
+    const root = fixture({
+      'src/Alias.svelte': `<script>
+  let mode = $state('dark');
+  let current = $derived.by(() => {
+    const htmlEl = document.documentElement;
+    htmlEl.classList.add(mode);
+    htmlEl.style.colorScheme = mode;
+    return mode;
+  });
+</script>
+<p>{current}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);
+  });
+
+  it('treats cleanup as live-ref when the effect snapshots an unrelated prop', async () => {
+    const root = fixture({
+      'src/Anim.svelte': `<script>
+  let { barCount = 1 } = $props();
+  let volumeAnimationId = 0;
+  $effect(() => {
+    const bands = barCount;
+    volumeAnimationId = bands;
+    return () => {
+      volumeAnimationId = 0;
+    };
+  });
+</script>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'effect-cleanup-stale-ref');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+  });
+
+  it('does not flag module $state in a .svelte.ts module that is only written from methods', async () => {
+    const root = fixture({
+      'src/keyboard.svelte.ts': `let isUsingKeyboard = $state(false);
+
+export class Keyboard {
+  set current(value: boolean) {
+    isUsingKeyboard = value;
+  }
+  get current() {
+    return isUsingKeyboard;
+  }
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'module-ssr-leak')).toHaveLength(0);
+  });
 });

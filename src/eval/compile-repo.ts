@@ -38,6 +38,14 @@ function isFile(path: string): boolean {
   }
 }
 
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function resolveFile(base: string): string | undefined {
   const candidates = [base];
   if (base.endsWith('.js')) {
@@ -158,17 +166,34 @@ export default { Dialog, Avatar };
     return href;
   }
 
+  function findLibDir(fromFile: string): string | undefined {
+    let dir = dirname(fromFile);
+    while (true) {
+      const nested = join(dir, 'src/lib');
+      if (isDirectory(nested)) return nested;
+      if (dir.endsWith('/src') && isDirectory(join(dir, 'lib'))) return join(dir, 'lib');
+      if (dir === checkout) break;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    const fallback = join(checkout, 'src/lib');
+    return isDirectory(fallback) ? fallback : undefined;
+  }
+
   function resolveSpecifier(fromFile: string, specifier: string, generate: CompileGenerate): string {
     if (specifier.startsWith('node:')) return specifier;
     if (specifier === 'svelte' || specifier.startsWith('svelte/')) {
       const href = installedHref(specifier);
       return href ?? stubHref(specifier);
     }
-    if (specifier.startsWith('$lib/')) {
-      const found = resolveFile(join(checkout, 'src/lib', specifier.slice(5)));
+    if (specifier.startsWith('$lib/') || specifier.startsWith('#lib/')) {
+      const lib = findLibDir(fromFile);
+      const found = lib ? resolveFile(join(lib, specifier.slice(5))) : undefined;
       if (!found) throw new Error(`missing $lib import ${specifier} from ${fromFile}`);
       return emit(found, generate);
     }
+    if (specifier.includes('$types')) return stubHref(specifier);
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
       const base = specifier.startsWith('/') ? specifier : join(dirname(fromFile), specifier);
       const found = resolveFile(base);
