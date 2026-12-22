@@ -45,6 +45,19 @@ describe('crosscheck', () => {
         `${row.family}: everystate=${row.everystate} distinct=${row.everystateDistinct} tla=${row.tla} distinct=${row.tlaDistinct}`
       );
     }
-    expect(rows.length).toBe(6);
+    expect(rows.length).toBe(loadFamilies().length);
+    expect(rows.map((row) => row.family)).toEqual(expect.arrayContaining([
+      'state-raw',
+      'props',
+      'on-destroy',
+      'context',
+      'attach',
+      'reactive-builtins',
+      'module-state',
+      'ssr'
+    ]));
+    for (const row of rows) {
+      expect(row.everystateDistinct).toBe(row.tlaDistinct);
+    }
   });
 });

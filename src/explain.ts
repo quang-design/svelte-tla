@@ -20,7 +20,36 @@ const API_TO_FAMILY: Record<string, string> = {
   createSubscriber: 'create-subscriber',
   'create-subscriber': 'create-subscriber',
   onMount: 'on-mount',
-  'on-mount': 'on-mount'
+  'on-mount': 'on-mount',
+  '$state.raw': 'state-raw',
+  '$state.snapshot': 'state-raw',
+  'state-raw': 'state-raw',
+  $props: 'props',
+  $bindable: 'props',
+  props: 'props',
+  onDestroy: 'on-destroy',
+  'on-destroy': 'on-destroy',
+  getContext: 'context',
+  setContext: 'context',
+  hasContext: 'context',
+  context: 'context',
+  '{@attach}': 'attach',
+  '@attach': 'attach',
+  createAttachmentKey: 'attach',
+  attach: 'attach',
+  SvelteMap: 'reactive-builtins',
+  SvelteSet: 'reactive-builtins',
+  SvelteURL: 'reactive-builtins',
+  SvelteDate: 'reactive-builtins',
+  'reactive-builtins': 'reactive-builtins',
+  compileModule: 'module-state',
+  'module-state': 'module-state',
+  '.svelte.js': 'module-state',
+  '.svelte.ts': 'module-state',
+  render: 'ssr',
+  'svelte/server': 'ssr',
+  ssr: 'ssr',
+  '$derived.by': 'derived'
 };
 
 const SUMMARIES: Record<string, string> = {
@@ -29,7 +58,15 @@ const SUMMARIES: Record<string, string> = {
   effect: '$effect.pre before $effect, cleanup order, destroy, and last-run deps.',
   untrack: 'untrack reads do not subscribe; a later tracked run still sees the latest ignored value.',
   'create-subscriber': 'createSubscriber starts on a tracked read and stops after the last reader.',
-  'on-mount': 'onMount runs after mount. A returned cleanup runs on unmount.'
+  'on-mount': 'onMount runs after mount. A returned cleanup runs on unmount.',
+  'state-raw': '$state.raw skips the proxy. Nested writes stay silent until the binding is replaced. $state.snapshot clones.',
+  props: '$props flow down. $bindable writes flow back. A plain prop write stays local until the parent writes.',
+  'on-destroy': 'onDestroy runs on unmount after the onMount cleanup.',
+  context: 'setContext is visible to descendants. A child setContext overrides the parent for that child.',
+  attach: '{@attach} runs on mount, reruns after cleanup when deps change, and cleans up on unmount.',
+  'reactive-builtins': 'SvelteMap, SvelteSet, SvelteURL, and SvelteDate mutations retrigger readers.',
+  'module-state': 'compileModule makes module $state and class field $state reactive across readers.',
+  ssr: 'render() skips $effect and onMount. onDestroy runs. Module $state leaks across renders.'
 };
 
 export function explainKey(key: string): ExplainRecord | undefined {

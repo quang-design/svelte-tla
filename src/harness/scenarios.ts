@@ -1,5 +1,6 @@
 import { loadClientComponent, loadClientModule } from './compile.ts';
 import { ensureDom, loadSvelte, microtask } from './runtime.ts';
+import { svelte5Scenarios } from './svelte5-scenarios.ts';
 import type { TraceObservation, TraceValue } from '../types.ts';
 
 export type Scenario = {
@@ -1761,5 +1762,6 @@ export const scenarios: Scenario[] = [
   { id: 'effect-inner', family: 'effect', run: runEffectInner },
   { id: 'untrack-derived', family: 'untrack', run: runUntrackDerived },
   { id: 'create-subscriber-reenter', family: 'create-subscriber', run: runSubscriberReenter },
-  { id: 'on-mount-async', family: 'on-mount', run: runOnMountAsync }
+  { id: 'on-mount-async', family: 'on-mount', run: runOnMountAsync },
+  ...svelte5Scenarios
 ];

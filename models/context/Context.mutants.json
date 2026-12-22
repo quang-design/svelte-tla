@@ -1,0 +1,27 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ parentVal = Unset\n  /\\ override = FALSE",
+    "replace": "/\\ parentVal = 99\n  /\\ override = FALSE"
+  },
+  {
+    "invariant": "ChildSeesParent",
+    "find": "/\\ got' = IF o THEN OverrideVal ELSE parentVal",
+    "replace": "/\\ got' = IF o THEN OverrideVal ELSE Unset"
+  },
+  {
+    "invariant": "OverrideWins",
+    "find": "/\\ got' = IF o THEN OverrideVal ELSE parentVal",
+    "replace": "/\\ got' = parentVal"
+  },
+  {
+    "invariant": "HasMatchesGet",
+    "find": "/\\ has' = (o \\/ parentVal /= Unset)",
+    "replace": "/\\ has' = TRUE"
+  },
+  {
+    "invariant": "MissingIsUnset",
+    "find": "/\\ has' = (o \\/ parentVal /= Unset)\n  /\\ got' = IF o THEN OverrideVal ELSE parentVal",
+    "replace": "/\\ has' = TRUE\n  /\\ got' = IF o THEN OverrideVal ELSE IF parentVal = Unset THEN 0 ELSE parentVal"
+  }
+]

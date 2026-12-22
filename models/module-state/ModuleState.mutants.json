@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ moduleN = 0\n  /\\ classN = 0",
+    "replace": "/\\ moduleN = 99\n  /\\ classN = 0"
+  },
+  {
+    "invariant": "ModuleCleanSees",
+    "find": "THEN /\\ seenM' = moduleN\n            /\\ pendingM' = FALSE",
+    "replace": "THEN /\\ seenM' = 0\n            /\\ pendingM' = FALSE"
+  },
+  {
+    "invariant": "ClassCleanSees",
+    "find": "THEN /\\ seenC' = classN\n            /\\ pendingC' = FALSE",
+    "replace": "THEN /\\ seenC' = 0\n            /\\ pendingC' = FALSE"
+  }
+]

@@ -2,6 +2,16 @@ import { conformFamily } from '../checker.ts';
 import { loadFamily } from '../models.ts';
 import type { CheckVerdict, TraceObservation, TraceValue } from '../types.ts';
 import { loadClientComponent, loadClientModule } from './compile.ts';
+import {
+  fuzzAttach,
+  fuzzContext,
+  fuzzModuleState,
+  fuzzOnDestroy,
+  fuzzProps,
+  fuzzReactiveBuiltins,
+  fuzzSsr,
+  fuzzStateRaw
+} from './svelte5-fuzz.ts';
 import { ensureDom, loadSvelte, microtask } from './runtime.ts';
 
 export type FuzzResult = {
@@ -702,7 +712,15 @@ const runners: Record<string, (seed: number, steps: number) => Promise<TraceObse
   effect: fuzzEffect,
   untrack: fuzzUntrack,
   'create-subscriber': fuzzSubscriber,
-  'on-mount': fuzzOnMount
+  'on-mount': fuzzOnMount,
+  'state-raw': fuzzStateRaw,
+  props: fuzzProps,
+  'on-destroy': fuzzOnDestroy,
+  context: fuzzContext,
+  attach: fuzzAttach,
+  'reactive-builtins': fuzzReactiveBuiltins,
+  'module-state': fuzzModuleState,
+  ssr: fuzzSsr
 };
 
 export async function fuzzFamily(familyId: string, seed: number, steps = 10): Promise<FuzzResult> {

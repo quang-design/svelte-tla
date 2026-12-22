@@ -1,0 +1,27 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ renders = 0\n  /\\ moduleN = 0",
+    "replace": "/\\ renders = 0\n  /\\ moduleN = 99"
+  },
+  {
+    "invariant": "EffectsSkip",
+    "find": "/\\ effectRuns = 0\n  /\\ mountRuns = 0",
+    "replace": "/\\ effectRuns = 1\n  /\\ mountRuns = 0"
+  },
+  {
+    "invariant": "MountSkip",
+    "find": "/\\ mountRuns = 0\n  /\\ destroyRuns = 0",
+    "replace": "/\\ mountRuns = 1\n  /\\ destroyRuns = 0"
+  },
+  {
+    "invariant": "DestroyEachRender",
+    "find": "/\\ destroyRuns' = destroyRuns + 1\n  /\\ wrote' = FALSE",
+    "replace": "/\\ destroyRuns' = destroyRuns\n  /\\ wrote' = FALSE"
+  },
+  {
+    "invariant": "LeakAcrossRenders",
+    "find": "/\\ lastBody' = moduleN\n  /\\ destroyRuns' = destroyRuns + 1",
+    "replace": "/\\ lastBody' = 0\n  /\\ destroyRuns' = destroyRuns + 1"
+  }
+]

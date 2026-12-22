@@ -1,11 +1,11 @@
 ---
 name: svelte-tla
-description: Check a Svelte 5 repo against bounded TLA+ models of $state, $derived, $effect, untrack, createSubscriber, and onMount. Use when you need find, explain, check, conform, or verify, or when a counterexample trace must be read in Svelte steps.
+description: Check a Svelte 5 repo against bounded TLA+ models of $state, $derived, $effect, untrack, createSubscriber, onMount, $state.raw, $props, onDestroy, context, attachments, reactive builtins, module state, and SSR. Use when you need find, explain, check, conform, or verify, or when a counterexample trace must be read in Svelte steps.
 ---
 
 # svelte-tla
 
-Use this skill mid-task when a Svelte 5 change touches `$state`, `$derived`, `$effect`, `untrack`, `createSubscriber`, or `onMount`. A pass is **checked at bounds**. Name the family, the `.cfg` constants, and what you did not run.
+Use this skill mid-task when a Svelte 5 change touches `$state`, `$state.raw`, `$derived`, `$effect`, `$props`, `untrack`, `createSubscriber`, `onMount`, `onDestroy`, context, `{@attach}`, reactive builtins, module `$state`, or `render()` from `svelte/server`. A pass is **checked at bounds**. Name the family, the `.cfg` constants, and what you did not run.
 
 ## Install
 
@@ -92,6 +92,14 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | untrack | `untrack` in `$effect` and `$derived` | IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero, DerivedUnreadZero, DerivedCleanSeesLatest, DerivedUnreadDirty |
 | create-subscriber | `createSubscriber` start/stop/update/re-entry | StartOnTrack, NoStartUntilTrack, SharedStart, PendingStopIdle, UpdateDirties, ReenterNoRestart |
 | on-mount | `onMount` sync cleanup and async Promise trap | CleanupOnce, KeptIffSyncMounted, CleanupBalance |
+| state-raw | `$state.raw`, proxied `$state`, `$state.snapshot` | DeepCleanSees, RawReplaceSees, RawMutateSilent, SnapFreshCopy |
+| props | `$props`, `$bindable` | BindSync, FlowDown, LocalHold |
+| on-destroy | `onDestroy` paired with `onMount` | DestroyBalance, CleanupPairs |
+| context | `setContext`, `getContext`, `hasContext` | ChildSeesParent, OverrideWins, HasMatchesGet, MissingIsUnset |
+| attach | `{@attach}`, `createAttachmentKey` | CleanSeesN, LiveCleans, DestroyCleans |
+| reactive-builtins | `SvelteMap`, `SvelteSet`, `SvelteURL`, `SvelteDate` | MapCleanSees, SetCleanSees, UrlCleanSees, DateCleanSees |
+| module-state | `.svelte.js` module `$state` and class fields | ModuleCleanSees, ClassCleanSees |
+| ssr | `render()` from `svelte/server` | EffectsSkip, MountSkip, DestroyEachRender, LeakAcrossRenders |
 
 Key Svelte citations (installed `svelte@5.59.2`):
 
@@ -109,4 +117,4 @@ Move `SYNC_COMMIT` forward only after you confirm the models still describe `sve
 
 ## Out of scope
 
-This skill does not model `$state.raw`, `$state.snapshot`, async runes, attachments, transitions, SSR, or SvelteKit.
+This skill does not model async runes, transitions, or SvelteKit.

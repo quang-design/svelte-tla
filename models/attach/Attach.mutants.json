@@ -1,0 +1,22 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ mounted = FALSE\n  /\\ n = 0",
+    "replace": "/\\ mounted = FALSE\n  /\\ n = 99"
+  },
+  {
+    "invariant": "CleanSeesN",
+    "find": "/\\ lastN' = n\n  /\\ UNCHANGED <<mounted, n>>",
+    "replace": "/\\ lastN' = 0\n  /\\ UNCHANGED <<mounted, n>>"
+  },
+  {
+    "invariant": "LiveCleans",
+    "find": "/\\ dirty' = FALSE\n  /\\ runs' = runs + 1\n  /\\ cleans' = cleans + 1\n  /\\ lastN' = n",
+    "replace": "/\\ dirty' = FALSE\n  /\\ runs' = runs + 1\n  /\\ cleans' = cleans\n  /\\ lastN' = n"
+  },
+  {
+    "invariant": "DestroyCleans",
+    "find": "/\\ cleans' = cleans + 1\n  /\\ UNCHANGED <<n, runs, lastN>>",
+    "replace": "/\\ cleans' = cleans\n  /\\ UNCHANGED <<n, runs, lastN>>"
+  }
+]

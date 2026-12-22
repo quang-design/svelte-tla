@@ -1,0 +1,22 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ parent = 0\n  /\\ child = 0",
+    "replace": "/\\ parent = 99\n  /\\ child = 0"
+  },
+  {
+    "invariant": "BindSync",
+    "find": "THEN /\\ parent' = v\n            /\\ overridden' = FALSE",
+    "replace": "THEN /\\ parent' = parent\n            /\\ overridden' = FALSE"
+  },
+  {
+    "invariant": "FlowDown",
+    "find": "/\\ parent' = v\n  /\\ child' = v\n  /\\ overridden' = FALSE",
+    "replace": "/\\ parent' = v\n  /\\ child' = IF bindable THEN v ELSE child\n  /\\ overridden' = FALSE"
+  },
+  {
+    "invariant": "LocalHold",
+    "find": "/\\ child' = v\n  /\\ IF bindable\n       THEN /\\ parent' = v\n            /\\ overridden' = FALSE\n       ELSE /\\ overridden' = (v /= parent)\n            /\\ UNCHANGED parent",
+    "replace": "/\\ child' = IF bindable THEN v ELSE parent\n  /\\ IF bindable\n       THEN /\\ parent' = v\n            /\\ overridden' = FALSE\n       ELSE /\\ overridden' = TRUE\n            /\\ UNCHANGED parent"
+  }
+]

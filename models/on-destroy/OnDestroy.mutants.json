@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ mounted = FALSE\n  /\\ mountRuns = 0",
+    "replace": "/\\ mounted = FALSE\n  /\\ mountRuns = 99"
+  },
+  {
+    "invariant": "DestroyBalance",
+    "find": "/\\ destroyRuns' = destroyRuns + 1\n  /\\ mountCleans' = mountCleans + 1",
+    "replace": "/\\ destroyRuns' = destroyRuns\n  /\\ mountCleans' = mountCleans + 1"
+  },
+  {
+    "invariant": "CleanupPairs",
+    "find": "/\\ destroyRuns' = destroyRuns + 1\n  /\\ mountCleans' = mountCleans + 1",
+    "replace": "/\\ destroyRuns' = destroyRuns + 1\n  /\\ mountCleans' = mountCleans"
+  }
+]

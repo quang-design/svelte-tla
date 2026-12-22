@@ -1,0 +1,27 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ rawN = 0\n  /\\ deepN = 0",
+    "replace": "/\\ rawN = 99\n  /\\ deepN = 0"
+  },
+  {
+    "invariant": "DeepCleanSees",
+    "find": "THEN /\\ deepSeen' = deepN\n            /\\ deepPending' = FALSE",
+    "replace": "THEN /\\ deepSeen' = 0\n            /\\ deepPending' = FALSE"
+  },
+  {
+    "invariant": "RawReplaceSees",
+    "find": "THEN /\\ rawSeen' = rawN\n            /\\ rawPending' = FALSE\n            /\\ rawMutated' = FALSE\n            /\\ rawSeenGen' = rawGen",
+    "replace": "THEN /\\ rawSeen' = 0\n            /\\ rawPending' = FALSE\n            /\\ rawMutated' = FALSE\n            /\\ rawSeenGen' = rawGen"
+  },
+  {
+    "invariant": "RawMutateSilent",
+    "find": "ELSE UNCHANGED <<rawSeen, rawPending, rawMutated, rawSeenGen>>",
+    "replace": "ELSE /\\ rawSeen' = rawN /\\ rawSeenGen' = rawGen /\\ UNCHANGED <<rawPending, rawMutated>>"
+  },
+  {
+    "invariant": "SnapFreshCopy",
+    "find": "/\\ snapN' = deepN\n  /\\ snapTaken' = TRUE\n  /\\ snapFresh' = TRUE",
+    "replace": "/\\ snapN' = 1 - deepN\n  /\\ snapTaken' = TRUE\n  /\\ snapFresh' = TRUE"
+  }
+]

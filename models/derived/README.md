@@ -20,6 +20,8 @@ Checked at `MaxN=1`, `MaxRuns=4`.
 
 A branch switch stops tracking the unread source. A throw is cached until a dependency write. If a parent derived recomputes to the same value, the child stays clean.
 
+`$derived.by` compiles to the same `derived` call as `$derived` (`src/compiler/phases/3-transform/client/visitors/CallExpression.js:45`). The runtime scenarios already read through `$derived.by`, so this family covers both forms. Docs: https://svelte.dev/docs/svelte/$derived
+
 ## Invariants
 
 TypeOK, UnreadZero, CacheHit, RunBound, GlitchFree, SameGeneration, UnreadDirty, ThrowCached, StaleTrackAlt, MaybeDirtySkip.

@@ -1,0 +1,27 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ writes = 0\n  /\\ flushes = 0",
+    "replace": "/\\ writes = 99\n  /\\ flushes = 0"
+  },
+  {
+    "invariant": "MapCleanSees",
+    "find": "/\\ mapSeen' = mapOn\n            /\\ setSeen' = setOn",
+    "replace": "/\\ mapSeen' = FALSE\n            /\\ setSeen' = setOn"
+  },
+  {
+    "invariant": "SetCleanSees",
+    "find": "/\\ setSeen' = setOn\n            /\\ urlSeen' = urlOn",
+    "replace": "/\\ setSeen' = FALSE\n            /\\ urlSeen' = urlOn"
+  },
+  {
+    "invariant": "UrlCleanSees",
+    "find": "/\\ urlSeen' = urlOn\n            /\\ dateSeen' = dateOn",
+    "replace": "/\\ urlSeen' = FALSE\n            /\\ dateSeen' = dateOn"
+  },
+  {
+    "invariant": "DateCleanSees",
+    "find": "/\\ dateSeen' = dateOn\n       ELSE UNCHANGED <<pending, mapSeen, setSeen, urlSeen, dateSeen>>",
+    "replace": "/\\ dateSeen' = FALSE\n       ELSE UNCHANGED <<pending, mapSeen, setSeen, urlSeen, dateSeen>>"
+  }
+]
