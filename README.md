@@ -29,6 +29,7 @@ svelte-tla check
 svelte-tla check --only state
 svelte-tla conform state --trace run.jsonl
 svelte-tla verify --repo .
+svelte-tla verify --repo . --json
 ```
 
 A pass is checked at the bounds in each `.cfg`. It is not a proof of every Svelte program.

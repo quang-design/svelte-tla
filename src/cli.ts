@@ -4,7 +4,8 @@ import { checkFamily, conformFamily, rejectJavaChecker } from './checker.ts';
 import { explainKey, findRecords } from './explain.ts';
 import { isFamilyId, loadFamilies, loadFamily, repoRoot } from './models.ts';
 import { formatVerdict } from './trace.ts';
-import { runEval } from './eval/run.ts';
+import { printReport } from './verify/report.ts';
+import { verifyRepo } from './verify/index.ts';
 
 function skillPath(): string {
   return join(repoRoot(), 'skills', 'svelte-tla', 'SKILL.md');
@@ -17,7 +18,7 @@ svelte-tla find [query]
 svelte-tla explain <family-or-api>
 svelte-tla check [--only <family>]
 svelte-tla conform <family> --trace <file.jsonl>
-svelte-tla verify --repo <path>
+svelte-tla verify --repo <path> [--json]
 
 Skill: ${skillPath()}`);
 }
@@ -108,14 +109,16 @@ export async function main(argv: string[]): Promise<number> {
   if (command === 'verify') {
     const repo = parseFlag(rest, '--repo');
     if (repo === undefined) {
-      console.error('usage: svelte-tla verify --repo <path>');
+      console.error('usage: svelte-tla verify --repo <path> [--json]');
       return 1;
     }
     if (!browserReady()) {
       console.error('svelte-tla verify needs --conditions=browser');
       return 1;
     }
-    return runEval(['--repo', repo]);
+    const report = await verifyRepo(repo);
+    printReport(report, rest.includes('--json'));
+    return report.exit;
   }
   console.error(`unknown command ${command}`);
   printHelp();

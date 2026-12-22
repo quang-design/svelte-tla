@@ -1,0 +1,555 @@
+import type { HazardFinding, HazardKind } from '../types.ts';
+import { positionOf, walkAst, type AstNode, type ParsedFile } from './discover.ts';
+
+type Detector = {
+  hazard: HazardKind;
+  contract: string;
+  detect: (file: ParsedFile) => HazardFinding[];
+};
+
+const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const CANCEL_NAMES = /^(cancelled|canceled|stale|aborted|ignore|ignored|token|generation|gen|seq|alive)$/i;
+const MUTATING_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
+
+function finding(
+  file: ParsedFile,
+  node: AstNode,
+  hazard: HazardKind,
+  contract: string,
+  message: string,
+  evidence?: string
+): HazardFinding {
+  const pos = positionOf(node, file.lineOffset);
+  const out: HazardFinding = {
+    file: file.file,
+    line: pos.line,
+    hazard,
+    contract,
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    message
+  };
+  if (pos.column !== undefined) out.column = pos.column;
+  if (evidence !== undefined) out.evidence = evidence;
+  return out;
+}
+
+function asNode(value: unknown): AstNode | undefined {
+  return value && typeof value === 'object' && typeof (value as AstNode).type === 'string' ? (value as AstNode) : undefined;
+}
+
+function identName(node: AstNode | undefined): string | undefined {
+  return node?.type === 'Identifier' && typeof node.name === 'string' ? node.name : undefined;
+}
+
+function calleeName(node: AstNode | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === 'Identifier') return identName(node);
+  if (node.type === 'MemberExpression' && !node.computed) {
+    const object = identName(asNode(node.object));
+    const property = identName(asNode(node.property));
+    if (object && property) return `${object}.${property}`;
+  }
+  return undefined;
+}
+
+function importedLocals(program: AstNode, source: string, exported: string): Set<string> {
+  const names = new Set<string>();
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    if (!node || node.type !== 'ImportDeclaration') continue;
+    const spec = asNode(node.source);
+    if (!spec || spec.value !== source) continue;
+    const specifiers = Array.isArray(node.specifiers) ? node.specifiers : [];
+    for (const item of specifiers) {
+      const specifier = asNode(item);
+      if (!specifier) continue;
+      if (specifier.type === 'ImportSpecifier' && identName(asNode(specifier.imported)) === exported) {
+        const local = identName(asNode(specifier.local));
+        if (local) names.add(local);
+      }
+      if (specifier.type === 'ImportNamespaceSpecifier' || specifier.type === 'ImportDefaultSpecifier') {
+        const local = identName(asNode(specifier.local));
+        if (local) names.add(`${local}.${exported}`);
+      }
+    }
+  }
+  return names;
+}
+
+function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | undefined {
+  if (!arg) return undefined;
+  if (FUNCTION_TYPES.has(arg.type) && arg.type !== 'FunctionDeclaration') return arg;
+  const name = identName(arg);
+  if (!name) return undefined;
+  let found: AstNode | undefined;
+  walkAst(program, (node) => {
+    if (found) return;
+    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
+    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+      const init = asNode(node.init);
+      if (init && (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')) found = init;
+    }
+  });
+  return found;
+}
+
+function walkSkippingNestedFunctions(node: AstNode, visit: (node: AstNode) => void, root: AstNode): void {
+  visit(node);
+  if (node !== root && FUNCTION_TYPES.has(node.type)) return;
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        const nested = asNode(item);
+        if (nested) walkSkippingNestedFunctions(nested, visit, root);
+      }
+    } else {
+      const nested = asNode(child);
+      if (nested) walkSkippingNestedFunctions(nested, visit, root);
+    }
+  }
+}
+
+function collectReturns(fn: AstNode): AstNode[] {
+  const body = asNode(fn.body);
+  if (!body) return [];
+  if (fn.type === 'ArrowFunctionExpression' && fn.expression) return [body];
+  const returns: AstNode[] = [];
+  walkSkippingNestedFunctions(body, (node) => {
+    if (node.type === 'ReturnStatement' && asNode(node.argument)) returns.push(asNode(node.argument)!);
+  }, body);
+  return returns;
+}
+
+function isFunctionValue(node: AstNode, program: AstNode): boolean {
+  if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return true;
+  const name = identName(node);
+  if (!name) return false;
+  return functionFromArg(program, node) !== undefined;
+}
+
+function collectBindings(program: AstNode): { states: Set<string>; derived: Set<string>; reactive: Set<string>; mutable: Set<string> } {
+  const states = new Set<string>();
+  const derived = new Set<string>();
+  const reactive = new Set<string>();
+  const mutable = new Set<string>();
+  walkAst(program, (node) => {
+    if (node.type !== 'VariableDeclarator') return;
+    const id = asNode(node.id);
+    const init = asNode(node.init);
+    const names: string[] = [];
+    if (id?.type === 'Identifier' && typeof id.name === 'string') names.push(id.name);
+    if (id?.type === 'ObjectPattern' || id?.type === 'ArrayPattern') {
+      walkAst(id, (part) => {
+        if (part.type === 'Identifier' && typeof part.name === 'string') names.push(part.name);
+      });
+    }
+    const initName = calleeName(init?.type === 'CallExpression' ? asNode(init.callee) : undefined);
+    for (const name of names) {
+      if (initName === '$state' || initName === '$state.raw') {
+        states.add(name);
+        reactive.add(name);
+        mutable.add(name);
+      } else if (initName === '$derived' || initName === '$derived.by') {
+        derived.add(name);
+        reactive.add(name);
+      } else if (initName === '$props') {
+        reactive.add(name);
+        mutable.add(name);
+      }
+    }
+  });
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    if (!node || node.type !== 'VariableDeclaration' || node.kind !== 'let') continue;
+    const declarations = Array.isArray(node.declarations) ? node.declarations : [];
+    for (const item of declarations) {
+      const decl = asNode(item);
+      const name = identName(asNode(decl?.id));
+      if (name) mutable.add(name);
+    }
+  }
+  return { states, derived, reactive, mutable };
+}
+
+function targetNames(node: AstNode | undefined): string[] {
+  if (!node) return [];
+  if (node.type === 'Identifier' && typeof node.name === 'string') return [node.name];
+  if (node.type === 'MemberExpression') return targetNames(asNode(node.object));
+  return [];
+}
+
+function readsAndWrites(fn: AstNode, names: Set<string>): { reads: Set<string>; writes: Set<string> } {
+  const reads = new Set<string>();
+  const writes = new Set<string>();
+  const ignoreReads = new Set<AstNode>();
+  const body = asNode(fn.body);
+  if (!body) return { reads, writes };
+  const root = fn.expression ? fn : body;
+  walkSkippingNestedFunctions(root, (node) => {
+    if (node.type === 'AssignmentExpression') {
+      const left = asNode(node.left);
+      const targets = targetNames(left).filter((name) => names.has(name));
+      for (const name of targets) writes.add(name);
+      if (node.operator !== '=') {
+        for (const name of targets) reads.add(name);
+      } else if (left?.type === 'Identifier') {
+        ignoreReads.add(left);
+      }
+    }
+    if (node.type === 'UpdateExpression') {
+      for (const name of targetNames(asNode(node.argument))) {
+        if (names.has(name)) {
+          writes.add(name);
+          reads.add(name);
+        }
+      }
+    }
+    if (
+      node.type === 'Identifier' &&
+      typeof node.name === 'string' &&
+      names.has(node.name) &&
+      !ignoreReads.has(node)
+    ) {
+      reads.add(node.name);
+    }
+  }, root);
+  return { reads, writes };
+}
+
+function isUntrackedRead(fn: AstNode, name: string): boolean {
+  const body = asNode(fn.body);
+  if (!body) return false;
+  let tracked = false;
+  walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
+    if (node.type !== 'CallExpression' || calleeName(asNode(node.callee)) !== 'untrack') return;
+    const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
+    if (!arg) return;
+    walkAst(arg, (inner) => {
+      if (inner.type === 'Identifier' && inner.name === name) tracked = true;
+    });
+  }, fn.expression ? fn : body);
+  if (!tracked) return false;
+  let outside = false;
+  walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
+    if (node.type === 'CallExpression' && calleeName(asNode(node.callee)) === 'untrack') return;
+    if (node.type === 'Identifier' && node.name === name) outside = true;
+  }, fn.expression ? fn : body);
+  return !outside;
+}
+
+function effectCallee(node: AstNode): boolean {
+  const name = calleeName(asNode(node.callee));
+  return name === '$effect' || name === '$effect.pre';
+}
+
+function hasAsyncWork(fn: AstNode): boolean {
+  let found = Boolean(fn.async);
+  walkAst(fn, (node) => {
+    if (node.type === 'AwaitExpression') found = true;
+    if (node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (name === 'fetch' || name === 'Promise' || name?.endsWith('.then') || name === 'then') found = true;
+    }
+    if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') found = true;
+    if (node.type === 'NewExpression' && identName(asNode(node.callee)) === 'Promise') found = true;
+  });
+  return found;
+}
+
+function hasCancelGuard(fn: AstNode): boolean {
+  let found = false;
+  walkAst(fn, (node) => {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && CANCEL_NAMES.test(node.name)) found = true;
+    if (node.type === 'NewExpression' && identName(asNode(node.callee)) === 'AbortController') found = true;
+    if (node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (name === 'abort' || name?.endsWith('.abort')) found = true;
+    }
+    if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'aborted') found = true;
+  });
+  return found;
+}
+
+function cleanupFunctions(fn: AstNode, program: AstNode): AstNode[] {
+  const cleanups: AstNode[] = [];
+  for (const value of collectReturns(fn)) {
+    if (value.type === 'ArrowFunctionExpression' || value.type === 'FunctionExpression') cleanups.push(value);
+    else {
+      const resolved = functionFromArg(program, value);
+      if (resolved) cleanups.push(resolved);
+    }
+  }
+  return cleanups;
+}
+
+function referencedNames(node: AstNode): Set<string> {
+  const names = new Set<string>();
+  walkAst(node, (part) => {
+    if (part.type === 'Identifier' && typeof part.name === 'string') names.add(part.name);
+  });
+  return names;
+}
+
+function localsDeclaredIn(fn: AstNode): Set<string> {
+  const names = new Set<string>();
+  const params = Array.isArray(fn.params) ? fn.params : [];
+  for (const param of params) {
+    const node = asNode(param);
+    if (node) walkAst(node, (part) => {
+      if (part.type === 'Identifier' && typeof part.name === 'string') names.add(part.name);
+    });
+  }
+  walkAst(fn, (part) => {
+    if (part.type === 'VariableDeclarator') {
+      const id = asNode(part.id);
+      if (id) walkAst(id, (inner) => {
+        if (inner.type === 'Identifier' && typeof inner.name === 'string') names.add(inner.name);
+      });
+    }
+  });
+  return names;
+}
+
+function snapshotsReactive(fn: AstNode, reactive: Set<string>): boolean {
+  const body = asNode(fn.body);
+  if (!body) return false;
+  let snap = false;
+  walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
+    if (node.type !== 'VariableDeclarator') return;
+    const init = asNode(node.init);
+    if (!init) return;
+    const names = referencedNames(init);
+    for (const name of names) if (reactive.has(name)) snap = true;
+  }, fn.expression ? fn : body);
+  return snap;
+}
+
+function derivedCallbacks(program: AstNode): Array<{ node: AstNode; fn: AstNode }> {
+  const found: Array<{ node: AstNode; fn: AstNode }> = [];
+  walkAst(program, (node) => {
+    if (node.type !== 'CallExpression') return;
+    const name = calleeName(asNode(node.callee));
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    const first = asNode(args[0]);
+    if (name === '$derived.by' && first && (first.type === 'ArrowFunctionExpression' || first.type === 'FunctionExpression')) {
+      found.push({ node, fn: first });
+    }
+    if (name === '$derived' && first) {
+      found.push({
+        node,
+        fn: {
+          type: 'ArrowFunctionExpression',
+          start: first.start,
+          end: first.end,
+          ...(first.loc ? { loc: first.loc } : {}),
+          body: first,
+          expression: true,
+          async: false,
+          params: []
+        }
+      });
+    }
+  });
+  return found;
+}
+
+function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
+  const locals = localsDeclaredIn(fn);
+  let found = false;
+  walkAst(fn, (node) => {
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+      const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
+      if (target?.type === 'MemberExpression') found = true;
+      for (const name of targetNames(target)) {
+        if (outer.has(name) || !locals.has(name)) found = true;
+      }
+    }
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node.callee);
+      if (callee?.type === 'MemberExpression') {
+        const method = identName(asNode(callee.property));
+        if (method && MUTATING_METHODS.has(method)) found = true;
+      }
+      const name = calleeName(callee);
+      if (name === 'fetch') found = true;
+    }
+  });
+  return found;
+}
+
+function detectAsyncOnMount(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const locals = importedLocals(program, 'svelte', 'onMount');
+    locals.add('onMount');
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression') return;
+      const name = calleeName(asNode(node.callee));
+      if (!name || !locals.has(name)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn || !fn.async) return;
+      const returnsCleanup = collectReturns(fn).some((value) => isFunctionValue(value, program));
+      if (!returnsCleanup) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'async-onmount-cleanup',
+          'svelte/src/index-client.js:101',
+          'async onMount returns a cleanup function; Svelte ignores a Promise return',
+          'onMount keeps cleanup only when typeof cleanup === "function"'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function detectEffectCycle(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const { states } = collectBindings(program);
+    if (states.size === 0) continue;
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression' || !effectCallee(node)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn) return;
+      const { reads, writes } = readsAndWrites(fn, states);
+      const shared = [...writes].filter((name) => reads.has(name) && !isUntrackedRead(fn, name));
+      if (shared.length === 0) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'effect-cycle',
+          'effect',
+          `$effect reads and writes ${shared.join(', ')}`,
+          'same-run read and write of $state can exceed the effect update depth'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function detectEffectAsync(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression' || !effectCallee(node)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn || !hasAsyncWork(fn) || hasCancelGuard(fn)) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'effect-async-no-cancel',
+          'effect',
+          '$effect starts async work without a stale-run cancel or token guard'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function detectCleanupStaleRef(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const { reactive, mutable } = collectBindings(program);
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression' || !effectCallee(node)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn) return;
+      const locals = localsDeclaredIn(fn);
+      for (const cleanup of cleanupFunctions(fn, program)) {
+        const refs = [...referencedNames(cleanup)].filter((name) => mutable.has(name) && !locals.has(name));
+        if (refs.length === 0) continue;
+        const live = !snapshotsReactive(fn, reactive);
+        findings.push(
+          finding(
+            file,
+            node,
+            'effect-cleanup-stale-ref',
+            'effect',
+            `$effect cleanup reads mutable ${refs.join(', ')}`,
+            live ? 'live-ref' : 'snapshot'
+          )
+        );
+      }
+    });
+  }
+  return findings;
+}
+
+function detectCreateSubscriber(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const locals = importedLocals(program, 'svelte/reactivity', 'createSubscriber');
+    locals.add('createSubscriber');
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression') return;
+      const name = calleeName(asNode(node.callee));
+      if (!name || !locals.has(name)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn) return;
+      const returnsTeardown = collectReturns(fn).some((value) => isFunctionValue(value, program));
+      if (returnsTeardown) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'create-subscriber-lifecycle',
+          'create-subscriber',
+          'createSubscriber start callback does not return a teardown function'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function detectDerivedSideEffect(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const { states, mutable } = collectBindings(program);
+    const outer = new Set([...states, ...mutable]);
+    for (const item of derivedCallbacks(program)) {
+      if (!derivedHasSideEffect(item.fn, outer)) continue;
+      findings.push(
+        finding(
+          file,
+          item.node,
+          'derived-side-effect',
+          'derived',
+          '$derived writes state or performs an external side effect'
+        )
+      );
+    }
+  }
+  return findings;
+}
+
+export const DETECTORS: Detector[] = [
+  { hazard: 'async-onmount-cleanup', contract: 'svelte/src/index-client.js:101', detect: detectAsyncOnMount },
+  { hazard: 'effect-cycle', contract: 'effect', detect: detectEffectCycle },
+  { hazard: 'effect-async-no-cancel', contract: 'effect', detect: detectEffectAsync },
+  { hazard: 'effect-cleanup-stale-ref', contract: 'effect', detect: detectCleanupStaleRef },
+  { hazard: 'create-subscriber-lifecycle', contract: 'create-subscriber', detect: detectCreateSubscriber },
+  { hazard: 'derived-side-effect', contract: 'derived', detect: detectDerivedSideEffect }
+];
+
+export function detectHazards(files: ParsedFile[]): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const file of files) {
+    for (const detector of DETECTORS) findings.push(...detector.detect(file));
+  }
+  return findings;
+}

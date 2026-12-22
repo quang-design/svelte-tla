@@ -27,3 +27,29 @@ export type CheckVerdict = {
   failed?: TraceObservation;
   nearest?: Array<{ action: string; differs: Array<{ var: string; observed: TraceValue; expected: TraceValue }> }>;
 };
+
+export type VerifyVerdict =
+  | 'CONFIRMED_BUG'
+  | 'NEEDS_RUNTIME_CHECK'
+  | 'FALSE_POSITIVE_RULED_OUT'
+  | 'VERIFIED_AT_BOUNDS'
+  | 'OUT_OF_SCOPE';
+
+export type HazardKind =
+  | 'async-onmount-cleanup'
+  | 'effect-cycle'
+  | 'effect-async-no-cancel'
+  | 'effect-cleanup-stale-ref'
+  | 'create-subscriber-lifecycle'
+  | 'derived-side-effect';
+
+export type HazardFinding = {
+  file: string;
+  line: number;
+  column?: number;
+  hazard: HazardKind;
+  contract: string;
+  verdict: VerifyVerdict;
+  message: string;
+  evidence?: string;
+};

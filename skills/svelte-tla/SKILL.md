@@ -43,9 +43,10 @@ Java, TLC, and `tla2tools` are rejected. The default checker is everystate.
 
 ```sh
 svelte-tla verify --repo .
+svelte-tla verify --repo . --json
 ```
 
-`verify` compiles named client components, mounts them, and unmounts them. A file that cannot compile is unsupported. Read the real error. Do not invent a bug from a failed mount.
+`verify` walks `.svelte`, `.svelte.ts`, `.svelte.js`, and rune-bearing `.ts`/`.js` files. It parses each file with `svelte/compiler` and reports hazards as `file:line hazard contract verdict message`. `--json` prints `{ findings, exit }`. A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation can promote `CONFIRMED_BUG` or mark `FALSE_POSITIVE_RULED_OUT`. A cleanup that reads a live ref, like a carousel `api.off` on destroy, is not a confirmed bug.
 
 ## Conform a trace
 

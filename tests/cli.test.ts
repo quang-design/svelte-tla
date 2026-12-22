@@ -20,6 +20,35 @@ describe('cli', () => {
     expect(result.stdout).toContain('verify --repo');
   });
 
+  it('verifies a repo and can emit JSON findings', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'svelte-tla-verify-cli-'));
+    writeFileSync(
+      join(dir, 'Cycle.svelte'),
+      `<script>
+  let n = $state(0);
+  $effect(() => {
+    n = n + 1;
+  });
+</script>`
+    );
+    const human = spawnSync('bun', ['--conditions=browser', 'src/cli.ts', 'verify', '--repo', dir], {
+      encoding: 'utf8',
+      cwd: process.cwd()
+    });
+    expect(human.status).toBe(1);
+    expect(human.stdout).toContain('Cycle.svelte:');
+    expect(human.stdout).toContain('effect-cycle');
+    expect(human.stdout).toContain('CONFIRMED_BUG');
+    const json = spawnSync('bun', ['--conditions=browser', 'src/cli.ts', 'verify', '--repo', dir, '--json'], {
+      encoding: 'utf8',
+      cwd: process.cwd()
+    });
+    expect(json.status).toBe(1);
+    const parsed = JSON.parse(json.stdout) as { findings: Array<{ hazard: string }>; exit: number };
+    expect(parsed.exit).toBe(1);
+    expect(parsed.findings.some((finding) => finding.hazard === 'effect-cycle')).toBe(true);
+  });
+
   it('lists families', () => {
     const result = run(['list']);
     expect(result.status).toBe(0);
