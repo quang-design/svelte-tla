@@ -61,7 +61,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | untrack | `untrack` reads | IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero |
 | create-subscriber | `createSubscriber` | StartOnTrack, NoStartUntilTrack, SharedStart, StopAfterLast, PendingStopIdle, UpdateDirties |
 
-SYNC_COMMIT: pending
+SYNC_COMMIT: 2dba0cf0f47e09607fb0021c98689461eb99390c
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe the code at that commit.
 

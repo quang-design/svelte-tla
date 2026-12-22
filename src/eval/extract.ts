@@ -19,13 +19,13 @@ const FEATURES: Array<{ name: string; test: RegExp }> = [
 ];
 
 const UNSUPPORTED: Array<{ name: string; test: RegExp }> = [
-  { name: 'async', test: /\basync\b|\bawait\b/ },
   { name: 'onMount', test: /\bonMount\s*\(/ },
-  { name: 'ssr', test: /svelte\/server|hydratable|hydrat/ },
-  { name: 'kit', test: /\$app\/|@sveltejs\/kit|\$lib\/|\$types/ },
+  { name: 'ssr', test: /svelte\/server|\bhydratable\b|\bhydrate\s*\(/ },
+  { name: 'kit', test: /\$app\/|@sveltejs\/kit/ },
   { name: 'pending', test: /\$effect\.pending\b/ },
   { name: 'attachments', test: /svelte\/attachments|@attach\b/ },
-  { name: 'dom', test: /\bmount\s*\(|\bdocument\.|\bwindow\.|\bsetTimeout\s*\(/ }
+  { name: 'dom', test: /\bmount\s*\(|\bdocument\.|\bwindow\./ },
+  { name: 'async-boundary', test: /\$effect(?:\.pre)?\s*\(\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{[^}]*\bawait\b/s }
 ];
 
 function walk(dir: string, acc: string[] = []): string[] {
@@ -77,13 +77,20 @@ export function extractPatterns(root: string): ExtractedPattern[] {
 }
 
 function heuristic(source: string, features: string[]): string {
+  const notes: string[] = ['modeled runes'];
   if (features.includes('$derived') && /\$derived[\s\S]{0,80}\$state/.test(source) && /=\s*\$state/.test(source)) {
-    return 'modeled runes; derived sits next to state writes';
+    notes.push('derived next to state writes');
   }
   if (features.includes('untrack') && !features.includes('$effect') && !features.includes('$derived')) {
-    return 'untrack without a tracked reader in this file';
+    notes.push('untrack without a tracked reader in this file');
   }
-  return 'modeled runes';
+  if (/\basync\b|\bawait\b/.test(source)) {
+    notes.push('file also uses async/await outside modeled boundaries');
+  }
+  if (/\$lib\//.test(source)) {
+    notes.push('$lib import alias only');
+  }
+  return notes.join('; ');
 }
 
 export function isCheckout(path: string): boolean {
