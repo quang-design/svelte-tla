@@ -1,0 +1,37 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ liveA = FALSE\n  /\\ liveB = FALSE\n  /\\ isoA = Never",
+    "replace": "/\\ liveA = FALSE\n  /\\ liveB = FALSE\n  /\\ isoA = 99"
+  },
+  {
+    "invariant": "IsolatedA",
+    "find": "ReadIsoA ==\n  /\\ liveA\n  /\\ seenA' = isoA",
+    "replace": "ReadIsoA ==\n  /\\ liveA\n  /\\ seenA' = 1 - isoA"
+  },
+  {
+    "invariant": "IsolatedB",
+    "find": "ReadIsoB ==\n  /\\ liveB\n  /\\ seenB' = isoB",
+    "replace": "ReadIsoB ==\n  /\\ liveB\n  /\\ seenB' = 1 - isoB"
+  },
+  {
+    "invariant": "NoLeakWhenIsolated",
+    "find": "/\\ sharedUsed = FALSE\n  /\\ leaked = FALSE",
+    "replace": "/\\ sharedUsed = FALSE\n  /\\ leaked = TRUE"
+  },
+  {
+    "invariant": "LiveAHasSlot",
+    "find": "  /\\ liveA' = TRUE\n  /\\ isoA' = 0",
+    "replace": "  /\\ liveA' = TRUE\n  /\\ isoA' = Never"
+  },
+  {
+    "invariant": "LiveBHasSlot",
+    "find": "  /\\ liveB' = TRUE\n  /\\ isoB' = 0",
+    "replace": "  /\\ liveB' = TRUE\n  /\\ isoB' = Never"
+  },
+  {
+    "invariant": "LeakNeedsWriteA",
+    "find": "ReadSharedB ==\n  /\\ liveB\n  /\\ seenB' = shared\n  /\\ readB' = TRUE\n  /\\ sharedUsed' = TRUE\n  /\\ leaked' = (leaked \\/ (wroteA /\\ liveA /\\ shared /= isoB))",
+    "replace": "ReadSharedB ==\n  /\\ liveB\n  /\\ seenB' = shared\n  /\\ readB' = TRUE\n  /\\ sharedUsed' = TRUE\n  /\\ leaked' = TRUE"
+  }
+]

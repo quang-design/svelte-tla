@@ -49,7 +49,26 @@ const API_TO_FAMILY: Record<string, string> = {
   render: 'ssr',
   'svelte/server': 'ssr',
   ssr: 'ssr',
-  '$derived.by': 'derived'
+  '$derived.by': 'derived',
+  'kit-load': 'kit-load',
+  load: 'kit-load',
+  depends: 'kit-load',
+  invalidate: 'kit-load',
+  invalidateAll: 'kit-load',
+  'kit-ssr-isolation': 'kit-ssr-isolation',
+  'kit-navigate': 'kit-navigate',
+  goto: 'kit-navigate',
+  beforeNavigate: 'kit-navigate',
+  afterNavigate: 'kit-navigate',
+  'kit-forms': 'kit-forms',
+  enhance: 'kit-forms',
+  'use:enhance': 'kit-forms',
+  applyAction: 'kit-forms',
+  'kit-control-flow': 'kit-control-flow',
+  redirect: 'kit-control-flow',
+  error: 'kit-control-flow',
+  isRedirect: 'kit-control-flow',
+  isHttpError: 'kit-control-flow'
 };
 
 const SUMMARIES: Record<string, string> = {
@@ -66,7 +85,12 @@ const SUMMARIES: Record<string, string> = {
   attach: '{@attach} runs on mount, reruns after cleanup when deps change, and cleans up on unmount.',
   'reactive-builtins': 'SvelteMap, SvelteSet, SvelteURL, and SvelteDate mutations retrigger readers.',
   'module-state': 'compileModule makes module $state and class field $state reactive across readers.',
-  ssr: 'render() skips $effect and onMount. onDestroy runs. Module $state leaks across renders.'
+  ssr: 'render() skips $effect and onMount. onDestroy runs. Module $state leaks across renders.',
+  'kit-load': 'Universal vs server load, depends, invalidate, invalidateAll, and stale overlapping loads.',
+  'kit-ssr-isolation': 'Concurrent SSR requests must not share module-level $state or stores.',
+  'kit-navigate': 'goto, beforeNavigate cancel, the async cancel trap, afterNavigate, and $app/state.',
+  'kit-forms': 'Form actions with use:enhance, invalidateAll, and applyAction ordering.',
+  'kit-control-flow': 'redirect and error throw. A catch that does not rethrow hides them from SvelteKit.'
 };
 
 export function explainKey(key: string): ExplainRecord | undefined {

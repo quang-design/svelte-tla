@@ -5,7 +5,7 @@ description: Check a Svelte 5 repo against bounded TLA+ models of $state, $deriv
 
 # svelte-tla
 
-Use this skill mid-task when a Svelte 5 change touches `$state`, `$state.raw`, `$derived`, `$effect`, `$props`, `untrack`, `createSubscriber`, `onMount`, `onDestroy`, context, `{@attach}`, reactive builtins, module `$state`, or `render()` from `svelte/server`. A pass is **checked at bounds**. Name the family, the `.cfg` constants, and what you did not run.
+Use this skill mid-task when a Svelte 5 change touches `$state`, `$state.raw`, `$derived`, `$effect`, `$props`, `untrack`, `createSubscriber`, `onMount`, `onDestroy`, context, `{@attach}`, reactive builtins, module `$state`, or `render()` from `svelte/server`, or when a SvelteKit change touches `load`, `invalidate`, `goto`, `beforeNavigate`, form actions, `redirect`, `error`, or server shared state. A pass is **checked at bounds**. Name the family, the `.cfg` constants, and what you did not run.
 
 ## Install
 
@@ -100,6 +100,11 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | reactive-builtins | `SvelteMap`, `SvelteSet`, `SvelteURL`, `SvelteDate` | MapCleanSees, SetCleanSees, UrlCleanSees, DateCleanSees |
 | module-state | `.svelte.js` module `$state` and class fields | ModuleCleanSees, ClassCleanSees |
 | ssr | `render()` from `svelte/server` | EffectsSkip, MountSkip, DestroyEachRender, LeakAcrossRenders |
+| kit-load | universal vs server `load`, `depends`, `invalidate`, stale loads | ServerUniversalNoDep, UnreadZero, IdleCommitted, RaceToken, StaleDropped, SkipKeepsIdle, HitReruns |
+| kit-ssr-isolation | concurrent SSR requests and module-level `$state` | IsolatedA, IsolatedB, NoLeakWhenIsolated, LiveAHasSlot, LiveBHasSlot, LeakNeedsWriteA |
+| kit-navigate | `goto`, `beforeNavigate` cancel, async cancel trap, `afterNavigate` | CancelKeepsUrl, AfterOnSuccess, NavigatingIffPending, BeforeOnGoto, AsyncLateNotCancelled, CompleteMovesUrl |
+| kit-forms | form actions, `use:enhance`, `applyAction` ordering | SuccessOrder, FailureNoInvalidate, RedirectInvalidates, ErrorPage, ApplyOnDone, SubmittedPending |
+| kit-control-flow | `redirect()` / `error()` swallowed in `try/catch` | SwallowBlocksKit, RedirectOnlyIfRedirect, ErrorOnlyIfHttp, RethrowHandled, UncaughtHandled |
 
 Key Svelte citations (installed `svelte@5.59.2`):
 
@@ -111,10 +116,18 @@ Key Svelte citations (installed `svelte@5.59.2`):
 - `src/internal/client/runtime.js:1229` `tick`, `:1562` `untrack`
 - `src/reactivity/create-subscriber.js:54` `createSubscriber`
 
+Key SvelteKit citations (installed `@sveltejs/kit@2.70.4`):
+
+- `src/runtime/client/client.js:932` `depends`, `:2368` `invalidate`, `:2394` `invalidateAll`, `:417` `_invalidate`
+- `src/runtime/server/page/load_data.js:102` server `depends`, `:247` universal SSR `depends` is `noop`
+- `src/runtime/client/client.js:2330` `goto`, `:2276` `beforeNavigate`, `:2259` `afterNavigate`
+- `src/runtime/app/forms.js:80` `enhance`, `src/runtime/client/client.js:2595` `applyAction`
+- `src/exports/index.js:75` `error`, `:90` `isHttpError`, `:112` `redirect`, `:129` `isRedirect`
+
 SYNC_COMMIT: bea26984f88c30c0a99462b016c1c7bde8343d84
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 
 ## Out of scope
 
-This skill does not model async runes, transitions, or SvelteKit.
+This skill does not model async runes or transitions. SvelteKit coverage is the five `kit-*` families above, checked at the bounds in each `.cfg`.

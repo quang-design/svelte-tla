@@ -40,7 +40,7 @@ svelte-tla verify --repo . --json
 
 A pass is **checked at bounds** in each `.cfg`. It is not a proof of every Svelte program.
 
-`0.1.0` covers `$state`, `$derived`, `$effect`, `untrack`, `createSubscriber`, and `onMount`, including the async `onMount` cleanup trap. It also covers `$state.raw`, `$props`, `onDestroy`, context, `{@attach}`, reactive builtins, module `$state`, and `render()` from `svelte/server`. Async runes and SvelteKit stay out of scope.
+`0.1.0` covers `$state`, `$derived`, `$effect`, `untrack`, `createSubscriber`, and `onMount`, including the async `onMount` cleanup trap. It also covers `$state.raw`, `$props`, `onDestroy`, context, `{@attach}`, reactive builtins, module `$state`, and `render()` from `svelte/server`. Kit families `kit-load`, `kit-ssr-isolation`, `kit-navigate`, `kit-forms`, and `kit-control-flow` model `@sveltejs/kit@2.70.4`. Async runes stay out of scope.
 
 `verify --repo` walks `.svelte` / `.svelte.ts` / `.svelte.js` with `svelte/compiler` and reports hazards as `file:line hazard contract verdict message`. Verdicts are `CONFIRMED_BUG`, `NEEDS_RUNTIME_CHECK`, `FALSE_POSITIVE_RULED_OUT`, `VERIFIED_AT_BOUNDS`, or `OUT_OF_SCOPE`.
 

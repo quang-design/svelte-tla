@@ -1,0 +1,37 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ url = 0\n  /\\ dest = 0",
+    "replace": "/\\ url = 99\n  /\\ dest = 0"
+  },
+  {
+    "invariant": "CancelKeepsUrl",
+    "find": "  /\\ cancelled' = TRUE\n  /\\ pending' = FALSE\n  /\\ navigating' = FALSE\n  /\\ UNCHANGED <<url, dest, prev, beforeN, afterN, asyncLate, gotos>>",
+    "replace": "  /\\ cancelled' = TRUE\n  /\\ pending' = FALSE\n  /\\ navigating' = FALSE\n  /\\ url' = dest\n  /\\ UNCHANGED <<dest, prev, beforeN, afterN, asyncLate, gotos>>"
+  },
+  {
+    "invariant": "AfterOnSuccess",
+    "find": "/\\ afterN = 0\n  /\\ asyncLate = FALSE",
+    "replace": "/\\ afterN = 1\n  /\\ asyncLate = FALSE"
+  },
+  {
+    "invariant": "NavigatingIffPending",
+    "find": "  /\\ pending' = TRUE\n  /\\ navigating' = TRUE",
+    "replace": "  /\\ pending' = TRUE\n  /\\ navigating' = FALSE"
+  },
+  {
+    "invariant": "BeforeOnGoto",
+    "find": "  /\\ beforeN' = beforeN + 1\n  /\\ gotos' = gotos + 1",
+    "replace": "  /\\ beforeN' = beforeN\n  /\\ gotos' = gotos + 1"
+  },
+  {
+    "invariant": "AsyncLateNotCancelled",
+    "find": "AsyncCancel ==\n  /\\ pending\n  /\\ asyncLate' = TRUE\n  /\\ UNCHANGED <<url, dest, prev, pending, cancelled, navigating, beforeN, afterN, gotos>>",
+    "replace": "AsyncCancel ==\n  /\\ pending\n  /\\ asyncLate' = TRUE\n  /\\ cancelled' = TRUE\n  /\\ UNCHANGED <<url, dest, prev, pending, navigating, beforeN, afterN, gotos>>"
+  },
+  {
+    "invariant": "CompleteMovesUrl",
+    "find": "  /\\ url' = dest\n  /\\ pending' = FALSE\n  /\\ navigating' = FALSE\n  /\\ afterN' = afterN + 1",
+    "replace": "  /\\ url' = url\n  /\\ pending' = FALSE\n  /\\ navigating' = FALSE\n  /\\ afterN' = afterN + 1"
+  }
+]

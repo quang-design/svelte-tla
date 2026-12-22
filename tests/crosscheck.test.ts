@@ -54,7 +54,12 @@ describe('crosscheck', () => {
       'attach',
       'reactive-builtins',
       'module-state',
-      'ssr'
+      'ssr',
+      'kit-load',
+      'kit-ssr-isolation',
+      'kit-navigate',
+      'kit-forms',
+      'kit-control-flow'
     ]));
     for (const row of rows) {
       expect(row.everystateDistinct).toBe(row.tlaDistinct);

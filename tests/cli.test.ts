@@ -55,6 +55,8 @@ describe('cli', () => {
     expect(result.stdout).toContain('state:');
     expect(result.stdout).toContain('create-subscriber:');
     expect(result.stdout).toContain('on-mount:');
+    expect(result.stdout).toContain('kit-load:');
+    expect(result.stdout).toContain('kit-control-flow:');
   });
 
   it('finds a family by API name', () => {
@@ -68,6 +70,18 @@ describe('cli', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('state');
     expect(result.stdout).toContain('CleanSeesValue');
+  });
+
+  it('explains kit keys', () => {
+    const redirect = run(['explain', 'redirect']);
+    expect(redirect.status).toBe(0);
+    expect(redirect.stdout).toContain('kit-control-flow');
+    const goto = run(['explain', 'goto']);
+    expect(goto.status).toBe(0);
+    expect(goto.stdout).toContain('kit-navigate');
+    const depends = run(['explain', 'depends']);
+    expect(depends.status).toBe(0);
+    expect(depends.stdout).toContain('kit-load');
   });
 
   it('checks one family', () => {

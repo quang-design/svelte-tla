@@ -3,6 +3,13 @@ import { loadFamily } from '../models.ts';
 import type { CheckVerdict, TraceObservation, TraceValue } from '../types.ts';
 import { loadClientComponent, loadClientModule } from './compile.ts';
 import {
+  fuzzKitControlFlow,
+  fuzzKitForms,
+  fuzzKitLoad,
+  fuzzKitNavigate,
+  fuzzKitSsrIsolation
+} from './kit-fuzz.ts';
+import {
   fuzzAttach,
   fuzzContext,
   fuzzModuleState,
@@ -720,7 +727,12 @@ const runners: Record<string, (seed: number, steps: number) => Promise<TraceObse
   attach: fuzzAttach,
   'reactive-builtins': fuzzReactiveBuiltins,
   'module-state': fuzzModuleState,
-  ssr: fuzzSsr
+  ssr: fuzzSsr,
+  'kit-load': fuzzKitLoad,
+  'kit-ssr-isolation': fuzzKitSsrIsolation,
+  'kit-navigate': fuzzKitNavigate,
+  'kit-forms': fuzzKitForms,
+  'kit-control-flow': fuzzKitControlFlow
 };
 
 export async function fuzzFamily(familyId: string, seed: number, steps = 10): Promise<FuzzResult> {

@@ -1,0 +1,32 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ thrown = 0\n  /\\ caught = FALSE",
+    "replace": "/\\ thrown = 9\n  /\\ caught = FALSE"
+  },
+  {
+    "invariant": "SwallowBlocksKit",
+    "find": "  /\\ caught' = TRUE\n  /\\ swallowed' = TRUE\n  /\\ handled' = 3",
+    "replace": "  /\\ caught' = TRUE\n  /\\ swallowed' = TRUE\n  /\\ handled' = 1"
+  },
+  {
+    "invariant": "RedirectOnlyIfRedirect",
+    "find": "  /\\ handled' = thrown\n  /\\ UNCHANGED <<thrown, caught, swallowed, rethrown, runs>>",
+    "replace": "  /\\ handled' = 1\n  /\\ UNCHANGED <<thrown, caught, swallowed, rethrown, runs>>"
+  },
+  {
+    "invariant": "ErrorOnlyIfHttp",
+    "find": "  /\\ handled' = thrown\n  /\\ UNCHANGED <<thrown, caught, swallowed, rethrown, runs>>",
+    "replace": "  /\\ handled' = 2\n  /\\ UNCHANGED <<thrown, caught, swallowed, rethrown, runs>>"
+  },
+  {
+    "invariant": "RethrowHandled",
+    "find": "  /\\ caught' = TRUE\n  /\\ rethrown' = TRUE\n  /\\ UNCHANGED <<thrown, swallowed, handled, runs>>",
+    "replace": "  /\\ caught' = TRUE\n  /\\ rethrown' = TRUE\n  /\\ handled' = 3\n  /\\ UNCHANGED <<thrown, swallowed, runs>>"
+  },
+  {
+    "invariant": "UncaughtHandled",
+    "find": "  /\\ (~caught \\/ rethrown)\n  /\\ handled' = thrown",
+    "replace": "  /\\ (~caught \\/ rethrown)\n  /\\ handled' = IF caught THEN thrown ELSE 3"
+  }
+]

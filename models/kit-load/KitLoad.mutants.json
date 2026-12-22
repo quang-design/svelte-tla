@@ -1,0 +1,42 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ env = 1\n  /\\ kind = 0\n  /\\ source = 0",
+    "replace": "/\\ env = 1\n  /\\ kind = 0\n  /\\ source = 99"
+  },
+  {
+    "invariant": "ServerUniversalNoDep",
+    "find": "  /\\ IF env = 0 /\\ kind = 1\n       THEN UNCHANGED dep\n       ELSE dep' = TRUE",
+    "replace": "  /\\ dep' = TRUE"
+  },
+  {
+    "invariant": "UnreadZero",
+    "find": "/\\ source = 0\n  /\\ data = Never",
+    "replace": "/\\ source = 0\n  /\\ data = 0"
+  },
+  {
+    "invariant": "IdleCommitted",
+    "find": "  /\\ data' = source\n  /\\ runs' = runs + 1\n  /\\ inflight' = 0",
+    "replace": "  /\\ data' = Never\n  /\\ runs' = runs + 1\n  /\\ inflight' = 0"
+  },
+  {
+    "invariant": "RaceToken",
+    "find": "  /\\ token' = token + 1\n  /\\ loadTok' = token + 1\n  /\\ inflight' = 2",
+    "replace": "  /\\ token' = token + 1\n  /\\ loadTok' = token\n  /\\ inflight' = 2"
+  },
+  {
+    "invariant": "StaleDropped",
+    "find": "  /\\ inflight = 2\n  /\\ inflight' = 1\n  /\\ stale' = TRUE",
+    "replace": "  /\\ inflight = 2\n  /\\ inflight' = 0\n  /\\ stale' = TRUE"
+  },
+  {
+    "invariant": "SkipKeepsIdle",
+    "find": "       ELSE /\\ skipped' = TRUE\n            /\\ hit' = FALSE\n            /\\ UNCHANGED <<env, kind, source, data, dep, inflight, token, loadTok, stale, runs>>",
+    "replace": "       ELSE /\\ skipped' = TRUE\n            /\\ hit' = FALSE\n            /\\ inflight' = 1\n            /\\ UNCHANGED <<env, kind, source, data, dep, token, loadTok, stale, runs>>"
+  },
+  {
+    "invariant": "HitReruns",
+    "find": "/\\ skipped = FALSE\n  /\\ hit = FALSE",
+    "replace": "/\\ skipped = FALSE\n  /\\ hit = TRUE"
+  }
+]

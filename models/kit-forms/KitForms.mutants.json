@@ -1,0 +1,37 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ phase = 0\n  /\\ result = 0",
+    "replace": "/\\ phase = 9\n  /\\ result = 0"
+  },
+  {
+    "invariant": "SuccessOrder",
+    "find": "       THEN /\\ didReset' = TRUE\n            /\\ invalidated' = TRUE\n            /\\ UNCHANGED <<redirected, errored>>",
+    "replace": "       THEN /\\ didReset' = TRUE\n            /\\ invalidated' = FALSE\n            /\\ UNCHANGED <<redirected, errored>>"
+  },
+  {
+    "invariant": "FailureNoInvalidate",
+    "find": "       THEN UNCHANGED <<didReset, invalidated, redirected, errored>>",
+    "replace": "       THEN /\\ invalidated' = TRUE\n            /\\ UNCHANGED <<didReset, redirected, errored>>"
+  },
+  {
+    "invariant": "RedirectInvalidates",
+    "find": "       THEN /\\ redirected' = TRUE\n            /\\ invalidated' = TRUE\n            /\\ UNCHANGED <<didReset, errored>>",
+    "replace": "       THEN /\\ redirected' = TRUE\n            /\\ invalidated' = FALSE\n            /\\ UNCHANGED <<didReset, errored>>"
+  },
+  {
+    "invariant": "ErrorPage",
+    "find": "       ELSE /\\ errored' = TRUE\n            /\\ UNCHANGED <<didReset, invalidated, redirected>>",
+    "replace": "       ELSE /\\ errored' = FALSE\n            /\\ UNCHANGED <<didReset, invalidated, redirected>>"
+  },
+  {
+    "invariant": "ApplyOnDone",
+    "find": "  /\\ phase = 1\n  /\\ phase' = 2\n  /\\ applied' = TRUE",
+    "replace": "  /\\ phase = 1\n  /\\ phase' = 2\n  /\\ applied' = FALSE"
+  },
+  {
+    "invariant": "SubmittedPending",
+    "find": "  /\\ result' = r\n  /\\ phase' = 1\n  /\\ didReset' = FALSE\n  /\\ invalidated' = FALSE\n  /\\ applied' = FALSE",
+    "replace": "  /\\ result' = 0\n  /\\ phase' = 1\n  /\\ didReset' = FALSE\n  /\\ invalidated' = FALSE\n  /\\ applied' = TRUE"
+  }
+]
