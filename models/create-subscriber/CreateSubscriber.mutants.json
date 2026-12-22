@@ -1,8 +1,13 @@
 [
   {
+    "invariant": "TypeOK",
+    "find": "/\\ readers = 0\n  /\\ starts = 0",
+    "replace": "/\\ readers = 99\n  /\\ starts = 0"
+  },
+  {
     "invariant": "NoStartUntilTrack",
-    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started>>",
-    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ started' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty>>"
+    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started, reentered>>",
+    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ started' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, reentered>>"
   },
   {
     "invariant": "SharedStart",
@@ -21,7 +26,12 @@
   },
   {
     "invariant": "UpdateDirties",
-    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started>>",
-    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, started>>"
+    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started, reentered>>",
+    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, started, reentered>>"
+  },
+  {
+    "invariant": "ReenterNoRestart",
+    "find": "  /\\ started\n  /\\ reentered' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started, untracked>>",
+    "replace": "  /\\ started\n  /\\ reentered' = TRUE\n  /\\ starts' = 0\n  /\\ started' = FALSE\n  /\\ readers' = 0\n  /\\ UNCHANGED <<stops, pendingStop, value, runs, dirty, untracked>>"
   }
 ]

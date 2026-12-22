@@ -8,6 +8,10 @@ describe('mutants', () => {
     it(`${family.id} has mutants`, () => {
       expect(mutants.length).toBeGreaterThan(0);
     });
+    it(`${family.id} covers every cfg invariant`, () => {
+      const named = new Set(mutants.map((mutant) => mutant.invariant));
+      expect(family.invariants.filter((name) => !named.has(name))).toEqual([]);
+    });
     for (const mutant of mutants) {
       it(`${family.id} mutant breaks ${mutant.invariant}`, () => {
         const verdict = checkMutant(family.id, mutant);

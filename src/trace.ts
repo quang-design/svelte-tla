@@ -23,7 +23,18 @@ const ACTION_WORDS: Record<string, string> = {
   Microtask: 'createSubscriber stop microtask',
   Update: 'createSubscriber update()',
   Mount: 'mount, then onMount',
-  Unmount: 'unmount, then onMount cleanup'
+  MountAsync: 'mount, then async onMount',
+  Unmount: 'unmount, then onMount cleanup',
+  QueueTick: 'queue tick',
+  ResolveTick: 'tick microtask, then flushSync',
+  WriteThrow: 'write a throwing $derived source',
+  WriteAlt: 'write the alternate $derived source',
+  SetUseAlt: 'switch the $derived branch',
+  WriteEqA: 'write the maybe-dirty source',
+  ReadEq: 'read the maybe-dirty derived',
+  ArmInner: 'arm a state write inside $effect',
+  FlushInner: 'flushSync an $effect that writes state',
+  ReenterSubscribe: 'subscribe again inside createSubscriber start'
 };
 
 export function variableNames(family: ModelFamily): string[] {

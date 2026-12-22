@@ -145,7 +145,12 @@ describe('negative', () => {
           lastI: 0,
           read: true,
           ignoredOnly: true,
-          cleanAtIgnored: true
+          cleanAtIgnored: true,
+          dRuns: 0,
+          dDirty: true,
+          dRead: false,
+          dLastT: -1,
+          dLastI: -1
         }
       }
     ];
@@ -187,8 +192,8 @@ describe('negative', () => {
 
   it('rejects onMount cleanup without a mount run', () => {
     const trace: TraceObservation[] = [
-      { state: { mounted: false, runs: 0, cleans: 0 } },
-      { action: 'Unmount', state: { mounted: false, runs: 0, cleans: 1 } }
+      { state: { mounted: false, runs: 0, cleans: 0, asyncFn: false, kept: false, asyncSkips: 0 } },
+      { action: 'Unmount', state: { mounted: false, runs: 0, cleans: 1, asyncFn: false, kept: false, asyncSkips: 0 } }
     ];
     expect(failed(conformFamilyId('on-mount', trace))).toBe(true);
   });
@@ -200,7 +205,7 @@ describe('negative', () => {
           src: 1,
           runCount: 0,
           cached: -1,
-          dirty: true,
+          status: 1,
           read: false,
           writes: 0
         }
@@ -211,7 +216,7 @@ describe('negative', () => {
           src: 0,
           runCount: 1,
           cached: -1,
-          dirty: true,
+          status: 1,
           read: false,
           writes: 1
         }

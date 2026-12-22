@@ -1,5 +1,10 @@
 [
   {
+    "invariant": "TypeOK",
+    "find": "/\\ tracked = 0\n  /\\ ignored = 0",
+    "replace": "/\\ tracked = 99\n  /\\ ignored = 0"
+  },
+  {
     "invariant": "CleanSeesLatest",
     "find": "/\\ lastT' = tracked\n  /\\ lastI' = ignored",
     "replace": "/\\ lastT' = 0\n  /\\ lastI' = ignored"
@@ -11,12 +16,27 @@
   },
   {
     "invariant": "UnreadZero",
-    "find": "  /\\ dirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ UNCHANGED <<ignored, runs, lastT, lastI, read>>",
-    "replace": "  /\\ dirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ runs' = 1\n  /\\ UNCHANGED <<ignored, lastT, lastI, read>>"
+    "find": "  /\\ dirty' = TRUE\n  /\\ dDirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ UNCHANGED <<ignored, runs, lastT, lastI, read, dRuns, dRead, dLastT, dLastI>>",
+    "replace": "  /\\ dirty' = TRUE\n  /\\ dDirty' = TRUE\n  /\\ ignoredOnly' = FALSE\n  /\\ cleanAtIgnored' = FALSE\n  /\\ runs' = 1\n  /\\ UNCHANGED <<ignored, lastT, lastI, read, dRuns, dRead, dLastT, dLastI>>"
   },
   {
     "invariant": "IgnoredDoesNotSubscribe",
-    "find": "/\\ cleanAtIgnored' = ~dirty\n  /\\ UNCHANGED <<tracked, runs, dirty, lastT, lastI, read>>",
-    "replace": "/\\ cleanAtIgnored' = ~dirty\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<tracked, runs, lastT, lastI, read>>"
+    "find": "/\\ cleanAtIgnored' = ~dirty\n  /\\ UNCHANGED <<tracked, runs, dirty, lastT, lastI, read, dRuns, dDirty, dRead, dLastT, dLastI>>",
+    "replace": "/\\ cleanAtIgnored' = ~dirty\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<tracked, runs, lastT, lastI, read, dRuns, dDirty, dRead, dLastT, dLastI>>"
+  },
+  {
+    "invariant": "DerivedUnreadZero",
+    "find": "/\\ dRuns = 0\n  /\\ dDirty = TRUE",
+    "replace": "/\\ dRuns = 1\n  /\\ dDirty = TRUE"
+  },
+  {
+    "invariant": "DerivedCleanSeesLatest",
+    "find": "/\\ dLastT' = tracked\n            /\\ dLastI' = ignored",
+    "replace": "/\\ dLastT' = 0\n            /\\ dLastI' = ignored"
+  },
+  {
+    "invariant": "DerivedUnreadDirty",
+    "find": "/\\ dDirty = TRUE\n  /\\ dRead = FALSE",
+    "replace": "/\\ dDirty = FALSE\n  /\\ dRead = FALSE"
   }
 ]

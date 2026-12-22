@@ -1,13 +1,18 @@
 [
   {
+    "invariant": "TypeOK",
+    "find": "/\\ value = 0\n  /\\ pending = FALSE",
+    "replace": "/\\ value = 99\n  /\\ pending = FALSE"
+  },
+  {
     "invariant": "CleanSeesValue",
     "find": "/\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes",
     "replace": "/\\ seen' = 0\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes"
   },
   {
     "invariant": "PendingMeansChange",
-    "find": "THEN /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>",
-    "replace": "THEN /\\ pending' = TRUE /\\ justFlushed' = FALSE /\\ UNCHANGED <<value, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>"
+    "find": "THEN /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites, tickQueued>>",
+    "replace": "THEN /\\ pending' = TRUE /\\ justFlushed' = FALSE /\\ UNCHANGED <<value, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites, tickQueued>>"
   },
   {
     "invariant": "NanBump",
@@ -16,12 +21,12 @@
   },
   {
     "invariant": "FlushDrains",
-    "find": "  /\\ IF pending \\/ effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites>>",
-    "replace": "  /\\ IF pending\n       THEN /\\ pending' = TRUE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ UNCHANGED <<value, writes, nanWrites, seenWrites>>\n       ELSE IF effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites>>"
+    "find": "  /\\ IF pending \\/ effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites, tickQueued>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites, tickQueued>>",
+    "replace": "  /\\ IF pending\n       THEN /\\ pending' = TRUE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ UNCHANGED <<value, writes, nanWrites, seenWrites, tickQueued>>\n       ELSE IF effectRuns = 0\n       THEN /\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ seen' = value\n            /\\ nanSeen' = nanWrites\n            /\\ seenWrites' = writes\n            /\\ UNCHANGED <<value, writes, nanWrites, tickQueued>>\n       ELSE UNCHANGED <<value, pending, effectRuns, seen, writes, nanWrites, nanSeen, seenWrites, tickQueued>>"
   },
   {
     "invariant": "BatchOnce",
-    "find": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<effectRuns, seen, flushes, nanWrites, nanSeen, seenWrites>>",
-    "replace": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ UNCHANGED <<seen, flushes, nanWrites, nanSeen, seenWrites>>"
+    "find": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<effectRuns, seen, flushes, nanWrites, nanSeen, seenWrites, tickQueued>>",
+    "replace": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ UNCHANGED <<seen, flushes, nanWrites, nanSeen, seenWrites, tickQueued>>"
   }
 ]

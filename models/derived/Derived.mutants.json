@@ -1,8 +1,13 @@
 [
   {
+    "invariant": "TypeOK",
+    "find": "/\\ src = 1\n  /\\ runCount = 0",
+    "replace": "/\\ src = 99\n  /\\ runCount = 0"
+  },
+  {
     "invariant": "CacheHit",
-    "find": "ELSE UNCHANGED <<runCount, cached, dirty, read>>",
-    "replace": "ELSE /\\ cached' = 0 /\\ UNCHANGED <<runCount, dirty, read>>"
+    "find": "ELSE UNCHANGED <<runCount, cached, status, read, failed, trackAlt>>",
+    "replace": "ELSE /\\ cached' = 0 /\\ UNCHANGED <<runCount, status, read, failed, trackAlt>>"
   },
   {
     "invariant": "SameGeneration",
@@ -11,17 +16,37 @@
   },
   {
     "invariant": "UnreadZero",
-    "find": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ UNCHANGED <<runCount, cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>",
-    "replace": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ runCount' = runCount + 1\n  /\\ UNCHANGED <<cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>"
+    "find": "/\\ status' = IF ~read THEN Dirty ELSE IF trackAlt THEN status ELSE MaybeDirty\n            /\\ writes' = writes + 1\n            /\\ UNCHANGED <<runCount, cached, read, failed, useAlt, alt, trackAlt, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun, eqA, eqMidRun, eqOutRun, eqRead, eqDirty>>",
+    "replace": "/\\ status' = IF ~read THEN Dirty ELSE IF trackAlt THEN status ELSE MaybeDirty\n            /\\ writes' = writes + 1\n            /\\ runCount' = runCount + 1\n            /\\ UNCHANGED <<cached, read, failed, useAlt, alt, trackAlt, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun, eqA, eqMidRun, eqOutRun, eqRead, eqDirty>>"
   },
   {
     "invariant": "RunBound",
-    "find": "ELSE UNCHANGED <<runCount, cached, dirty, read>>",
-    "replace": "ELSE /\\ runCount' = runCount + 1 /\\ UNCHANGED <<cached, dirty, read>>"
+    "find": "ELSE UNCHANGED <<runCount, cached, status, read, failed, trackAlt>>",
+    "replace": "ELSE /\\ runCount' = runCount + 1 /\\ UNCHANGED <<cached, status, read, failed, trackAlt>>"
   },
   {
     "invariant": "GlitchFree",
     "find": "/\\ sink' = (a + 1) + (a + 2)",
     "replace": "/\\ sink' = (a + 1) + c"
+  },
+  {
+    "invariant": "UnreadDirty",
+    "find": "/\\ status = Dirty\n  /\\ read = FALSE",
+    "replace": "/\\ status = Clean\n  /\\ read = FALSE"
+  },
+  {
+    "invariant": "ThrowCached",
+    "find": "/\\ failed' = TRUE\n                      /\\ cached' = Never",
+    "replace": "/\\ failed' = TRUE\n                      /\\ cached' = 0"
+  },
+  {
+    "invariant": "StaleTrackAlt",
+    "find": "/\\ trackAlt' = useAlt",
+    "replace": "/\\ trackAlt' = FALSE"
+  },
+  {
+    "invariant": "MaybeDirtySkip",
+    "find": "/\\ eqOutRun' = IF eqRead THEN eqOutRun ELSE eqOutRun + 1\n            /\\ eqRead' = TRUE\n            /\\ eqDirty' = FALSE",
+    "replace": "/\\ eqOutRun' = eqOutRun + 1\n            /\\ eqRead' = TRUE\n            /\\ eqDirty' = FALSE"
   }
 ]

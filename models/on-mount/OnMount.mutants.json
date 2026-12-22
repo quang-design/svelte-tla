@@ -1,12 +1,22 @@
 [
   {
-    "invariant": "MountRunsOnce",
-    "find": "/\\ runs' = runs + 1",
-    "replace": "/\\ runs' = runs"
+    "invariant": "TypeOK",
+    "find": "/\\ mounted = FALSE\n  /\\ runs = 0",
+    "replace": "/\\ mounted = FALSE\n  /\\ runs = 99"
   },
   {
-    "invariant": "CleanOnUnmount",
-    "find": "/\\ cleans' = cleans + 1",
-    "replace": "/\\ cleans' = cleans"
+    "invariant": "CleanupOnce",
+    "find": "/\\ cleans' = IF kept THEN cleans + 1 ELSE cleans",
+    "replace": "/\\ cleans' = cleans + 2"
+  },
+  {
+    "invariant": "KeptIffSyncMounted",
+    "find": "  /\\ asyncFn' = FALSE\n  /\\ kept' = TRUE",
+    "replace": "  /\\ asyncFn' = FALSE\n  /\\ kept' = FALSE"
+  },
+  {
+    "invariant": "CleanupBalance",
+    "find": "/\\ runs' = runs + 1\n  /\\ asyncFn' = FALSE\n  /\\ kept' = TRUE",
+    "replace": "/\\ runs' = runs\n  /\\ asyncFn' = FALSE\n  /\\ kept' = TRUE"
   }
 ]

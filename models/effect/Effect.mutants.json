@@ -1,13 +1,18 @@
 [
   {
+    "invariant": "TypeOK",
+    "find": "/\\ n = 0\n  /\\ alive = TRUE",
+    "replace": "/\\ n = 99\n  /\\ alive = TRUE"
+  },
+  {
     "invariant": "PreMatchesEffect",
     "find": "       THEN /\\ effectRuns' = 1\n            /\\ UNCHANGED <<preRuns, preCleans, effectCleans>>",
     "replace": "       THEN /\\ effectRuns' = 1\n            /\\ preRuns' = 2\n            /\\ UNCHANGED <<preCleans, effectCleans>>"
   },
   {
     "invariant": "DestroyCleans",
-    "find": "       ELSE /\\ preCleans' = preCleans + 1\n            /\\ effectCleans' = effectCleans + 1",
-    "replace": "       ELSE UNCHANGED <<preCleans, effectCleans>>"
+    "find": "  /\\ preCleans' = preCleans + 1\n  /\\ IF effectRuns = 0\n       THEN UNCHANGED effectCleans\n       ELSE effectCleans' = effectCleans + 1",
+    "replace": "  /\\ UNCHANGED preCleans\n  /\\ IF effectRuns = 0\n       THEN UNCHANGED effectCleans\n       ELSE effectCleans' = effectCleans + 1"
   },
   {
     "invariant": "LiveCleans",
@@ -33,5 +38,20 @@
     "invariant": "DepsFromLastRun",
     "find": "/\\ trackColor' = cond",
     "replace": "/\\ trackColor' = TRUE"
+  },
+  {
+    "invariant": "TrackingInEffect",
+    "find": "  /\\ sawTracking' = TRUE\n  /\\ sawUntracked' = FALSE\n  /\\ IF effectRuns = 0",
+    "replace": "  /\\ sawTracking' = TRUE\n  /\\ sawUntracked' = TRUE\n  /\\ IF effectRuns = 0"
+  },
+  {
+    "invariant": "InnerWriteDrains",
+    "find": "       THEN /\\ innerM' = 1\n            /\\ innerRuns' = innerRuns + 2\n            /\\ innerDirty' = FALSE",
+    "replace": "       THEN /\\ innerM' = 0\n            /\\ innerRuns' = innerRuns + 2\n            /\\ innerDirty' = FALSE"
+  },
+  {
+    "invariant": "DestroySkipsDirtyRerun",
+    "find": "  /\\ alive' = FALSE\n  /\\ dirty' = FALSE\n  /\\ depDirty' = FALSE",
+    "replace": "  /\\ alive' = FALSE\n  /\\ dirty' = TRUE\n  /\\ depDirty' = FALSE"
   }
 ]
