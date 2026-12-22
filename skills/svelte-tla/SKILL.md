@@ -54,11 +54,11 @@ svelte-tla verify --repo .
 svelte-tla verify --repo . --json
 ```
 
-`verify` walks `.svelte`, `.svelte.ts`, `.svelte.js`, and rune-bearing `.ts`/`.js` files. It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
+`verify` walks `.svelte`, `.svelte.ts`, `.svelte.js`, rune-bearing `.ts`/`.js` files, and SvelteKit route files (`+page.ts`, `+page.server.ts`, `+layout.ts`, `+layout.server.ts`, `+server.ts`, `hooks.server.ts`, `+page.svelte`, `+layout.svelte`). It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
 
-Hazards include async `onMount` cleanup traps, `$effect` cycles, async `$effect` without cancel, cleanup live-ref reads, `createSubscriber` lifecycle gaps, and `$derived` side effects.
+Hazards include async `onMount` cleanup traps, `$effect` cycles, async `$effect` without cancel, cleanup live-ref reads, `createSubscriber` lifecycle gaps, `$derived` side effects, swallowed Kit `redirect`/`error`, shared server module `$state`, async `beforeNavigate` cancel, stale `load` without `depends`, and module `$state` writes during SSR.
 
-A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation can promote `CONFIRMED_BUG` or mark `FALSE_POSITIVE_RULED_OUT`. A cleanup that reads a live ref, like a carousel `api.off` on destroy, is not a confirmed bug.
+A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation can promote `CONFIRMED_BUG` or mark `FALSE_POSITIVE_RULED_OUT`. Confirmation executes the user file or an AST extract of that file against `svelte@5.59.2` or `@sveltejs/kit@2.70.4`. A cleanup that reads a live ref, like a carousel `api.off` on destroy, is not a confirmed bug. Guarded `$effect` cycles and `untrack` writes inside `$derived` are not confirmed bugs.
 
 ## Conform a trace
 

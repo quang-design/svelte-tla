@@ -15,12 +15,15 @@ export type ParsedFile = {
   abs: string;
   source: string;
   lineOffset: number;
+  astOffset: number;
   programs: AstNode[];
 };
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.svelte-kit', 'coverage', '.cache']);
 const SCRIPT_EXT = /\.(svelte\.ts|svelte\.js|ts|js)$/;
 const SVELTE_HINT = /\$state\b|\$derived\b|\$effect\b|\bonMount\b|\bcreateSubscriber\b|from\s+['"]svelte(?:\/[^'"]*)?['"]/;
+const KIT_FILE =
+  /(?:^|\/)(?:\+(?:page|layout)(?:\.server)?|\+server|hooks\.server)\.(?:svelte|[cm]?[jt]s)$/;
 
 function isDirectory(path: string): boolean {
   try {
@@ -35,7 +38,7 @@ function walkFiles(dir: string, acc: string[] = []): string[] {
     if (SKIP_DIRS.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(path, acc);
-    else if (entry.name.endsWith('.svelte') || SCRIPT_EXT.test(entry.name)) acc.push(path);
+    else if (entry.name.endsWith('.svelte') || SCRIPT_EXT.test(entry.name) || isKitRouteFile(entry.name)) acc.push(path);
   }
   return acc;
 }
@@ -77,23 +80,32 @@ function parseComponent(source: string, filename: string): AstNode[] {
   return programsFromAst(ast);
 }
 
-function wrapModule(source: string, filename: string): { wrapped: string; lineOffset: number } {
+function wrapModule(source: string, filename: string): { wrapped: string; lineOffset: number; astOffset: number } {
   const ts = filename.endsWith('.ts') || filename.endsWith('.svelte.ts');
   const open = ts ? '<script module lang="ts">' : '<script module>';
-  return { wrapped: `${open}\n${source}\n</script>`, lineOffset: 1 };
+  return { wrapped: `${open}\n${source}\n</script>`, lineOffset: 1, astOffset: open.length + 1 };
 }
 
-function parseSource(abs: string, source: string): { programs: AstNode[]; lineOffset: number } | undefined {
+export function isKitRouteFile(path: string): boolean {
+  return KIT_FILE.test(path.replaceAll('\\', '/'));
+}
+
+function parseSource(abs: string, source: string): { programs: AstNode[]; lineOffset: number; astOffset: number } | undefined {
   try {
     if (abs.endsWith('.svelte')) {
-      return { programs: parseComponent(source, abs), lineOffset: 0 };
+      return { programs: parseComponent(source, abs), lineOffset: 0, astOffset: 0 };
     }
     if (!SCRIPT_EXT.test(abs)) return undefined;
-    if (!abs.endsWith('.svelte.ts') && !abs.endsWith('.svelte.js') && !SVELTE_HINT.test(source)) {
+    if (
+      !abs.endsWith('.svelte.ts') &&
+      !abs.endsWith('.svelte.js') &&
+      !isKitRouteFile(abs) &&
+      !SVELTE_HINT.test(source)
+    ) {
       return undefined;
     }
-    const { wrapped, lineOffset } = wrapModule(source, abs);
-    return { programs: parseComponent(wrapped, abs), lineOffset };
+    const { wrapped, lineOffset, astOffset } = wrapModule(source, abs);
+    return { programs: parseComponent(wrapped, abs), lineOffset, astOffset };
   } catch {
     return undefined;
   }
@@ -110,12 +122,14 @@ export function discoverRepo(root: string): ParsedFile[] {
       continue;
     }
     const parsed = parseSource(abs, source);
-    if (!parsed || parsed.programs.length === 0) continue;
+    if (!parsed) continue;
+    if (parsed.programs.length === 0 && !abs.endsWith('.svelte')) continue;
     found.push({
       file: relative(root, abs) || abs,
       abs,
       source,
       lineOffset: parsed.lineOffset,
+      astOffset: parsed.astOffset,
       programs: parsed.programs
     });
   }

@@ -41,7 +41,12 @@ export type HazardKind =
   | 'effect-async-no-cancel'
   | 'effect-cleanup-stale-ref'
   | 'create-subscriber-lifecycle'
-  | 'derived-side-effect';
+  | 'derived-side-effect'
+  | 'kit-redirect-swallowed'
+  | 'kit-shared-module-state'
+  | 'kit-async-beforenavigate'
+  | 'kit-stale-load'
+  | 'module-ssr-leak';
 
 export type HazardFinding = {
   file: string;

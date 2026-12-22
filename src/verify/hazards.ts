@@ -407,12 +407,7 @@ function walkDerivedImmediate(fn: AstNode, visit: (node: AstNode) => void, seen 
       if (local) walkDerivedImmediate(local, visit, seen);
     }
     if (calleeName(callee) === 'untrack') {
-      for (const arg of args) {
-        const callback = asNode(arg);
-        if (callback && (callback.type === 'ArrowFunctionExpression' || callback.type === 'FunctionExpression')) {
-          walkDerivedImmediate(callback, visit, seen);
-        }
-      }
+      return;
     }
     if (callee?.type === 'MemberExpression') {
       const method = identName(asNode(callee.property));
@@ -595,6 +590,368 @@ function detectCreateSubscriber(file: ParsedFile): HazardFinding[] {
   return findings;
 }
 
+function baseName(file: ParsedFile): string {
+  const parts = file.file.split(/[\\/]/);
+  return parts[parts.length - 1] ?? file.file;
+}
+
+function isServerModuleFile(file: ParsedFile): boolean {
+  return /^(?:\+(?:page|layout)\.server|\+server|hooks\.server)\.[cm]?[jt]s$/.test(baseName(file));
+}
+
+function isLoadFile(file: ParsedFile): boolean {
+  return /^(?:\+(?:page|layout)(?:\.server)?)\.[cm]?[jt]s$/.test(baseName(file));
+}
+
+function kitLocals(program: AstNode, exported: string): Set<string> {
+  return importedLocals(program, '@sveltejs/kit', exported);
+}
+
+function callMatches(node: AstNode, names: Set<string>): boolean {
+  if (node.type !== 'CallExpression') return false;
+  const name = calleeName(asNode(node.callee));
+  return Boolean(name && names.has(name));
+}
+
+function tryCalls(node: AstNode, names: Set<string>): boolean {
+  let found = false;
+  const block = asNode(node.block);
+  if (!block) return false;
+  walkAst(block, (part) => {
+    if (callMatches(part, names)) found = true;
+  });
+  return found;
+}
+
+function catchRethrowsKit(handler: AstNode, redirectNames: Set<string>, errorNames: Set<string>): boolean {
+  const body = asNode(handler.body);
+  if (!body) return false;
+  const param = identName(asNode(handler.param));
+  let rethrows = false;
+  walkAst(body, (node) => {
+    if (node.type !== 'ThrowStatement') return;
+    const arg = asNode(node.argument);
+    if (!arg) {
+      rethrows = true;
+      return;
+    }
+    if (param && identName(arg) === param) rethrows = true;
+  });
+  if (rethrows) return true;
+  let sawGuard = false;
+  walkAst(body, (node) => {
+    if (node.type !== 'CallExpression') return;
+    const name = calleeName(asNode(node.callee));
+    if (name && (redirectNames.has(name) || errorNames.has(name) || name === 'isRedirect' || name === 'isHttpError')) {
+      sawGuard = true;
+    }
+  });
+  if (!sawGuard) return false;
+  walkAst(body, (node) => {
+    if (node.type === 'ThrowStatement') rethrows = true;
+  });
+  return rethrows;
+}
+
+function detectKitRedirectSwallowed(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const redirects = kitLocals(program, 'redirect');
+    const errors = kitLocals(program, 'error');
+    const isRedirects = kitLocals(program, 'isRedirect');
+    const isHttpErrors = kitLocals(program, 'isHttpError');
+    walkAst(program, (node) => {
+      if (node.type !== 'TryStatement') return;
+      const throwsRedirect = tryCalls(node, redirects);
+      const throwsError = tryCalls(node, errors);
+      if (!throwsRedirect && !throwsError) return;
+      const handler = asNode(node.handler);
+      if (!handler) return;
+      if (catchRethrowsKit(handler, isRedirects, isHttpErrors)) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'kit-redirect-swallowed',
+          'kit-control-flow',
+          throwsRedirect
+            ? 'try/catch swallows redirect() without rethrowing isRedirect'
+            : 'try/catch swallows error() without rethrowing isHttpError'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function moduleLevelStateNodes(program: AstNode): AstNode[] {
+  const found: AstNode[] = [];
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    if (!node) continue;
+    const declaration =
+      node.type === 'VariableDeclaration'
+        ? node
+        : node.type === 'ExportNamedDeclaration'
+          ? asNode(node.declaration)
+          : undefined;
+    if (!declaration || declaration.type !== 'VariableDeclaration') continue;
+    const declarations = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+    for (const item of declarations) {
+      const decl = asNode(item);
+      const init = asNode(decl?.init);
+      const initName = calleeName(init?.type === 'CallExpression' ? asNode(init.callee) : undefined);
+      if (initName === '$state' || initName === '$state.raw') found.push(decl ?? node);
+    }
+  }
+  return found;
+}
+
+function detectKitSharedModuleState(file: ParsedFile): HazardFinding[] {
+  if (!isServerModuleFile(file) && !file.abs.endsWith('.svelte.ts') && !file.abs.endsWith('.svelte.js')) {
+    return [];
+  }
+  if (!isServerModuleFile(file)) return [];
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    for (const node of moduleLevelStateNodes(program)) {
+      findings.push(
+        finding(
+          file,
+          node,
+          'kit-shared-module-state',
+          'kit-ssr-isolation',
+          'module-level $state in a server load, endpoint, or hook is shared across requests'
+        )
+      );
+    }
+  }
+  return findings;
+}
+
+function importedSharedStateFiles(file: ParsedFile, files: ParsedFile[]): ParsedFile[] {
+  const specs = [...file.source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((match) => match[1] ?? '');
+  const hits: ParsedFile[] = [];
+  for (const other of files) {
+    if (!other.abs.endsWith('.svelte.ts') && !other.abs.endsWith('.svelte.js')) continue;
+    const stem = other.file.replace(/\.(svelte\.[jt]s)$/, '');
+    if (specs.some((spec) => spec.includes(stem.split('/').pop() ?? stem) || other.file.endsWith(spec.replace(/^\.\//, '')))) {
+      if (other.programs.some((program) => moduleLevelStateNodes(program).length > 0)) hits.push(other);
+    }
+  }
+  return hits;
+}
+
+function beforeNavigateLocals(program: AstNode): Set<string> {
+  return importedLocals(program, '$app/navigation', 'beforeNavigate');
+}
+
+function cancelBeforeAwait(fn: AstNode): boolean {
+  const body = asNode(fn.body);
+  if (!body) return false;
+  let sawAwait = false;
+  let cancelBefore = false;
+  walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
+    if (node.type === 'AwaitExpression') sawAwait = true;
+    if (!sawAwait && node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (name === 'cancel' || name?.endsWith('.cancel')) cancelBefore = true;
+    }
+  }, fn.expression ? fn : body);
+  return cancelBefore;
+}
+
+function detectKitAsyncBeforeNavigate(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const locals = beforeNavigateLocals(program);
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression') return;
+      const name = calleeName(asNode(node.callee));
+      if (!name || !locals.has(name)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn || !fn.async) return;
+      if (cancelBeforeAwait(fn)) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'kit-async-beforenavigate',
+          'kit-navigate',
+          'async beforeNavigate cannot cancel after await because Kit does not wait for the callback'
+        )
+      );
+    });
+  }
+  return findings;
+}
+
+function loadFunctions(program: AstNode): AstNode[] {
+  const found: AstNode[] = [];
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    if (!node) continue;
+    if (node.type === 'ExportNamedDeclaration') {
+      const decl = asNode(node.declaration);
+      if (decl?.type === 'FunctionDeclaration' && identName(asNode(decl.id)) === 'load') found.push(decl);
+      if (decl?.type === 'VariableDeclaration') {
+        const declarations = Array.isArray(decl.declarations) ? decl.declarations : [];
+        for (const item of declarations) {
+          const declarator = asNode(item);
+          if (identName(asNode(declarator?.id)) === 'load') {
+            const init = asNode(declarator?.init);
+            if (init && FUNCTION_TYPES.has(init.type)) found.push(init);
+          }
+        }
+      }
+    }
+  }
+  return found;
+}
+
+function loadTracksDeps(fn: AstNode): boolean {
+  let tracked = false;
+  walkAst(fn, (node) => {
+    if (node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (name === 'fetch' || name === 'depends' || name?.endsWith('.fetch') || name?.endsWith('.depends')) tracked = true;
+    }
+    if (node.type === 'Identifier' && (node.name === 'url' || node.name === 'params' || node.name === 'route')) tracked = true;
+    if (node.type === 'MemberExpression') {
+      const object = identName(asNode(node.object));
+      if (object === 'url' || object === 'params' || object === 'route') tracked = true;
+    }
+  });
+  return tracked;
+}
+
+function moduleMutableNames(program: AstNode): Set<string> {
+  const names = new Set<string>();
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    if (!node) continue;
+    const declaration =
+      node.type === 'VariableDeclaration'
+        ? node
+        : node.type === 'ExportNamedDeclaration'
+          ? asNode(node.declaration)
+          : undefined;
+    if (!declaration || declaration.type !== 'VariableDeclaration') continue;
+    if (declaration.kind !== 'let' && declaration.kind !== 'var') continue;
+    const declarations = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+    for (const item of declarations) {
+      const name = identName(asNode(asNode(item)?.id));
+      if (name) names.add(name);
+    }
+  }
+  for (const node of moduleLevelStateNodes(program)) {
+    const name = identName(asNode(node.id));
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+function detectKitStaleLoad(file: ParsedFile): HazardFinding[] {
+  if (!isLoadFile(file)) return [];
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const mutable = moduleMutableNames(program);
+    for (const fn of loadFunctions(program)) {
+      const { reads, writes } = readsAndWrites(fn, mutable);
+      const usesCache = [...reads, ...writes].length > 0;
+      const staleAsync = Boolean(fn.async) && !loadTracksDeps(fn);
+      if (!usesCache && !staleAsync) continue;
+      findings.push(
+        finding(
+          file,
+          fn,
+          'kit-stale-load',
+          'kit-load',
+          usesCache
+            ? 'load reads or writes module cache without depends, so invalidate can race'
+            : 'async load has no fetch, depends, url, params, or route dependency'
+        )
+      );
+    }
+  }
+  return findings;
+}
+
+function sveltePrograms(file: ParsedFile): { instance?: AstNode; module?: AstNode } {
+  const out: { instance?: AstNode; module?: AstNode } = {};
+  if (!file.abs.endsWith('.svelte')) {
+    if (file.programs[0]) out.module = file.programs[0];
+    return out;
+  }
+  const hasModule = /<script\b[^>]*\bmodule\b/.test(file.source);
+  const hasInstance = /<script\b(?![^>]*\bmodule\b)/.test(file.source);
+  if (hasInstance && hasModule) {
+    if (file.programs[0]) out.instance = file.programs[0];
+    if (file.programs[1]) out.module = file.programs[1];
+    return out;
+  }
+  if (hasModule && file.programs[0]) out.module = file.programs[0];
+  else if (hasInstance && file.programs[0]) out.instance = file.programs[0];
+  return out;
+}
+
+function writesNames(program: AstNode | undefined, names: Set<string>): boolean {
+  if (!program || names.size === 0) return false;
+  let found = false;
+  const visit = (node: AstNode): void => {
+    const call = node.type === 'CallExpression' ? calleeName(asNode(node.callee)) : undefined;
+    if (call === '$effect' || call === '$effect.pre' || call === '$effect.root' || call === '$derived' || call === '$derived.by') {
+      return;
+    }
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+      const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
+      for (const name of targetNames(target)) if (names.has(name)) found = true;
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child) {
+          const nested = asNode(item);
+          if (nested) visit(nested);
+        }
+      } else {
+        const nested = asNode(child);
+        if (nested) visit(nested);
+      }
+    }
+  };
+  visit(program);
+  return found;
+}
+
+function detectModuleSsrLeak(file: ParsedFile): HazardFinding[] {
+  const { instance, module } = sveltePrograms(file);
+  const moduleProgram = module ?? (!file.abs.endsWith('.svelte') ? file.programs[0] : undefined);
+  if (!moduleProgram) return [];
+  const states = moduleLevelStateNodes(moduleProgram);
+  if (states.length === 0) return [];
+  const names = new Set<string>();
+  for (const node of states) {
+    const name = identName(asNode(node.id));
+    if (name) names.add(name);
+  }
+  const written = writesNames(instance, names) || writesNames(moduleProgram, names);
+  if (!written) return [];
+  if (isServerModuleFile(file)) return [];
+  return states.map((node) =>
+    finding(
+      file,
+      node,
+      'module-ssr-leak',
+      'module-state',
+      'module-level $state is written during render and leaks across SSR requests'
+    )
+  );
+}
+
 function detectDerivedSideEffect(file: ParsedFile): HazardFinding[] {
   const findings: HazardFinding[] = [];
   for (const program of file.programs) {
@@ -622,13 +979,42 @@ export const DETECTORS: Detector[] = [
   { hazard: 'effect-async-no-cancel', contract: 'effect', detect: detectEffectAsync },
   { hazard: 'effect-cleanup-stale-ref', contract: 'effect', detect: detectCleanupStaleRef },
   { hazard: 'create-subscriber-lifecycle', contract: 'create-subscriber', detect: detectCreateSubscriber },
-  { hazard: 'derived-side-effect', contract: 'derived', detect: detectDerivedSideEffect }
+  { hazard: 'derived-side-effect', contract: 'derived', detect: detectDerivedSideEffect },
+  { hazard: 'kit-redirect-swallowed', contract: 'kit-control-flow', detect: detectKitRedirectSwallowed },
+  { hazard: 'kit-shared-module-state', contract: 'kit-ssr-isolation', detect: detectKitSharedModuleState },
+  { hazard: 'kit-async-beforenavigate', contract: 'kit-navigate', detect: detectKitAsyncBeforeNavigate },
+  { hazard: 'kit-stale-load', contract: 'kit-load', detect: detectKitStaleLoad },
+  { hazard: 'module-ssr-leak', contract: 'module-state', detect: detectModuleSsrLeak }
 ];
+
+function detectImportedSharedState(files: ParsedFile[]): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const file of files) {
+    if (!isServerModuleFile(file) && !isLoadFile(file)) continue;
+    for (const shared of importedSharedStateFiles(file, files)) {
+      for (const program of shared.programs) {
+        for (const node of moduleLevelStateNodes(program)) {
+          findings.push(
+            finding(
+              shared,
+              node,
+              'kit-shared-module-state',
+              'kit-ssr-isolation',
+              `module-level $state in ${shared.file} is imported by server load ${file.file}`
+            )
+          );
+        }
+      }
+    }
+  }
+  return findings;
+}
 
 export function detectHazards(files: ParsedFile[]): HazardFinding[] {
   const findings: HazardFinding[] = [];
   for (const file of files) {
     for (const detector of DETECTORS) findings.push(...detector.detect(file));
   }
+  findings.push(...detectImportedSharedState(files));
   return findings;
 }

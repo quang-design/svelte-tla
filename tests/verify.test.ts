@@ -392,6 +392,176 @@ export function watch(target: EventTarget) {
     expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);
   });
 
+  it('does not flag $derived that writes $state inside untrack', async () => {
+    const root = fixture({
+      'src/Untrack.svelte': `<script>
+  let n = $state(0);
+  let d = $derived.by(() => {
+    untrack(() => {
+      n = 1;
+    });
+    return n;
+  });
+</script>
+<p>{d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('confirms an $effect cycle in a .svelte.ts module', async () => {
+    const root = fixture({
+      'src/cycle.svelte.ts': `let n = $state(0);
+$effect.root(() => {
+  $effect(() => {
+    n = n + 1;
+  });
+});
+export function read() { return n; }
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'effect-cycle');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a $derived write in a .svelte.ts module', async () => {
+    const root = fixture({
+      'src/derived.svelte.ts': `let n = $state(0);
+let d = $derived.by(() => {
+  n += 1;
+  return n;
+});
+export function read() { return d; }
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'derived-side-effect');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('discovers Kit route files and confirms a swallowed redirect', async () => {
+    const root = fixture({
+      'src/routes/+page.server.ts': `import { redirect } from '@sveltejs/kit';
+
+export function load() {
+  try {
+    redirect(303, '/login');
+  } catch {
+    return { ok: false };
+  }
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'kit-redirect-swallowed');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.file).toBe('src/routes/+page.server.ts');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not flag a redirect catch that rethrows isRedirect', async () => {
+    const root = fixture({
+      'src/routes/+page.server.ts': `import { redirect, isRedirect } from '@sveltejs/kit';
+
+export function load() {
+  try {
+    redirect(303, '/login');
+  } catch (e) {
+    if (isRedirect(e)) throw e;
+    return { ok: false };
+  }
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'kit-redirect-swallowed')).toHaveLength(0);
+  });
+
+  it('confirms module-level $state leaking across two SSR renders', async () => {
+    const root = fixture({
+      'src/Leak.svelte': `<script module>
+  let n = $state(0);
+</script>
+<script>
+  n += 1;
+</script>
+<p>{n}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'module-ssr-leak');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(hits[0]?.evidence).toContain('SSR render()');
+  });
+
+  it('flags module-level $state in a server load', async () => {
+    const root = fixture({
+      'src/routes/+page.server.ts': `let user = $state(null);
+
+export function load() {
+  return { user };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'kit-shared-module-state').length).toBeGreaterThan(0);
+  });
+
+  it('flags async beforeNavigate that cancels after await', async () => {
+    const root = fixture({
+      'src/routes/+page.svelte': `<script>
+  import { beforeNavigate } from '$app/navigation';
+  beforeNavigate(async (navigation) => {
+    await Promise.resolve();
+    navigation.cancel();
+  });
+</script>
+<p>page</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'kit-async-beforenavigate');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('flags a load that caches data in module state', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+
+export async function load() {
+  if (!cached) cached = { n: 1 };
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('discovers Kit layout and endpoint files', async () => {
+    const { discoverRepo } = await import('../src/verify/discover.ts');
+    const root = fixture({
+      'src/routes/+layout.ts': `export function load() { return {}; }\n`,
+      'src/routes/+layout.server.ts': `export function load() { return {}; }\n`,
+      'src/routes/+server.ts': `export function GET() { return new Response('ok'); }\n`,
+      'src/hooks.server.ts': `export async function handle({ event, resolve }) { return resolve(event); }\n`,
+      'src/routes/+layout.svelte': `<p>layout</p>\n`,
+      'src/routes/+page.svelte': `<p>page</p>\n`
+    });
+    const files = discoverRepo(root).map((file) => file.file).sort();
+    expect(files).toEqual([
+      'src/hooks.server.ts',
+      'src/routes/+layout.server.ts',
+      'src/routes/+layout.svelte',
+      'src/routes/+layout.ts',
+      'src/routes/+page.svelte',
+      'src/routes/+server.ts'
+    ]);
+  });
+
   it('confirms $derived that mutates $state inside forEach', async () => {
     const root = fixture({
       'src/Each.svelte': `<script>

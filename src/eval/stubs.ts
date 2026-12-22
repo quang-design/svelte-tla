@@ -88,6 +88,20 @@ export const navigating = null;
 export const updated = { current: false };
 `;
 
+export const APP_NAVIGATION = `export function beforeNavigate() {}
+export function afterNavigate() {}
+export function onNavigate() {}
+export function goto() { return Promise.resolve(); }
+export function invalidate() { return Promise.resolve(); }
+export function invalidateAll() { return Promise.resolve(); }
+export function refreshAll() { return Promise.resolve(); }
+export function preloadCode() { return Promise.resolve(); }
+export function preloadData() { return Promise.resolve(); }
+export function pushState() {}
+export function replaceState() {}
+export function disableScrollHandling() {}
+`;
+
 export const BITS = `function part() { return {}; }
 export const Dialog = { Root: part, Portal: part, Content: part, Overlay: part, Trigger: part, Close: part, Title: part, Description: part };
 export const Avatar = { Root: part, Image: part, Fallback: part };

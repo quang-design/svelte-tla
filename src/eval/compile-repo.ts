@@ -4,9 +4,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compile } from 'svelte/compiler';
+import { compile, compileModule } from 'svelte/compiler';
 import { repoRoot } from '../models.ts';
 import {
+  APP_NAVIGATION,
   APP_STATE,
   BITS,
   CLSX,
@@ -58,9 +59,11 @@ function collectImports(source: string): string[] {
   return [...found];
 }
 
+export type CompileGenerate = 'client' | 'server';
+
 export type CompileRepo = {
   dir: string;
-  emit: (absPath: string) => string;
+  emit: (absPath: string, generate?: CompileGenerate) => string;
   rewrite: (fromFile: string, source: string) => string;
 };
 
@@ -80,12 +83,15 @@ export function createCompiler(checkout: string): CompileRepo {
   const emitted = new Map<string, string>();
   const require = createRequire(join(repoRoot(), 'package.json'));
 
-  function installed(specifier: string): boolean {
+  function installedHref(specifier: string): string | undefined {
     try {
-      require.resolve(specifier);
-      return true;
+      return pathToFileURL(require.resolve(specifier)).href;
     } catch {
-      return false;
+      try {
+        return import.meta.resolve(specifier);
+      } catch {
+        return undefined;
+      }
     }
   }
 
@@ -125,6 +131,7 @@ export default { Dialog, Avatar };
       );
     }
     if (specifier === '$app/paths') return writeOut('app-paths.js', PATHS);
+    if (specifier === '$app/navigation') return writeOut('app-navigation.js', APP_NAVIGATION);
     if (specifier.startsWith('$app/')) return writeOut('app-state.js', APP_STATE);
     if (specifier.includes('$types') || specifier.startsWith('@atproto/')) return writeOut('empty.js', 'export default {};\n');
     if (specifier === 'shiki' || specifier.startsWith('shiki/')) {
@@ -151,52 +158,58 @@ export default { Dialog, Avatar };
     return href;
   }
 
-  function resolveSpecifier(fromFile: string, specifier: string): string {
+  function resolveSpecifier(fromFile: string, specifier: string, generate: CompileGenerate): string {
     if (specifier.startsWith('node:')) return specifier;
     if (specifier === 'svelte' || specifier.startsWith('svelte/')) {
-      try {
-        return pathToFileURL(require.resolve(specifier)).href;
-      } catch {
-        return stubHref(specifier);
-      }
+      const href = installedHref(specifier);
+      return href ?? stubHref(specifier);
     }
     if (specifier.startsWith('$lib/')) {
       const found = resolveFile(join(checkout, 'src/lib', specifier.slice(5)));
       if (!found) throw new Error(`missing $lib import ${specifier} from ${fromFile}`);
-      return emit(found);
+      return emit(found, generate);
     }
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
       const base = specifier.startsWith('/') ? specifier : join(dirname(fromFile), specifier);
       const found = resolveFile(base);
       if (!found) throw new Error(`missing relative import ${specifier} from ${fromFile}`);
-      return emit(found);
+      return emit(found, generate);
     }
-    if (installed(specifier)) return pathToFileURL(require.resolve(specifier)).href;
+    const installed = installedHref(specifier);
+    if (installed) return installed;
     return stubHref(specifier);
   }
 
-  function rewrite(fromFile: string, source: string): string {
+  function rewrite(fromFile: string, source: string, generate: CompileGenerate = 'client'): string {
     return source.replace(importRe(), (full, a, b) => {
       const spec = a ?? b;
       if (!spec || spec.startsWith('file:') || spec.startsWith('/')) return full;
-      const next = resolveSpecifier(fromFile, spec);
+      const next = resolveSpecifier(fromFile, spec, generate);
       return full.replace(`'${spec}'`, `'${next}'`).replace(`"${spec}"`, `"${next}"`);
     });
   }
 
-  function emit(absPath: string): string {
-    const cached = emitted.get(absPath);
+  function emit(absPath: string, generate: CompileGenerate = 'client'): string {
+    const cacheKey = `${generate}:${absPath}`;
+    const cached = emitted.get(cacheKey);
     if (cached) return cached;
     const source = readFileSync(absPath, 'utf8');
-    const outName = `${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
-    emitted.set(absPath, pathToFileURL(join(dir, outName)).href);
+    const outName = `${generate}-${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
+    emitted.set(cacheKey, pathToFileURL(join(dir, outName)).href);
     let js = source;
     if (absPath.endsWith('.svelte')) {
-      js = compile(source, { generate: 'client', filename: absPath, dev: false }).js.code;
-    } else if (absPath.endsWith('.ts') || absPath.endsWith('.svelte.ts')) {
+      js = compile(source, { generate, filename: absPath, dev: false }).js.code;
+    } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
+      const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
+      js = compileModule(stripped, {
+        filename: absPath.replace(/\.ts$/, '.js'),
+        generate,
+        dev: false
+      }).js.code;
+    } else if (absPath.endsWith('.ts')) {
       js = stripTs(source);
     }
-    const rewritten = rewrite(absPath, js);
+    const rewritten = rewrite(absPath, js, generate);
     writeFileSync(join(dir, outName), rewritten);
     return pathToFileURL(join(dir, outName)).href;
   }
