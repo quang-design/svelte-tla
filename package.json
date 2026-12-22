@@ -1,0 +1,41 @@
+{
+  "name": "svelte-tla",
+  "version": "0.0.0",
+  "description": "Trace-checked TLA+ models of Svelte 5 reactivity",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.33.4",
+  "bin": {
+    "svelte-tla": "./bin/svelte-tla.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "models",
+    "skills",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:models": "node --import tsx src/cli.ts check",
+    "check:conformance": "vitest run tests/conformance.test.ts tests/negative.test.ts",
+    "eval": "node evals/run.mjs",
+    "ci": "pnpm typecheck && pnpm test && pnpm check:models"
+  },
+  "dependencies": {
+    "everystate": "0.4.13",
+    "svelte": "5.59.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tla": "0.0.24",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
