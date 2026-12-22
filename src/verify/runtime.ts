@@ -1,6 +1,9 @@
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import { ensureDom, loadSvelte } from '../harness/runtime.ts';
 import { compileClientComponent, compileClientModule } from '../harness/compile.ts';
 import { createCompiler } from '../eval/compile-repo.ts';
+import { repoRoot } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
 import type { ParsedFile } from './discover.ts';
 
@@ -11,10 +14,6 @@ type Confirm = {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isSvelteError(error: unknown, code: string): boolean {
-  return errorMessage(error).includes(code);
 }
 
 async function runtimeReady(): Promise<boolean> {
@@ -63,41 +62,6 @@ async function confirmAsyncOnMount(): Promise<Confirm> {
   };
 }
 
-async function confirmEffectCycle(): Promise<Confirm> {
-  await ensureDom();
-  const { mount, unmount, flushSync } = await loadSvelte();
-  const href = compileClientComponent(
-    `<script>
-      let n = $state(0);
-      $effect(() => { n = n + 1 });
-    </script><p>{n}</p>`,
-    'verify-effect-cycle'
-  );
-  const mod = (await import(href)) as { default: unknown };
-  const target = document.createElement('div');
-  document.body.appendChild(target);
-  try {
-    const instance = mount(mod.default as never, { target });
-    flushSync();
-    unmount(instance);
-    target.remove();
-    return {
-      verdict: 'FALSE_POSITIVE_RULED_OUT',
-      evidence: 'runtime: read/write $effect mounted without a depth error'
-    };
-  } catch (error) {
-    target.remove();
-    const message = errorMessage(error);
-    if (isSvelteError(error, 'effect_update_depth_exceeded')) {
-      return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: 'runtime: $effect that reads and writes the same $state threw effect_update_depth_exceeded'
-      };
-    }
-    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: `runtime: cycle repro failed: ${message}` };
-  }
-}
-
 async function confirmCreateSubscriber(): Promise<Confirm> {
   await ensureDom();
   await loadSvelte();
@@ -136,47 +100,6 @@ async function confirmCreateSubscriber(): Promise<Confirm> {
     verdict: 'FALSE_POSITIVE_RULED_OUT',
     evidence: `runtime: createSubscriber starts=${result.starts} stops=${result.stops}`
   };
-}
-
-async function confirmDerivedSideEffect(): Promise<Confirm> {
-  await ensureDom();
-  const { mount, unmount, flushSync } = await loadSvelte();
-  const href = compileClientComponent(
-    `<script>
-      let n = $state(0);
-      let d = $derived.by(() => { n += 1; return n });
-    </script><p>{n}:{d}</p>`,
-    'verify-derived-side'
-  );
-  const mod = (await import(href)) as { default: unknown };
-  const target = document.createElement('div');
-  document.body.appendChild(target);
-  try {
-    const instance = mount(mod.default as never, { target });
-    flushSync();
-    const text = target.textContent ?? '';
-    unmount(instance);
-    target.remove();
-    if (text.trim() !== '0:0') {
-      return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: reading $derived wrote $state; rendered ${text.trim()}`
-      };
-    }
-    return {
-      verdict: 'FALSE_POSITIVE_RULED_OUT',
-      evidence: 'runtime: derived mutation left $state unchanged'
-    };
-  } catch (error) {
-    target.remove();
-    if (isSvelteError(error, 'state_unsafe_mutation')) {
-      return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: 'runtime: $derived that writes $state threw state_unsafe_mutation'
-      };
-    }
-    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: `runtime: derived repro failed: ${errorMessage(error)}` };
-  }
 }
 
 async function mountUserFile(repo: string, file: ParsedFile): Promise<{ ok: boolean; error?: string }> {
@@ -234,7 +157,7 @@ async function confirmUserCycle(repo: string, file: ParsedFile | undefined): Pro
   const mounted = await mountUserFile(repo, file);
   if (mounted.ok) {
     return {
-      verdict: 'NEEDS_RUNTIME_CHECK',
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
       evidence: `runtime: ${file.file} mounted without effect_update_depth_exceeded`
     };
   }
@@ -244,19 +167,60 @@ async function confirmUserCycle(repo: string, file: ParsedFile | undefined): Pro
       evidence: `runtime: mounting ${file.file} threw effect_update_depth_exceeded`
     };
   }
-  return undefined;
+  return {
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    evidence: `runtime: could not mount ${file.file}: ${mounted.error ?? 'unknown error'}`
+  };
+}
+
+function mountUserFileIsolated(repo: string, file: ParsedFile): { ok: boolean; error?: string } {
+  const helper = join(repoRoot(), 'src/verify/mount-isolated.ts');
+  const result = spawnSync(process.execPath, ['--conditions=browser', helper, repo, file.abs], {
+    encoding: 'utf8',
+    cwd: repoRoot()
+  });
+  const line = (result.stdout ?? '')
+    .split('\n')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .at(-1);
+  if (!line) {
+    return { ok: false, error: result.stderr?.trim() || 'isolated mount produced no output' };
+  }
+  try {
+    return JSON.parse(line) as { ok: boolean; error?: string };
+  } catch {
+    return { ok: false, error: `isolated mount returned non-JSON: ${line}` };
+  }
 }
 
 async function confirmUserDerived(repo: string, file: ParsedFile | undefined): Promise<Confirm | undefined> {
-  if (!file || !file.abs.endsWith('.svelte')) return undefined;
-  const mounted = await mountUserFile(repo, file);
+  if (!file) {
+    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for derived check' };
+  }
+  if (!file.abs.endsWith('.svelte')) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} is not a component, derived side effect was not executed`
+    };
+  }
+  const mounted = mountUserFileIsolated(repo, file);
   if (mounted.error?.includes('state_unsafe_mutation')) {
     return {
       verdict: 'CONFIRMED_BUG',
       evidence: `runtime: mounting ${file.file} threw state_unsafe_mutation`
     };
   }
-  return undefined;
+  if (mounted.ok) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} mounted without state_unsafe_mutation`
+    };
+  }
+  return {
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    evidence: `runtime: could not mount ${file.file}: ${mounted.error ?? 'unknown error'}`
+  };
 }
 
 export async function confirmFindings(
@@ -286,9 +250,15 @@ export async function confirmFindings(
     } else if (finding.hazard === 'create-subscriber-lifecycle') {
       result = await cached('create-subscriber-lifecycle', confirmCreateSubscriber);
     } else if (finding.hazard === 'effect-cycle') {
-      result = (await confirmUserCycle(repo, file)) ?? (await cached('effect-cycle', confirmEffectCycle));
+      result = (await confirmUserCycle(repo, file)) ?? {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: 'runtime: cycle check needs a mountable component'
+      };
     } else if (finding.hazard === 'derived-side-effect') {
-      result = (await confirmUserDerived(repo, file)) ?? (await cached('derived-side-effect', confirmDerivedSideEffect));
+      result = (await confirmUserDerived(repo, file)) ?? {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: 'runtime: derived check needs a mountable component'
+      };
     } else if (finding.hazard === 'effect-cleanup-stale-ref') {
       result = await confirmCleanup(repo, file, finding);
     }

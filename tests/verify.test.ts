@@ -217,6 +217,40 @@ export function watch(target: EventTarget) {
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
+  it('confirms a derived write after a legacy component has mounted', async () => {
+    const legacy = fixture({
+      'src/Legacy.svelte': `<p>legacy</p>`
+    });
+    await verifyRepo(legacy);
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const href = createCompiler(legacy).emit(join(legacy, 'src/Legacy.svelte'));
+    const mod = (await import(href)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    unmount(instance);
+    target.remove();
+
+    const root = fixture({
+      'src/Bad.svelte': `<script>
+  let n = $state(0);
+  let d = $derived.by(() => {
+    n += 1;
+    return n;
+  });
+</script>
+<p>{d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'derived-side-effect');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('does not flag a pure $derived', async () => {
     const root = fixture({
       'src/Ok.svelte': `<script>
@@ -227,5 +261,153 @@ export function watch(target: EventTarget) {
     });
     const { findings } = await verifyRepo(root);
     expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not confirm a guarded $effect that reads and writes the same $state', async () => {
+    const root = fixture({
+      'src/Guarded.svelte': `<script>
+  let count = $state(2);
+  let stepStates = $state([]);
+  $effect(() => {
+    if (stepStates.length !== count) {
+      stepStates = Array.from({ length: count }, () => 0);
+    }
+  });
+</script>
+<p>{stepStates.length}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'effect-cycle');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    expect(hits[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+  });
+
+  it('does not confirm a cycle when the user file cannot be mounted', async () => {
+    const root = fixture({
+      'src/Broken.svelte': `<script>
+  import { missing } from './does-not-exist.js';
+  let n = $state(0);
+  $effect(() => {
+    n = n + 1;
+  });
+</script>
+<p>{missing}{n}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'effect-cycle');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+  });
+
+  it('does not flag $derived that builds a local array or calls a value-returning set', async () => {
+    const root = fixture({
+      'src/Months.svelte': `<script>
+  let placeholder = $state({
+    month: 1,
+    set({ month }) {
+      return { month, set: this.set };
+    }
+  });
+  let items = $derived.by(() => {
+    const date = placeholder.set({ month: 3 });
+    const months = [];
+    months.push({ value: date.month, label: String(date.month) });
+    return months;
+  });
+</script>
+<p>{items.length}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag $derived whose mutation lives in a deferred callback', async () => {
+    const root = fixture({
+      'src/Deferred.svelte': `<script>
+  let n = $state(0);
+  let d = $derived.by(() => {
+    const apply = () => {
+      n = 1;
+    };
+    return apply;
+  });
+</script>
+<p>{typeof d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('flags $derived that calls a local helper which writes the DOM', async () => {
+    const root = fixture({
+      'src/Helper.svelte': `<script>
+  let mode = $state('dark');
+  let current = $derived.by(() => {
+    function update() {
+      document.documentElement.classList.add(mode);
+    }
+    update();
+    return mode;
+  });
+</script>
+<p>{current}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);
+  });
+
+  it('still flags $derived that writes the DOM while computing', async () => {
+    const root = fixture({
+      'src/Theme.svelte': `<script>
+  let mode = $state('dark');
+  let current = $derived.by(() => {
+    document.documentElement.classList.add(mode);
+    document.documentElement.style.colorScheme = mode;
+    return mode;
+  });
+</script>
+<p>{current}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'derived-side-effect');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('flags $derived that writes $state inside Array.from', async () => {
+    const root = fixture({
+      'src/From.svelte': `<script>
+  let n = $state(0);
+  let d = $derived.by(() => {
+    return Array.from({ length: 1 }, () => {
+      n = 1;
+      return n;
+    });
+  });
+</script>
+<p>{d[0]}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);
+  });
+
+  it('confirms $derived that mutates $state inside forEach', async () => {
+    const root = fixture({
+      'src/Each.svelte': `<script>
+  let n = $state(0);
+  let d = $derived.by(() => {
+    [1].forEach(() => {
+      n += 1;
+    });
+    return n;
+  });
+</script>
+<p>{d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'derived-side-effect');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 });

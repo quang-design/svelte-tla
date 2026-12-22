@@ -10,6 +10,9 @@ type Detector = {
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 const CANCEL_NAMES = /^(cancelled|canceled|stale|aborted|ignore|ignored|token|generation|gen|seq|alive)$/i;
 const MUTATING_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
+const LOCAL_ARRAY_MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse']);
+const STATEMENT_MUTATORS = new Set(['set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
+const IMMEDIATE_METHODS = new Set(['map', 'filter', 'forEach', 'reduce', 'reduceRight', 'flatMap', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'from']);
 
 function finding(
   file: ParsedFile,
@@ -355,10 +358,82 @@ function derivedCallbacks(program: AstNode): Array<{ node: AstNode; fn: AstNode 
   return found;
 }
 
+function expressionStatementCalls(fn: AstNode): Set<AstNode> {
+  const calls = new Set<AstNode>();
+  walkAst(fn, (node) => {
+    if (node.type !== 'ExpressionStatement') return;
+    const expr = asNode(node.expression);
+    if (expr?.type === 'CallExpression') calls.add(expr);
+  });
+  return calls;
+}
+
+function receiverIsLocal(callee: AstNode, locals: Set<string>): boolean {
+  if (callee.type !== 'MemberExpression') return false;
+  const names = targetNames(asNode(callee.object));
+  return names.length > 0 && names.every((name) => locals.has(name));
+}
+
+function localFunction(scope: AstNode, name: string): AstNode | undefined {
+  let found: AstNode | undefined;
+  walkAst(scope, (node) => {
+    if (found) return;
+    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
+    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+      const init = asNode(node.init);
+      if (init && (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')) found = init;
+    }
+  });
+  return found;
+}
+
+function walkDerivedImmediate(fn: AstNode, visit: (node: AstNode) => void, seen = new Set<AstNode>()): void {
+  if (seen.has(fn)) return;
+  seen.add(fn);
+  const body = asNode(fn.body);
+  if (!body) return;
+  const root = fn.expression ? fn : body;
+  const step = (node: AstNode) => {
+    visit(node);
+    if (node.type !== 'CallExpression') return;
+    const callee = asNode(node.callee);
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    if (callee && (callee.type === 'ArrowFunctionExpression' || callee.type === 'FunctionExpression')) {
+      walkDerivedImmediate(callee, visit, seen);
+    }
+    const calleeId = identName(callee);
+    if (calleeId) {
+      const local = localFunction(fn, calleeId);
+      if (local) walkDerivedImmediate(local, visit, seen);
+    }
+    if (calleeName(callee) === 'untrack') {
+      for (const arg of args) {
+        const callback = asNode(arg);
+        if (callback && (callback.type === 'ArrowFunctionExpression' || callback.type === 'FunctionExpression')) {
+          walkDerivedImmediate(callback, visit, seen);
+        }
+      }
+    }
+    if (callee?.type === 'MemberExpression') {
+      const method = identName(asNode(callee.property));
+      if (method && IMMEDIATE_METHODS.has(method)) {
+        for (const arg of args) {
+          const callback = asNode(arg);
+          if (callback && (callback.type === 'ArrowFunctionExpression' || callback.type === 'FunctionExpression')) {
+            walkDerivedImmediate(callback, visit, seen);
+          }
+        }
+      }
+    }
+  };
+  walkSkippingNestedFunctions(root, step, root);
+}
+
 function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
   const locals = localsDeclaredIn(fn);
+  const statementCalls = expressionStatementCalls(fn);
   let found = false;
-  walkAst(fn, (node) => {
+  walkDerivedImmediate(fn, (node) => {
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       if (target?.type === 'MemberExpression') found = true;
@@ -370,7 +445,11 @@ function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
       const callee = asNode(node.callee);
       if (callee?.type === 'MemberExpression') {
         const method = identName(asNode(callee.property));
-        if (method && MUTATING_METHODS.has(method)) found = true;
+        if (method && MUTATING_METHODS.has(method)) {
+          const localArray = LOCAL_ARRAY_MUTATORS.has(method) && receiverIsLocal(callee, locals);
+          const unusedBuilder = STATEMENT_MUTATORS.has(method) && !statementCalls.has(node);
+          if (!localArray && !unusedBuilder) found = true;
+        }
       }
       const name = calleeName(callee);
       if (name === 'fetch') found = true;
