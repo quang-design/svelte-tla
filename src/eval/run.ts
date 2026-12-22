@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { extractPatterns, isCheckout, type ExtractedPattern } from './extract.ts';
+import { executeRepo, type ExecuteResult } from './execute.ts';
 import { repoRoot } from '../models.ts';
 
 export type RepoResult = {
@@ -9,7 +10,14 @@ export type RepoResult = {
   status: 'ok' | 'skipped' | 'error';
   reason?: string;
   patterns: ExtractedPattern[];
+  executed: ExecuteResult[];
 };
+
+const DEFAULT_REPOS = [
+  'https://github.com/quang-design/quang.design',
+  'https://github.com/quang-design/bluesky-client',
+  'https://github.com/quang-design/how-to-pass-reactive-props-to-a-svelte-app'
+];
 
 function parseArgs(argv: string[]): { repos: string[]; cacheDir: string } {
   const repos: string[] = [];
@@ -60,7 +68,12 @@ function printTable(results: RepoResult[]): void {
       console.log(`| ${result.repo} |  | ${result.status} |  | ${result.reason ?? ''} |`);
       continue;
     }
-    if (result.patterns.length === 0) {
+    for (const executed of result.executed) {
+      console.log(
+        `| ${basename(result.repo)} | ${executed.file} | ${executed.status} |  | ${executed.notes.replace(/\|/g, '/')} |`
+      );
+    }
+    if (result.patterns.length === 0 && result.executed.length === 0) {
       console.log(`| ${result.repo} |  | skipped |  | no rune files |`);
       continue;
     }
@@ -72,18 +85,20 @@ function printTable(results: RepoResult[]): void {
   }
 }
 
-export function runEval(argv: string[]): number {
-  const { repos, cacheDir } = parseArgs(argv);
+export async function runEval(argv: string[]): Promise<number> {
+  const parsed = parseArgs(argv);
+  const repos = parsed.repos.length > 0 ? parsed.repos : DEFAULT_REPOS;
+  const cacheDir = parsed.cacheDir;
   mkdirSync(cacheDir, { recursive: true });
-  const targets = repos.length > 0 ? repos : [];
   const results: RepoResult[] = [];
-  for (const repo of targets) {
+  for (const repo of repos) {
     const checkout = ensureCheckout(repo, cacheDir);
     if (checkout.status !== 'ok' || checkout.path === undefined) {
       results.push({
         repo,
         status: checkout.status,
         patterns: [],
+        executed: [],
         ...(checkout.reason === undefined ? {} : { reason: checkout.reason })
       });
       continue;
@@ -91,10 +106,16 @@ export function runEval(argv: string[]): number {
     results.push({
       repo,
       status: 'ok',
-      patterns: extractPatterns(checkout.path)
+      patterns: extractPatterns(checkout.path),
+      executed: await executeRepo(checkout.path)
     });
   }
   writeFileSync(join(cacheDir, 'results.json'), JSON.stringify({ results }, null, 2) + '\n');
   printTable(results);
   return results.some((result) => result.status === 'error') ? 1 : 0;
+}
+
+const entry = process.argv[1] ?? '';
+if (entry.endsWith('eval/run.ts') || entry.endsWith('eval/run.js') || entry.endsWith('evals/run.mjs')) {
+  process.exit(await runEval(process.argv.slice(2)));
 }

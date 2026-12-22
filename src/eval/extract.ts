@@ -19,7 +19,6 @@ const FEATURES: Array<{ name: string; test: RegExp }> = [
 ];
 
 const UNSUPPORTED: Array<{ name: string; test: RegExp }> = [
-  { name: 'onMount', test: /\bonMount\s*\(/ },
   { name: 'ssr', test: /svelte\/server|\bhydratable\b|\bhydrate\s*\(/ },
   { name: 'kit', test: /\$app\/|@sveltejs\/kit/ },
   { name: 'pending', test: /\$effect\.pending\b/ },
