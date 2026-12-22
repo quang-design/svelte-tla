@@ -80,7 +80,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | create-subscriber | `createSubscriber` | StartOnTrack, NoStartUntilTrack, SharedStart, StopAfterLast, PendingStopIdle, UpdateDirties |
 | on-mount | `onMount` and its cleanup | MountRunsOnce, CleanOnUnmount, CleanupOnce |
 
-SYNC_COMMIT: pending-local
+SYNC_COMMIT: e1806ad86bbad582fd15682144783206c53170e9
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 
