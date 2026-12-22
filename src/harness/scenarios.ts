@@ -1,0 +1,951 @@
+import { loadClientModule } from './compile.ts';
+import { loadSvelte, microtask } from './runtime.ts';
+import type { TraceObservation, TraceValue } from '../types.ts';
+
+export type Scenario = {
+  id: string;
+  family: string;
+  run: () => Promise<TraceObservation[]>;
+};
+
+type StateSnap = Record<string, TraceValue>;
+
+function step(action: string | undefined, state: StateSnap): TraceObservation {
+  return action === undefined ? { state } : { action, state };
+}
+
+function encodeValue(value: number): number {
+  return Number.isNaN(value) ? -1 : value === 0 ? 0 : value;
+}
+
+export async function runStateBatch(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: () => {
+      get: () => number;
+      set: (v: number) => void;
+      runs: () => number;
+      seen: () => number;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    export function start() {
+      let n = $state(0);
+      let runs = 0;
+      let seen = -2;
+      const destroy = $effect.root(() => {
+        $effect(() => {
+          seen = n;
+          runs += 1;
+        });
+      });
+      return {
+        get: () => n,
+        set: (v) => { n = v; },
+        runs: () => runs,
+        seen: () => seen,
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'state-batch'
+  );
+
+  const s = api.start();
+  const trace: TraceObservation[] = [];
+  let writes = 0;
+  let flushes = 0;
+  let pending = false;
+  let seenWrites = 0;
+  const snap = (justFlushed: boolean): StateSnap => ({
+    value: encodeValue(s.get()),
+    pending,
+    effectRuns: s.runs(),
+    seen: s.runs() === 0 ? -2 : encodeValue(s.seen()),
+    flushes,
+    writes,
+    justFlushed,
+    nanWrites: 0,
+    nanSeen: 0,
+    seenWrites
+  });
+
+  trace.push(step(undefined, snap(false)));
+  s.flush();
+  flushes += 1;
+  pending = false;
+  seenWrites = writes;
+  trace.push(step('Flush', snap(true)));
+
+  s.set(1);
+  writes += 1;
+  pending = true;
+  trace.push(step('Write', snap(false)));
+  s.set(2);
+  writes += 1;
+  pending = true;
+  trace.push(step('Write', snap(false)));
+  if (s.runs() !== 1) throw new Error('batch ran effects before flush');
+  s.flush();
+  flushes += 1;
+  pending = false;
+  seenWrites = writes;
+  trace.push(step('Flush', snap(true)));
+  if (s.runs() !== 2 || s.seen() !== 2) throw new Error('batch did not coalesce');
+  s.destroy();
+  return trace;
+}
+
+export async function runStateEquality(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: () => {
+      get: () => number;
+      set: (v: number) => void;
+      setNegZero: () => void;
+      runs: () => number;
+      seen: () => number;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    export function start() {
+      let n = $state(0);
+      let runs = 0;
+      let seen = -2;
+      const destroy = $effect.root(() => {
+        $effect(() => {
+          seen = n;
+          runs += 1;
+        });
+      });
+      return {
+        get: () => n,
+        set: (v) => { n = v; },
+        setNegZero: () => { n = -0; },
+        runs: () => runs,
+        seen: () => seen,
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'state-eq'
+  );
+
+  const s = api.start();
+  const trace: TraceObservation[] = [];
+  let writes = 0;
+  let flushes = 0;
+  let pending = false;
+  let justFlushed = false;
+  let nanWrites = 0;
+  let nanSeen = 0;
+  let seenWrites = 0;
+  const snap = (): StateSnap => ({
+    value: encodeValue(s.get()),
+    pending,
+    effectRuns: s.runs(),
+    seen: s.runs() === 0 ? -2 : encodeValue(s.seen()),
+    flushes,
+    writes,
+    justFlushed,
+    nanWrites,
+    nanSeen,
+    seenWrites
+  });
+
+  trace.push(step(undefined, snap()));
+  s.flush();
+  flushes += 1;
+  pending = false;
+  justFlushed = true;
+  seenWrites = writes;
+  nanSeen = nanWrites;
+  trace.push(step('Flush', snap()));
+
+  const beforeSame = s.runs();
+  s.set(0);
+  s.flush();
+  if (s.runs() !== beforeSame) throw new Error('same write retriggered');
+  justFlushed = false;
+  trace.push(step('Write', snap()));
+  flushes += 1;
+  justFlushed = true;
+  trace.push(step('Flush', snap()));
+
+  s.setNegZero();
+  s.flush();
+  if (s.runs() !== beforeSame) throw new Error('neg zero retriggered');
+  justFlushed = false;
+  trace.push(step('WriteNegZero', snap()));
+  flushes += 1;
+  justFlushed = true;
+  trace.push(step('Flush', snap()));
+
+  s.set(Number.NaN);
+  writes += 1;
+  nanWrites += 1;
+  pending = true;
+  justFlushed = false;
+  trace.push(step('WriteNaN', snap()));
+  s.flush();
+  flushes += 1;
+  pending = false;
+  justFlushed = true;
+  seenWrites = writes;
+  nanSeen = nanWrites;
+  const afterNan = s.runs();
+  trace.push(step('Flush', snap()));
+
+  s.set(Number.NaN);
+  writes += 1;
+  nanWrites += 1;
+  pending = true;
+  justFlushed = false;
+  trace.push(step('WriteNaN', snap()));
+  s.flush();
+  if (s.runs() !== afterNan + 1) throw new Error('NaN rewrite did not bump');
+  flushes += 1;
+  pending = false;
+  justFlushed = true;
+  seenWrites = writes;
+  nanSeen = nanWrites;
+  trace.push(step('Flush', snap()));
+  s.destroy();
+  return trace;
+}
+
+export async function runDerivedLazy(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: () => {
+      set: (v: number) => void;
+      get: () => number;
+      runs: () => number;
+    };
+  }>(
+    `
+    export function start() {
+      let n = $state(1);
+      let runs = 0;
+      const d = $derived.by(() => {
+        runs += 1;
+        return n * 2;
+      });
+      return {
+        set: (v) => { n = v; },
+        get: () => d,
+        runs: () => runs
+      };
+    }
+    `,
+    'derived-lazy'
+  );
+
+  const d = api.start();
+  const trace: TraceObservation[] = [];
+  let src = 1;
+  let writes = 0;
+  let dirty = true;
+  let read = false;
+  let cached = -1;
+  const snap = (): StateSnap => ({
+    src,
+    runCount: d.runs(),
+    cached,
+    dirty,
+    read,
+    writes
+  });
+
+  trace.push(step(undefined, snap()));
+  if (d.runs() !== 0) throw new Error('derived ran before read');
+  cached = d.get();
+  dirty = false;
+  read = true;
+  trace.push(step('ReadDerived', snap()));
+  if (d.runs() !== 1 || cached !== 2) throw new Error('first derived read');
+  const cachedRuns = d.runs();
+  if (d.get() !== 2 || d.runs() !== cachedRuns) throw new Error('derived cache miss');
+  trace.push(step('ReadDerived', snap()));
+  d.set(0);
+  src = 0;
+  writes += 1;
+  dirty = true;
+  trace.push(step('WriteSrc', snap()));
+  if (d.runs() !== 1) throw new Error('derived recomputed before read');
+  cached = d.get();
+  dirty = false;
+  trace.push(step('ReadDerived', snap()));
+  if (cached !== 0 || d.runs() !== 2) throw new Error('derived recompute');
+  return trace;
+}
+
+export async function runDerivedDiamond(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: () => {
+      setA: (v: number) => void;
+      getD: () => number;
+      runs: () => { b: number; c: number; d: number };
+    };
+  }>(
+    `
+    export function start() {
+      let a = $state(1);
+      let runsB = 0, runsC = 0, runsD = 0;
+      const b = $derived.by(() => { runsB += 1; return a + 1; });
+      const c = $derived.by(() => { runsC += 1; return a + 2; });
+      const d = $derived.by(() => { runsD += 1; return b + c; });
+      return {
+        setA: (v) => { a = v; },
+        getD: () => d,
+        runs: () => ({ b: runsB, c: runsC, d: runsD })
+      };
+    }
+    `,
+    'derived-diamond'
+  );
+
+  const g = api.start();
+  let a = 1;
+  let aGen = 0;
+  let b = 0;
+  let c = 0;
+  let sink = 0;
+  let bGen = -1;
+  let cGen = -1;
+  let sinkGen = -1;
+  const snap = (): StateSnap => ({
+    a,
+    aGen,
+    b,
+    c,
+    sink,
+    bGen,
+    cGen,
+    sinkGen,
+    bRun: g.runs().b,
+    cRun: g.runs().c,
+    sinkRun: g.runs().d
+  });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  sink = g.getD();
+  b = a + 1;
+  c = a + 2;
+  bGen = aGen;
+  cGen = aGen;
+  sinkGen = aGen;
+  trace.push(step('ReadSink', snap()));
+  if (sink !== 5) throw new Error('diamond first');
+  g.setA(0);
+  a = 0;
+  aGen += 1;
+  trace.push(step('WriteA', snap()));
+  const before = g.runs();
+  sink = g.getD();
+  b = a + 1;
+  c = a + 2;
+  bGen = aGen;
+  cGen = aGen;
+  sinkGen = aGen;
+  trace.push(step('ReadSink', snap()));
+  const after = g.runs();
+  if (sink !== 3 || after.b !== before.b + 1 || after.c !== before.c + 1 || after.d !== before.d + 1) {
+    throw new Error('diamond glitch or extra recompute');
+  }
+  return trace;
+}
+
+export async function runEffectOrder(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: (log: string[]) => {
+      set: (v: number) => void;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    export function start(log) {
+      let n = $state(0);
+      const destroy = $effect.root(() => {
+        $effect.pre(() => {
+          log.push('pre:' + n);
+          return () => log.push('pre-clean:' + n);
+        });
+        $effect(() => {
+          log.push('effect:' + n);
+          return () => log.push('effect-clean:' + n);
+        });
+      });
+      return {
+        set: (v) => { n = v; },
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'effect-order'
+  );
+
+  const log: string[] = [];
+  const e = api.start(log);
+  let n = 0;
+  let alive = true;
+  let dirty = true;
+  let preRuns = 1;
+  let effectRuns = 0;
+  let preCleans = 0;
+  let effectCleans = 0;
+  let lastN = -1;
+  let order = 0;
+  const snap = (): StateSnap => ({
+    n,
+    alive,
+    dirty,
+    preRuns,
+    effectRuns,
+    preCleans,
+    effectCleans,
+    lastN,
+    order
+  });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  if (log.join(',') !== 'pre:0') throw new Error(`pre at create: ${log.join(',')}`);
+  e.flush();
+  dirty = false;
+  effectRuns = 1;
+  lastN = 0;
+  order = 1;
+  trace.push(step('Flush', snap()));
+  if (log.join(',') !== 'pre:0,effect:0') throw new Error(`flush order: ${log.join(',')}`);
+  e.set(1);
+  n = 1;
+  dirty = true;
+  trace.push(step('Write', snap()));
+  log.length = 0;
+  e.flush();
+  if (log.join(',') !== 'pre-clean:0,pre:1,effect-clean:0,effect:1') {
+    throw new Error(`rerun order: ${log.join(',')}`);
+  }
+  preCleans = 1;
+  preRuns = 2;
+  effectCleans = 1;
+  effectRuns = 2;
+  dirty = false;
+  lastN = 1;
+  order = 1;
+  trace.push(step('Flush', snap()));
+  log.length = 0;
+  e.destroy();
+  if (log.join(',') !== 'pre-clean:1,effect-clean:1') throw new Error(`destroy: ${log.join(',')}`);
+  alive = false;
+  dirty = false;
+  preCleans = 2;
+  effectCleans = 2;
+  trace.push(step('Destroy', snap()));
+  return trace;
+}
+
+export async function runEffectDeps(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: (log: string[]) => {
+      setCond: (v: boolean) => void;
+      setColor: (v: number) => void;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    export function start(log) {
+      let cond = $state(true);
+      let color = $state(0);
+      const destroy = $effect.root(() => {
+        $effect(() => {
+          if (cond) log.push(color);
+          else log.push('off');
+        });
+      });
+      return {
+        setCond: (v) => { cond = v; },
+        setColor: (v) => { color = v; },
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'effect-deps'
+  );
+
+  const log: string[] = [];
+  const e = api.start(log);
+  let cond = true;
+  let color = 0;
+  let depDirty = true;
+  let depRuns = 0;
+  let trackColor = true;
+  let seenColor = -1;
+  const snap = (): StateSnap => ({
+    cond,
+    color,
+    depDirty,
+    depRuns,
+    trackColor,
+    seenColor
+  });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  e.flush();
+  depDirty = false;
+  depRuns = 1;
+  trackColor = true;
+  seenColor = 0;
+  trace.push(step('FlushDeps', snap()));
+  e.setColor(1);
+  color = 1;
+  depDirty = true;
+  trace.push(step('SetColor', snap()));
+  e.flush();
+  depDirty = false;
+  depRuns = 2;
+  seenColor = 1;
+  trace.push(step('FlushDeps', snap()));
+  e.setCond(false);
+  cond = false;
+  depDirty = true;
+  trace.push(step('SetCond', snap()));
+  e.flush();
+  depDirty = false;
+  depRuns = 3;
+  trackColor = false;
+  trace.push(step('FlushDeps', snap()));
+  e.setColor(0);
+  color = 0;
+  trace.push(step('SetColor', snap()));
+  e.flush();
+  if (log.join(',') !== '0,1,off') throw new Error(`deps: ${log.join(',')}`);
+  e.destroy();
+  return trace;
+}
+
+export async function runUntrack(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: (log: Array<{ t: number; i: number }>) => {
+      setTracked: (v: number) => void;
+      setIgnored: (v: number) => void;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync, untrack } from 'svelte';
+    export function start(log) {
+      let tracked = $state(0);
+      let ignored = $state(0);
+      const destroy = $effect.root(() => {
+        $effect(() => {
+          const t = tracked;
+          const i = untrack(() => ignored);
+          log.push({ t, i });
+        });
+      });
+      return {
+        setTracked: (v) => { tracked = v; },
+        setIgnored: (v) => { ignored = v; },
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'untrack'
+  );
+
+  const log: Array<{ t: number; i: number }> = [];
+  const u = api.start(log);
+  let tracked = 0;
+  let ignored = 0;
+  let runs = 0;
+  let dirty = true;
+  let lastT = -1;
+  let lastI = -1;
+  let read = false;
+  let ignoredOnly = false;
+  let cleanAtIgnored = false;
+  const snap = (): StateSnap => ({
+    tracked,
+    ignored,
+    runs,
+    dirty,
+    lastT,
+    lastI,
+    read,
+    ignoredOnly,
+    cleanAtIgnored
+  });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  u.flush();
+  runs = 1;
+  dirty = false;
+  lastT = 0;
+  lastI = 0;
+  read = true;
+  trace.push(step('Flush', snap()));
+  u.setIgnored(1);
+  ignored = 1;
+  ignoredOnly = true;
+  cleanAtIgnored = true;
+  u.flush();
+  if (log.length !== 1) throw new Error('untrack subscribed');
+  trace.push(step('WriteIgnored', snap()));
+  u.setTracked(1);
+  tracked = 1;
+  dirty = true;
+  ignoredOnly = false;
+  cleanAtIgnored = false;
+  trace.push(step('WriteTracked', snap()));
+  u.flush();
+  const second = log[1];
+  if (second === undefined || second.t !== 1 || second.i !== 1) {
+    throw new Error('tracked rerun missed ignored');
+  }
+  runs = 2;
+  dirty = false;
+  lastT = 1;
+  lastI = 1;
+  ignoredOnly = false;
+  cleanAtIgnored = false;
+  trace.push(step('Flush', snap()));
+  u.destroy();
+  return trace;
+}
+
+export async function runSubscriberShared(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    startTwo: (log: string[]) => { destroy: () => void; flush: () => void };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    import { createSubscriber } from 'svelte/reactivity';
+    export function startTwo(log) {
+      let current = 0;
+      const subscribe = createSubscriber((update) => {
+        log.push('start');
+        return () => log.push('stop');
+      });
+      const box = {
+        get current() {
+          subscribe();
+          return current;
+        }
+      };
+      const destroy = $effect.root(() => {
+        $effect(() => { log.push('a:' + box.current); });
+        $effect(() => { log.push('b:' + box.current); });
+      });
+      return { destroy, flush: () => flushSync() };
+    }
+    `,
+    'subscriber-shared'
+  );
+  const log: string[] = [];
+  const two = api.startTwo(log);
+  const trace: TraceObservation[] = [
+    step(undefined, {
+      readers: 0,
+      starts: 0,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 0,
+      dirty: false,
+      started: false,
+      untracked: false
+    })
+  ];
+  two.flush();
+  if (log.filter((x) => x === 'start').length !== 1) throw new Error('shared start');
+  trace.push(
+    step('AddReader', {
+      readers: 1,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 1,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  trace.push(
+    step('AddReader', {
+      readers: 2,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 2,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  two.destroy();
+  trace.push(
+    step('DropReader', {
+      readers: 1,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 2,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  trace.push(
+    step('DropReader', {
+      readers: 0,
+      starts: 1,
+      stops: 0,
+      pendingStop: true,
+      value: 0,
+      runs: 2,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  await microtask();
+  if (log.filter((x) => x === 'stop').length !== 1) throw new Error('shared stop');
+  trace.push(
+    step('Microtask', {
+      readers: 0,
+      starts: 1,
+      stops: 1,
+      pendingStop: false,
+      value: 0,
+      runs: 2,
+      dirty: false,
+      started: false,
+      untracked: false
+    })
+  );
+  return trace;
+}
+
+export async function runSubscriber(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: (log: string[]) => {
+      readUntracked: () => number;
+      mount: () => void;
+      destroy: () => void;
+      flush: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    import { createSubscriber } from 'svelte/reactivity';
+    export function start(log) {
+      let current = 0;
+      const subscribe = createSubscriber((update) => {
+        log.push('start');
+        return () => log.push('stop');
+      });
+      const box = {
+        get current() {
+          subscribe();
+          return current;
+        }
+      };
+      let destroy = () => {};
+      return {
+        readUntracked: () => box.current,
+        mount: () => {
+          destroy = $effect.root(() => {
+            $effect(() => { log.push('effect:' + box.current); });
+          });
+        },
+        destroy: () => destroy(),
+        flush: () => flushSync()
+      };
+    }
+    `,
+    'subscriber'
+  );
+
+  const log: string[] = [];
+  const s = api.start(log);
+  let readers = 0;
+  let starts = 0;
+  let stops = 0;
+  let pendingStop = false;
+  let value = 0;
+  let runs = 0;
+  let dirty = false;
+  let started = false;
+  let untracked = false;
+  const snap = (): StateSnap => ({
+    readers,
+    starts,
+    stops,
+    pendingStop,
+    value,
+    runs,
+    dirty,
+    started,
+    untracked
+  });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  s.readUntracked();
+  if (log.includes('start')) throw new Error('untracked read started subscriber');
+  untracked = true;
+  trace.push(step('UntrackedRead', snap()));
+  s.mount();
+  s.flush();
+  if (!log.includes('start') || !log.includes('effect:0')) throw new Error('track did not start');
+  readers = 1;
+  starts = 1;
+  started = true;
+  runs = 1;
+  trace.push(step('AddReader', snap()));
+  s.destroy();
+  readers = 0;
+  pendingStop = true;
+  dirty = false;
+  trace.push(step('DropReader', snap()));
+  await microtask();
+  if (!log.includes('stop')) throw new Error('stop missed microtask');
+  pendingStop = false;
+  stops = 1;
+  started = false;
+  trace.push(step('Microtask', snap()));
+  return trace;
+}
+
+export async function runSubscriberUpdate(): Promise<TraceObservation[]> {
+  await loadSvelte();
+  const api = await loadClientModule<{
+    start: (log: string[]) => {
+      bump: () => void;
+      flush: () => void;
+      destroy: () => void;
+    };
+  }>(
+    `
+    import { flushSync } from 'svelte';
+    import { createSubscriber } from 'svelte/reactivity';
+    export function start(log) {
+      let current = 0;
+      let updateNow = () => {};
+      const subscribe = createSubscriber((update) => {
+        log.push('start');
+        updateNow = update;
+        return () => log.push('stop');
+      });
+      const box = {
+        get current() {
+          subscribe();
+          return current;
+        }
+      };
+      const destroy = $effect.root(() => {
+        $effect(() => { log.push('effect:' + box.current); });
+      });
+      return {
+        bump: () => { current += 1; updateNow(); },
+        flush: () => flushSync(),
+        destroy
+      };
+    }
+    `,
+    'subscriber-update'
+  );
+  const log: string[] = [];
+  const s = api.start(log);
+  const trace: TraceObservation[] = [
+    step(undefined, {
+      readers: 0,
+      starts: 0,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 0,
+      dirty: false,
+      started: false,
+      untracked: false
+    })
+  ];
+  s.flush();
+  trace.push(
+    step('AddReader', {
+      readers: 1,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 0,
+      runs: 1,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  s.bump();
+  s.flush();
+  if (!log.includes('effect:1')) throw new Error('update did not rerun');
+  trace.push(
+    step('Update', {
+      readers: 1,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 1,
+      runs: 1,
+      dirty: true,
+      started: true,
+      untracked: false
+    })
+  );
+  trace.push(
+    step('Flush', {
+      readers: 1,
+      starts: 1,
+      stops: 0,
+      pendingStop: false,
+      value: 1,
+      runs: 2,
+      dirty: false,
+      started: true,
+      untracked: false
+    })
+  );
+  s.destroy();
+  return trace;
+}
+
+export const scenarios: Scenario[] = [
+  { id: 'state-batch', family: 'state', run: runStateBatch },
+  { id: 'state-equality', family: 'state', run: runStateEquality },
+  { id: 'derived-lazy', family: 'derived', run: runDerivedLazy },
+  { id: 'derived-diamond', family: 'derived', run: runDerivedDiamond },
+  { id: 'effect-order', family: 'effect', run: runEffectOrder },
+  { id: 'effect-deps', family: 'effect', run: runEffectDeps },
+  { id: 'untrack', family: 'untrack', run: runUntrack },
+  { id: 'create-subscriber', family: 'create-subscriber', run: runSubscriber },
+  { id: 'create-subscriber-shared', family: 'create-subscriber', run: runSubscriberShared },
+  { id: 'create-subscriber-update', family: 'create-subscriber', run: runSubscriberUpdate }
+];

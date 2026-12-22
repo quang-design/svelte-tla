@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "OrderPreThenEffect",
+    "find": "/\\ order' = 1",
+    "replace": "/\\ order' = 2"
+  },
+  {
+    "invariant": "CleanupOrder",
+    "find": "/\\ effectCleans' = effectCleans + 1\n            /\\ effectRuns' = effectRuns + 1",
+    "replace": "/\\ effectCleans' = effectCleans\n            /\\ effectRuns' = effectRuns + 1"
+  },
+  {
+    "invariant": "DepsFromLastRun",
+    "find": "/\\ trackColor' = cond",
+    "replace": "/\\ trackColor' = TRUE"
+  }
+]
