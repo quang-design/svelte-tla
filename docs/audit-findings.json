@@ -1,0 +1,192 @@
+{
+  "command": "bun --conditions=browser src/cli.ts verify --repo <path> --json",
+  "analyzer": "post-precision",
+  "repos": [
+    {
+      "name": "runed",
+      "url": "https://github.com/svecosystem/runed",
+      "sha": "78e78987bf4f83691f6f8a0808dfe4260a8d6f09",
+      "filesScanned": 90,
+      "path": "evals/.cache/runed",
+      "exit": 0,
+      "findings": [
+        {
+          "file": "packages/runed/src/lib/utilities/use-interval/use-interval.svelte.ts",
+          "line": 109,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable intervalId",
+          "column": 2,
+          "evidence": "runtime: could not mount packages/runed/src/lib/utilities/use-interval/use-interval.svelte.ts: not a component"
+        },
+        {
+          "file": "sites/docs/src/lib/components/demos/is-document-visible.svelte",
+          "line": 11,
+          "hazard": "effect-cycle",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect reads and writes becameVisibleCount, last",
+          "column": 2,
+          "evidence": "runtime: could not mount sites/docs/src/lib/components/demos/is-document-visible.svelte: Export named 'IsDocumentVisible' not found in module '/tmp/svelte-tla-eval/b0dd83d896bb/stub-9f4a44b54f81.js'."
+        }
+      ],
+      "baselineExit": 1,
+      "baselineFindingCount": 3,
+      "baselineConfirmedBugCount": 2
+    },
+    {
+      "name": "bits-ui",
+      "url": "https://github.com/huntabyte/bits-ui",
+      "sha": "b742f2b843bbef6a1c5ce7200efbb85d7e0e363a",
+      "filesScanned": 768,
+      "path": "evals/.cache/bits-ui",
+      "exit": 0,
+      "findings": [
+        {
+          "file": "docs/src/lib/components/agent-control-demo.svelte",
+          "line": 100,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable runToken, activeAbort, clearRing, fadeTimer",
+          "column": 2,
+          "evidence": "runtime: could not mount docs/src/lib/components/agent-control-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+        },
+        {
+          "file": "docs/src/lib/components/agent-overview-demo.svelte",
+          "line": 123,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable runToken, clearActiveRing",
+          "column": 2,
+          "evidence": "runtime: could not mount docs/src/lib/components/agent-overview-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+        },
+        {
+          "file": "docs/src/lib/components/agent-safety-demo.svelte",
+          "line": 116,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable clearActiveRing",
+          "column": 2,
+          "evidence": "runtime: could not mount docs/src/lib/components/agent-safety-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+        },
+        {
+          "file": "docs/src/routes/(docs)/sink/webmcp/+page@.svelte",
+          "line": 338,
+          "hazard": "effect-cycle",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect reads and writes stepStates",
+          "column": 2,
+          "evidence": "runtime: could not mount docs/src/routes/(docs)/sink/webmcp/+page@.svelte: Export named 'Accordion' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+        },
+        {
+          "file": "packages/bits-ui/src/lib/bits/navigation-menu/navigation-menu.svelte.ts",
+          "line": 889,
+          "hazard": "derived-side-effect",
+          "contract": "derived",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$derived writes state or performs an external side effect",
+          "column": 53,
+          "evidence": "runtime: packages/bits-ui/src/lib/bits/navigation-menu/navigation-menu.svelte.ts is not a component, derived side effect was not executed"
+        },
+        {
+          "file": "packages/bits-ui/src/lib/bits/slider/slider.svelte.ts",
+          "line": 723,
+          "hazard": "derived-side-effect",
+          "contract": "derived",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$derived writes state or performs an external side effect",
+          "column": 28,
+          "evidence": "runtime: packages/bits-ui/src/lib/bits/slider/slider.svelte.ts is not a component, derived side effect was not executed"
+        },
+        {
+          "file": "packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts",
+          "line": 17,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable isUsingKeyboard",
+          "column": 3,
+          "evidence": "runtime: could not mount packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts: not a component"
+        }
+      ],
+      "baselineExit": 1,
+      "baselineFindingCount": 11,
+      "baselineConfirmedBugCount": 7
+    },
+    {
+      "name": "mode-watcher",
+      "url": "https://github.com/svecosystem/mode-watcher",
+      "sha": "1eb14b4c519d179728dcf1c7352d97fad6f168b9",
+      "filesScanned": 21,
+      "path": "evals/.cache/mode-watcher",
+      "exit": 0,
+      "findings": [
+        {
+          "file": "packages/mode-watcher/src/lib/states.svelte.ts",
+          "line": 37,
+          "hazard": "derived-side-effect",
+          "contract": "derived",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$derived writes state or performs an external side effect",
+          "column": 18,
+          "evidence": "runtime: packages/mode-watcher/src/lib/states.svelte.ts is not a component, derived side effect was not executed"
+        }
+      ],
+      "baselineExit": 1,
+      "baselineFindingCount": 1,
+      "baselineConfirmedBugCount": 1
+    },
+    {
+      "name": "quang.design",
+      "url": "https://github.com/quang-design/quang.design",
+      "sha": "341e49de667550e91da0bf4e82ff46d58a3597b0",
+      "filesScanned": 43,
+      "path": "evals/.cache/quang.design",
+      "exit": 0,
+      "findings": [],
+      "baselineExit": 0,
+      "baselineFindingCount": 0,
+      "baselineConfirmedBugCount": 0
+    },
+    {
+      "name": "bluesky-client",
+      "url": "https://github.com/quang-design/bluesky-client",
+      "sha": "4ff6ebd2b9e7674a973720122e07473fa4237794",
+      "filesScanned": 37,
+      "path": "evals/.cache/bluesky-client",
+      "exit": 0,
+      "findings": [
+        {
+          "file": "src/lib/components/ui/carousel/carousel.svelte",
+          "line": 77,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable carouselState",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; src/lib/components/ui/carousel/carousel.svelte mounted and unmounted"
+        }
+      ],
+      "baselineExit": 0,
+      "baselineFindingCount": 1,
+      "baselineConfirmedBugCount": 0
+    },
+    {
+      "name": "how-to-pass-reactive-props-to-a-svelte-app",
+      "url": "https://github.com/quang-design/how-to-pass-reactive-props-to-a-svelte-app",
+      "sha": "ae951d3ebb8b3449a48738f522bc0c6b0590d7d8",
+      "filesScanned": 2,
+      "path": "evals/.cache/how-to-pass-reactive-props",
+      "exit": 0,
+      "findings": [],
+      "baselineExit": 0,
+      "baselineFindingCount": 0,
+      "baselineConfirmedBugCount": 0
+    }
+  ]
+}
