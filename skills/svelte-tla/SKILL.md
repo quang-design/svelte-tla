@@ -9,14 +9,22 @@ Use this skill mid-task when a Svelte 5 change touches `$state`, `$derived`, `$e
 
 ## Install
 
-Install from this checkout or a packed `svelte-tla-0.0.1.tgz`. Do not `bun add svelte-tla` from npm: that name currently resolves to an unrelated `0.0.0` placeholder.
+Install from this checkout or a packed `svelte-tla-0.1.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.0.1.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.1.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ```
 
-If the bin is missing, the package did not build `dist/`. Read the skill path printed by `--help`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.1.0.tgz svelte@5.59.2`. If the bin is missing, the package did not build `dist/`. Read the skill path printed by `--help`.
+
+## One-prompt workflow
+
+```
+Read skills/svelte-tla/SKILL.md and check this Svelte 5 repo.
+```
+
+Then run `svelte-tla verify --repo .` (add `--json` for structured findings). For a model question, `find` / `explain` / `check --only <family>`.
 
 ## Find and explain
 
@@ -28,7 +36,7 @@ svelte-tla explain onMount
 svelte-tla explain '$state'
 ```
 
-`explain` names the family, the invariants, and the model directory. Lookup runs no check.
+`explain` names the family, the invariants, and the model directory. Lookup runs no check. Each family README cites exact `svelte@5.59.2` file:line symbols.
 
 ## Check models
 
@@ -37,7 +45,7 @@ svelte-tla check
 svelte-tla check --only state
 ```
 
-Java, TLC, and `tla2tools` are rejected. The default checker is everystate.
+Java, TLC, and `tla2tools` are rejected. The default checker is everystate. Tests also run `tla` and assert matching pass/fail plus equal distinct state counts.
 
 ## Verify a repo
 
@@ -46,7 +54,11 @@ svelte-tla verify --repo .
 svelte-tla verify --repo . --json
 ```
 
-`verify` walks `.svelte`, `.svelte.ts`, `.svelte.js`, and rune-bearing `.ts`/`.js` files. It parses each file with `svelte/compiler` and reports hazards as `file:line hazard contract verdict message`. `--json` prints `{ findings, exit }`. A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation can promote `CONFIRMED_BUG` or mark `FALSE_POSITIVE_RULED_OUT`. A cleanup that reads a live ref, like a carousel `api.off` on destroy, is not a confirmed bug.
+`verify` walks `.svelte`, `.svelte.ts`, `.svelte.js`, and rune-bearing `.ts`/`.js` files. It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
+
+Hazards include async `onMount` cleanup traps, `$effect` cycles, async `$effect` without cancel, cleanup live-ref reads, `createSubscriber` lifecycle gaps, and `$derived` side effects.
+
+A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation can promote `CONFIRMED_BUG` or mark `FALSE_POSITIVE_RULED_OUT`. A cleanup that reads a live ref, like a carousel `api.off` on destroy, is not a confirmed bug.
 
 ## Conform a trace
 
@@ -54,7 +66,7 @@ svelte-tla verify --repo . --json
 svelte-tla conform state --trace run.jsonl
 ```
 
-Each JSONL line is a `TraceObservation`: optional `action`, required `state`. The first line is the initial state.
+Each JSONL line is a `TraceObservation`: optional `action`, required `state`. The first line is the initial state. Seedable fuzz in `src/harness/fuzz.ts` generates traces against real `svelte@5.59.2` and conforms them.
 
 ## Read a failure
 
@@ -74,14 +86,24 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 
 | Family | Code | Invariants |
 | --- | --- | --- |
-| state | `$state` reads and writes, `===` equality, batching, `flushSync` | CleanSeesValue, PendingMeansChange, FlushDrains, NanBump, BatchOnce |
-| derived | lazy `$derived`, cache, diamond sink | UnreadZero, CacheHit, RunBound, GlitchFree, SameGeneration |
-| effect | `$effect.pre`, `$effect`, cleanup, `$effect.root`, last-run deps | PreBeforeEffect, PreMatchesEffect, CleanupOrder, DestroyCleans, LiveCleans, OrderPreThenEffect, DepsFromLastRun, LastDepsValue |
-| untrack | `untrack` reads | IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero |
-| create-subscriber | `createSubscriber` | StartOnTrack, NoStartUntilTrack, SharedStart, StopAfterLast, PendingStopIdle, UpdateDirties |
-| on-mount | `onMount` and its cleanup | MountRunsOnce, CleanOnUnmount, CleanupOnce |
+| state | `$state`, `===` equality, NaN, `flushSync`, `tick` | CleanSeesValue, PendingMeansChange, FlushDrains, NanBump, BatchOnce |
+| derived | lazy `$derived`, CLEAN/DIRTY/MAYBE_DIRTY, conditional deps, throws | UnreadZero, CacheHit, RunBound, GlitchFree, SameGeneration, UnreadDirty, ThrowCached, StaleTrackAlt, MaybeDirtySkip |
+| effect | `$effect.pre`, `$effect`, `$effect.root`, tracking, inner write, teardown while dirty | PreMatchesEffect, CleanupOrder, DestroyCleans, LiveCleans, OrderPreThenEffect, DepsFromLastRun, LastDepsValue, TrackingInEffect, InnerWriteDrains, DestroySkipsDirtyRerun |
+| untrack | `untrack` in `$effect` and `$derived` | IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero, DerivedUnreadZero, DerivedCleanSeesLatest, DerivedUnreadDirty |
+| create-subscriber | `createSubscriber` start/stop/update/re-entry | StartOnTrack, NoStartUntilTrack, SharedStart, PendingStopIdle, UpdateDirties, ReenterNoRestart |
+| on-mount | `onMount` sync cleanup and async Promise trap | CleanupOnce, KeptIffSyncMounted, CleanupBalance |
 
-SYNC_COMMIT: e1806ad86bbad582fd15682144783206c53170e9
+Key Svelte citations (installed `svelte@5.59.2`):
+
+- `src/index-client.js:91` `onMount` (`typeof cleanup === 'function'` ignores Promise returns)
+- `src/internal/client/constants.js:32-34` `CLEAN` / `DIRTY` / `MAYBE_DIRTY`
+- `src/internal/client/reactivity/deriveds.js:71` `derived`
+- `src/internal/client/reactivity/effects.js:191` `effect_tracking`
+- `src/internal/client/reactivity/batch.js:1592` `flushSync`
+- `src/internal/client/runtime.js:1229` `tick`, `:1562` `untrack`
+- `src/reactivity/create-subscriber.js:54` `createSubscriber`
+
+SYNC_COMMIT: REPLACE_AFTER_PUSH
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 

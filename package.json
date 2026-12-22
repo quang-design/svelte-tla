@@ -1,7 +1,7 @@
 {
   "name": "svelte-tla",
-  "version": "0.0.1",
-  "description": "Trace-checked TLA+ models of Svelte 5 reactivity",
+  "version": "0.1.0",
+  "description": "Bounded TLA+ models and AST verify for Svelte 5 reactivity",
   "type": "module",
   "license": "MIT",
   "engines": {
