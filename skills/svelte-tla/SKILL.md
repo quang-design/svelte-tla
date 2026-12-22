@@ -103,7 +103,7 @@ Key Svelte citations (installed `svelte@5.59.2`):
 - `src/internal/client/runtime.js:1229` `tick`, `:1562` `untrack`
 - `src/reactivity/create-subscriber.js:54` `createSubscriber`
 
-SYNC_COMMIT: REPLACE_AFTER_PUSH
+SYNC_COMMIT: bea26984f88c30c0a99462b016c1c7bde8343d84
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 
