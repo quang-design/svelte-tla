@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { check as tlaCheck } from 'tla';
 import { checkFamily } from '../src/checker.ts';
 import { loadConfig, loadFamilies, loadModules } from '../src/models.ts';

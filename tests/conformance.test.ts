@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { conformFamilyId } from '../src/checker.ts';
 import { loadSvelte } from '../src/harness/runtime.ts';
 import { scenarios } from '../src/harness/scenarios.ts';

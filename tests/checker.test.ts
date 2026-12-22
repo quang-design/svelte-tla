@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { checkFamilyId, rejectJavaChecker } from '../src/checker.ts';
 import { loadFamilies } from '../src/models.ts';
 

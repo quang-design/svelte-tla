@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 
 function run(args: string[]) {
-  return spawnSync('node', ['--import', 'tsx', 'src/cli.ts', ...args], {
+  return spawnSync('bun', ['src/cli.ts', ...args], {
     encoding: 'utf8',
     cwd: process.cwd()
   });

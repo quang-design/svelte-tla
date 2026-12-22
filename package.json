@@ -7,7 +7,7 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@10.33.4",
+  "packageManager": "bun@1.5.0",
   "bin": {
     "svelte-tla": "./bin/svelte-tla.mjs"
   },
@@ -21,21 +21,20 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "check:models": "node --import tsx src/cli.ts check",
-    "check:conformance": "vitest run tests/conformance.test.ts tests/negative.test.ts",
-    "eval": "node evals/run.mjs",
-    "ci": "pnpm typecheck && pnpm test && pnpm check:models"
+    "test": "bun test --conditions=browser",
+    "check:models": "bun src/cli.ts check",
+    "check:conformance": "bun test --conditions=browser tests/conformance.test.ts tests/negative.test.ts",
+    "eval": "bun src/eval/run.ts",
+    "ci": "bun run typecheck && bun test --conditions=browser && bun run check:models"
   },
   "dependencies": {
     "everystate": "0.4.13",
     "svelte": "5.59.2"
   },
   "devDependencies": {
+    "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
     "tla": "0.0.24",
-    "tsx": "^4.23.16",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
+    "typescript": "^7.1.2"
   }
 }

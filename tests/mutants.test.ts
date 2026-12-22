@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { checkMutant, loadMutants } from '../src/harness/mutate.ts';
 import { loadFamilies } from '../src/models.ts';
 

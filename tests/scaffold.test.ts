@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 
 describe('scaffold', () => {
   it('runs on Node 22 or newer', () => {

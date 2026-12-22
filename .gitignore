@@ -4,4 +4,4 @@ dist
 evals/.cache
 *.tla.out
 coverage
-.vitest
+*.tgz

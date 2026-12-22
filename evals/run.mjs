@@ -1,9 +1,4 @@
-#!/usr/bin/env node
-import { register } from 'tsx/esm/api';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+#!/usr/bin/env bun
+import { runEval } from '../src/eval/run.ts';
 
-register();
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const mod = await import(pathToFileURL(join(root, 'src', 'eval', 'run.ts')).href);
-process.exit(mod.runEval(process.argv.slice(2)));
+process.exit(runEval(process.argv.slice(2)));
