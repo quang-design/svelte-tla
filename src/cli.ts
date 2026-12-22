@@ -38,6 +38,13 @@ function printCheck(familyId: string, verdict: ReturnType<typeof checkFamily>): 
   return verdict.exit === 0 ? 1 : verdict.exit;
 }
 
+function browserReady(): boolean {
+  return (
+    process.execArgv.includes('--conditions=browser') ||
+    (process.env.NODE_OPTIONS ?? '').includes('--conditions=browser')
+  );
+}
+
 export async function main(argv: string[]): Promise<number> {
   rejectJavaChecker();
   const [command, ...rest] = argv;
@@ -102,6 +109,10 @@ export async function main(argv: string[]): Promise<number> {
     const repo = parseFlag(rest, '--repo');
     if (repo === undefined) {
       console.error('usage: svelte-tla verify --repo <path>');
+      return 1;
+    }
+    if (!browserReady()) {
+      console.error('svelte-tla verify needs --conditions=browser');
       return 1;
     }
     return runEval(['--repo', repo]);

@@ -30,7 +30,7 @@
     "test": "bun test --conditions=browser",
     "check:models": "bun src/cli.ts check",
     "check:conformance": "bun test --conditions=browser tests/conformance.test.ts tests/negative.test.ts",
-    "eval": "bun src/eval/run.ts",
+    "eval": "bun --conditions=browser src/eval/run.ts",
     "ci": "bun run typecheck && bun test --conditions=browser && bun run check:models && bun run build"
   },
   "dependencies": {

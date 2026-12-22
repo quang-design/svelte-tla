@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compile } from 'svelte/compiler';
@@ -60,10 +61,20 @@ function collectImports(source: string): string[] {
 export type CompileRepo = {
   dir: string;
   emit: (absPath: string) => string;
+  rewrite: (fromFile: string, source: string) => string;
 };
 
+function stripTs(source: string): string {
+  const bun = (globalThis as { Bun?: { Transpiler: new (opts: { loader: 'ts' }) => { transformSync: (input: string) => string } } }).Bun;
+  if (bun) return new bun.Transpiler({ loader: 'ts' }).transformSync(source);
+  const mod = createRequire(import.meta.url)('node:module') as {
+    stripTypeScriptTypes: (input: string, opts: { mode: 'strip' }) => string;
+  };
+  return mod.stripTypeScriptTypes(source, { mode: 'strip' });
+}
+
 export function createCompiler(checkout: string): CompileRepo {
-  const dir = join(repoRoot(), '.cache', 'eval', hash(checkout));
+  const dir = join(tmpdir(), 'svelte-tla-eval', hash(checkout));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const emitted = new Map<string, string>();
@@ -132,15 +143,23 @@ export default { Dialog, Avatar };
     const key = `virtual:${name}`;
     const cached = emitted.get(key);
     if (cached) return cached;
-    const href = svelte
-      ? writeOut(name.replace(/\.svelte$/, '.js'), compile(source, { generate: 'client', filename: name, dev: false }).js.code)
-      : writeOut(name, source);
+    const compiled = svelte
+      ? compile(source, { generate: 'client', filename: name, dev: false }).js.code
+      : source;
+    const href = writeOut(name.replace(/\.svelte$/, '.js'), rewrite(join(dir, name), compiled));
     emitted.set(key, href);
     return href;
   }
 
   function resolveSpecifier(fromFile: string, specifier: string): string {
-    if (specifier === 'svelte' || specifier.startsWith('svelte/') || specifier.startsWith('node:')) return specifier;
+    if (specifier.startsWith('node:')) return specifier;
+    if (specifier === 'svelte' || specifier.startsWith('svelte/')) {
+      try {
+        return pathToFileURL(require.resolve(specifier)).href;
+      } catch {
+        return stubHref(specifier);
+      }
+    }
     if (specifier.startsWith('$lib/')) {
       const found = resolveFile(join(checkout, 'src/lib', specifier.slice(5)));
       if (!found) throw new Error(`missing $lib import ${specifier} from ${fromFile}`);
@@ -152,16 +171,16 @@ export default { Dialog, Avatar };
       if (!found) throw new Error(`missing relative import ${specifier} from ${fromFile}`);
       return emit(found);
     }
-    if (installed(specifier)) return specifier;
+    if (installed(specifier)) return pathToFileURL(require.resolve(specifier)).href;
     return stubHref(specifier);
   }
 
   function rewrite(fromFile: string, source: string): string {
     return source.replace(importRe(), (full, a, b) => {
       const spec = a ?? b;
-      if (!spec) return full;
+      if (!spec || spec.startsWith('file:') || spec.startsWith('/')) return full;
       const next = resolveSpecifier(fromFile, spec);
-      return full.replace(spec, next);
+      return full.replace(`'${spec}'`, `'${next}'`).replace(`"${spec}"`, `"${next}"`);
     });
   }
 
@@ -169,19 +188,20 @@ export default { Dialog, Avatar };
     const cached = emitted.get(absPath);
     if (cached) return cached;
     const source = readFileSync(absPath, 'utf8');
-    const ext = absPath.endsWith('.svelte') ? '.js' : absPath.endsWith('.ts') || absPath.endsWith('.svelte.ts') ? '.ts' : '.js';
-    const outName = `${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}${ext}`;
+    const outName = `${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
     emitted.set(absPath, pathToFileURL(join(dir, outName)).href);
     let js = source;
     if (absPath.endsWith('.svelte')) {
       js = compile(source, { generate: 'client', filename: absPath, dev: false }).js.code;
+    } else if (absPath.endsWith('.ts') || absPath.endsWith('.svelte.ts')) {
+      js = stripTs(source);
     }
     const rewritten = rewrite(absPath, js);
     writeFileSync(join(dir, outName), rewritten);
     return pathToFileURL(join(dir, outName)).href;
   }
 
-  return { dir, emit };
+  return { dir, emit, rewrite };
 }
 
 export function compiledHref(checkout: string, file: string): string {

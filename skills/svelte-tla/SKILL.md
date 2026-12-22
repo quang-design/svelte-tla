@@ -1,51 +1,67 @@
 ---
 name: svelte-tla
-description: Model-check Svelte 5 reactivity with the svelte-tla TLA+ families and everystate. Use when changing $state, $derived, $effect, untrack, or createSubscriber, or when a recorded run must match those models.
+description: Check a Svelte 5 repo against bounded TLA+ models of $state, $derived, $effect, untrack, createSubscriber, and onMount. Use when you need find, explain, check, conform, or verify, or when a counterexample trace must be read in Svelte steps.
 ---
 
 # svelte-tla
 
-Use this skill when a change touches Svelte 5 `$state`, `$derived`, `$effect`, `$effect.pre`, `$effect.root`, `untrack`, or `createSubscriber`. The models describe client reactivity in `svelte@5.59.2`. A pass means every reachable state of the bounded model kept the listed invariants. It does not mean every Svelte program is correct.
+Use this skill mid-task when a Svelte 5 change touches `$state`, `$derived`, `$effect`, `untrack`, `createSubscriber`, or `onMount`. A pass is **checked at bounds**. Name the family, the `.cfg` constants, and what you did not run.
 
-v0 leaves out async runes, `onMount`, SSR, and SvelteKit.
-
-## Run the checks
-
-From the repo root:
+## Install
 
 ```sh
-pnpm check:models
-pnpm check:conformance
-node --import tsx src/cli.ts list
+bun add -d svelte-tla svelte@5.59.2
+./node_modules/.bin/svelte-tla --help
 ```
 
-`pnpm check:models` runs `svelte-tla check` through everystate. Java, TLC, and `tla2tools` are rejected.
+If the bin is missing, the package did not build `dist/`. Read the skill path printed by `--help`.
 
-To check one family:
+## Find and explain
 
 ```sh
-node --import tsx src/cli.ts check --only state
+svelte-tla list
+svelte-tla find $effect
+svelte-tla explain createSubscriber
+svelte-tla explain onMount
+svelte-tla explain '$state'
 ```
 
-To check a recorded JSONL trace:
+`explain` names the family, the invariants, and the model directory. Lookup runs no check.
+
+## Check models
 
 ```sh
-node --import tsx src/cli.ts conform state --trace run.jsonl
+svelte-tla check
+svelte-tla check --only state
 ```
 
-Each JSONL line is a `TraceObservation`: optional `action`, required `state`. Variable names match the family `.tla` file. The first line is the initial state.
+Java, TLC, and `tla2tools` are rejected. The default checker is everystate.
 
-Harness scenarios live in `src/harness/scenarios.ts`. They compile `.svelte.js` modules with `generate: 'client'` and run under `node --conditions=browser`.
+## Verify a repo
+
+```sh
+svelte-tla verify --repo .
+```
+
+`verify` compiles named client components, mounts them, and unmounts them. A file that cannot compile is unsupported. Read the real error. Do not invent a bug from a failed mount.
+
+## Conform a trace
+
+```sh
+svelte-tla conform state --trace run.jsonl
+```
+
+Each JSONL line is a `TraceObservation`: optional `action`, required `state`. The first line is the initial state.
 
 ## Read a failure
 
-Exit 12 means an invariant failed. Exit 20 on `conform` means the trace is not a behaviour of the model.
+Exit 12 means an invariant failed. A conform mismatch means the recorded run is not a behaviour of the model.
 
-Read every model-check result with `/statechart`. Retell the counterexample as Svelte steps: a write, a `flushSync`, a derived read, an effect run, a subscriber start or stop.
+Read the printed counterexample. `/statechart` is the name of the trace view. Retell each step in Svelte words: a `$state` write, `flushSync`, a `$derived` read, an `$effect` run, `onMount`, a `createSubscriber` start or stop.
 
 Then decide whether the code broke the promise or the model allowed a step the code cannot take. Do not weaken an invariant to get a pass.
 
-Mutants in `models/*/*.mutants.json` flip one action so a named invariant fails. `pnpm test` runs those mutants. A check that cannot fail is not evidence.
+Mutants in `models/*/*.mutants.json` flip one action so a named invariant fails. A check that cannot fail is not evidence.
 
 ## Bounds
 
@@ -60,11 +76,12 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | effect | `$effect.pre`, `$effect`, cleanup, `$effect.root`, last-run deps | PreBeforeEffect, PreMatchesEffect, CleanupOrder, DestroyCleans, LiveCleans, OrderPreThenEffect, DepsFromLastRun, LastDepsValue |
 | untrack | `untrack` reads | IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero |
 | create-subscriber | `createSubscriber` | StartOnTrack, NoStartUntilTrack, SharedStart, StopAfterLast, PendingStopIdle, UpdateDirties |
+| on-mount | `onMount` and its cleanup | MountRunsOnce, CleanOnUnmount, CleanupOnce |
 
-SYNC_COMMIT: 33d845d31ac43631806bf236952b22b3a797395c
+SYNC_COMMIT: aa99286284c8eb2865db3cbf10c7b7b77b65f5a8
 
-Move `SYNC_COMMIT` forward only after you confirm the models still describe the code at that commit.
+Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` at that commit.
 
 ## Out of scope
 
-This skill does not model `$state.raw`, `$state.snapshot`, `$derived` overrides, SvelteMap, attachments, transitions, or server rendering.
+This skill does not model `$state.raw`, `$state.snapshot`, async runes, attachments, transitions, SSR, or SvelteKit.

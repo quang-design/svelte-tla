@@ -25,6 +25,7 @@ describe('cli', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('state:');
     expect(result.stdout).toContain('create-subscriber:');
+    expect(result.stdout).toContain('on-mount:');
   });
 
   it('finds a family by API name', () => {

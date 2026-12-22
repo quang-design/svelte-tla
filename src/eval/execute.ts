@@ -93,6 +93,7 @@ async function runHowTo(checkout: string): Promise<ExecuteResult[]> {
     let main = readFileSync(join(checkout, 'src/main.js'), 'utf8');
     main = main.replace("import './style.css';", '');
     main = main.replace("import App from './App.svelte';", `import App from '${appHref}';`);
+    main = compiler.rewrite(join(checkout, 'src/main.js'), main);
     main = main.replace(
       'mount(App, {',
       'globalThis.__svelteTlaApp = mount(App, {'

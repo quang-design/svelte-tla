@@ -117,5 +117,12 @@ export async function runEval(argv: string[]): Promise<number> {
 
 const entry = process.argv[1] ?? '';
 if (entry.endsWith('eval/run.ts') || entry.endsWith('eval/run.js') || entry.endsWith('evals/run.mjs')) {
+  if (
+    !process.execArgv.includes('--conditions=browser') &&
+    !(process.env.NODE_OPTIONS ?? '').includes('--conditions=browser')
+  ) {
+    console.error('eval needs --conditions=browser');
+    process.exit(1);
+  }
   process.exit(await runEval(process.argv.slice(2)));
 }
