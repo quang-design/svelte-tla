@@ -75,6 +75,11 @@ export function main(argv: string[]): number {
 }
 
 const entry = process.argv[1] ?? '';
-if (entry.endsWith('cli.ts') || entry.endsWith('svelte-tla.mjs') || entry.endsWith('svelte-tla')) {
+if (
+  entry.endsWith('cli.ts') ||
+  entry.endsWith('cli.js') ||
+  entry.endsWith('svelte-tla.mjs') ||
+  entry.endsWith('svelte-tla')
+) {
   process.exit(main(process.argv.slice(2)));
 }

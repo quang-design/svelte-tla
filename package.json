@@ -1,6 +1,6 @@
 {
   "name": "svelte-tla",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "description": "Trace-checked TLA+ models of Svelte 5 reactivity",
   "type": "module",
   "license": "MIT",
@@ -11,21 +11,27 @@
   "bin": {
     "svelte-tla": "./bin/svelte-tla.mjs"
   },
+  "exports": {
+    ".": "./dist/index.js",
+    "./SKILL.md": "./skills/svelte-tla/SKILL.md",
+    "./package.json": "./package.json"
+  },
   "files": [
     "bin",
     "dist",
     "models",
     "skills",
-    "src",
     "README.md"
   ],
   "scripts": {
+    "build": "bun scripts/build.mjs",
+    "prepack": "bun scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "bun test --conditions=browser",
     "check:models": "bun src/cli.ts check",
     "check:conformance": "bun test --conditions=browser tests/conformance.test.ts tests/negative.test.ts",
     "eval": "bun src/eval/run.ts",
-    "ci": "bun run typecheck && bun test --conditions=browser && bun run check:models"
+    "ci": "bun run typecheck && bun test --conditions=browser && bun run check:models && bun run build"
   },
   "dependencies": {
     "everystate": "0.4.13",
