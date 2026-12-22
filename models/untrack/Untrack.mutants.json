@@ -1,0 +1,7 @@
+[
+  {
+    "invariant": "IgnoredDoesNotSubscribe",
+    "find": "/\\ cleanAtIgnored' = ~dirty\n  /\\ UNCHANGED <<tracked, runs, dirty, lastT, lastI, read>>",
+    "replace": "/\\ cleanAtIgnored' = ~dirty\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<tracked, runs, lastT, lastI, read>>"
+  }
+]

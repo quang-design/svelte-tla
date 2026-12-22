@@ -26,7 +26,8 @@ Write(v) ==
   /\ v \in 0..MaxN
   /\ writes < MaxRuns
   /\ IF value = v /\ value /= NaN
-       THEN UNCHANGED vars
+       THEN /\ justFlushed' = FALSE
+            /\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>
        ELSE /\ value' = v
             /\ pending' = TRUE
             /\ writes' = writes + 1
@@ -44,7 +45,8 @@ WriteNaN ==
 
 WriteNegZero ==
   /\ value = 0
-  /\ UNCHANGED vars
+  /\ justFlushed' = FALSE
+  /\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>
 
 Flush ==
   /\ flushes < MaxRuns

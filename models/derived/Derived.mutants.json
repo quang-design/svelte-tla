@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "UnreadZero",
+    "find": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ UNCHANGED <<runCount, cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>",
+    "replace": "/\\ dirty' = TRUE\n  /\\ writes' = writes + 1\n  /\\ runCount' = runCount + 1\n  /\\ UNCHANGED <<cached, read, a, aGen, b, c, sink, bGen, cGen, sinkGen, bRun, cRun, sinkRun>>"
+  },
+  {
+    "invariant": "RunBound",
+    "find": "ELSE UNCHANGED <<runCount, cached, dirty, read>>",
+    "replace": "ELSE /\\ runCount' = runCount + 1 /\\ UNCHANGED <<cached, dirty, read>>"
+  },
+  {
+    "invariant": "GlitchFree",
+    "find": "/\\ sink' = (a + 1) + (a + 2)",
+    "replace": "/\\ sink' = (a + 1) + c"
+  }
+]

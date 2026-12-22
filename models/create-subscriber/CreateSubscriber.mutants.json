@@ -1,0 +1,22 @@
+[
+  {
+    "invariant": "NoStartUntilTrack",
+    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started>>",
+    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ started' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty>>"
+  },
+  {
+    "invariant": "SharedStart",
+    "find": "/\\ starts' = IF started THEN starts ELSE 1",
+    "replace": "/\\ starts' = starts + 1"
+  },
+  {
+    "invariant": "StopAfterLast",
+    "find": "DropReader ==\n  /\\ readers > 0\n  /\\ readers' = readers - 1\n  /\\ pendingStop' = (readers = 1)\n  /\\ dirty' = IF readers = 1 THEN FALSE ELSE dirty\n  /\\ UNCHANGED <<starts, stops, value, runs, started, untracked>>",
+    "replace": "DropReader ==\n  /\\ readers > 0\n  /\\ readers' = readers\n  /\\ pendingStop' = FALSE\n  /\\ dirty' = FALSE\n  /\\ started' = FALSE\n  /\\ UNCHANGED <<starts, stops, value, runs, untracked>>"
+  },
+  {
+    "invariant": "UpdateDirties",
+    "find": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, dirty, started>>",
+    "replace": "UntrackedRead ==\n  /\\ untracked' = TRUE\n  /\\ dirty' = TRUE\n  /\\ UNCHANGED <<readers, starts, stops, pendingStop, value, runs, started>>"
+  }
+]

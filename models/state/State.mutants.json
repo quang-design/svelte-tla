@@ -1,0 +1,22 @@
+[
+  {
+    "invariant": "PendingMeansChange",
+    "find": "THEN /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<value, pending, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>",
+    "replace": "THEN /\\ pending' = TRUE /\\ justFlushed' = FALSE /\\ UNCHANGED <<value, effectRuns, seen, flushes, writes, nanWrites, nanSeen, seenWrites>>"
+  },
+  {
+    "invariant": "NanBump",
+    "find": "/\\ pending' = TRUE\n  /\\ writes' = writes + 1\n  /\\ justFlushed' = FALSE\n  /\\ nanWrites' = nanWrites + 1",
+    "replace": "/\\ pending' = IF value = NaN THEN FALSE ELSE TRUE\n  /\\ writes' = writes + 1\n  /\\ justFlushed' = FALSE\n  /\\ nanWrites' = nanWrites + 1"
+  },
+  {
+    "invariant": "FlushDrains",
+    "find": "/\\ pending' = FALSE\n            /\\ effectRuns' = effectRuns + 1",
+    "replace": "/\\ pending' = TRUE\n            /\\ effectRuns' = effectRuns + 1"
+  },
+  {
+    "invariant": "BatchOnce",
+    "find": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ UNCHANGED <<effectRuns, seen, flushes, nanWrites, nanSeen, seenWrites>>",
+    "replace": "/\\ writes' = writes + 1\n            /\\ justFlushed' = FALSE\n            /\\ effectRuns' = effectRuns + 1\n            /\\ UNCHANGED <<seen, flushes, nanWrites, nanSeen, seenWrites>>"
+  }
+]
