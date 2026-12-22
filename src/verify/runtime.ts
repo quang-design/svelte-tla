@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { isRedirect, isHttpError, redirect, error } from '@sveltejs/kit';
 import { ensureDom, loadSvelte } from '../harness/runtime.ts';
 import { createCompiler } from '../eval/compile-repo.ts';
-import { repoRoot } from '../models.ts';
+import { repoRoot, resolvePackageFile } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
 
@@ -60,7 +60,7 @@ async function executeModule(repo: string, file: ParsedFile): Promise<IsolatedRe
   await ensureDom();
   const svelte = await loadSvelte();
   const client = (await import(
-    pathToFileURL(join(repoRoot(), 'node_modules/svelte/src/internal/client/index.js')).href
+    pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'client', 'index.js')).href
   )) as { effect_root: (fn: () => void) => () => void };
   try {
     const href = createCompiler(repo).emit(file.abs);
@@ -192,7 +192,7 @@ async function confirmAsyncOnMount(repo: string, file: ParsedFile | undefined): 
   const { mount, unmount, flushSync } = await loadSvelte();
   const dir = join(repoRoot(), '.cache', 'compiled');
   mkdirSync(dir, { recursive: true });
-  const svelteHref = pathToFileURL(join(repoRoot(), 'node_modules/svelte/src/index-client.js')).href;
+  const svelteHref = pathToFileURL(resolvePackageFile('svelte', 'src', 'index-client.js')).href;
   const svelteClientRe = /file:\/\/[^'"]+\/svelte\/src\/index-client\.js/g;
   const wrapper = join(dir, `onmount-observe-${Date.now()}.js`);
   writeFileSync(

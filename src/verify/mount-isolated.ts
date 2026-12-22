@@ -16,9 +16,9 @@ async function executeModule(repo: string, file: string): Promise<IsolatedResult
   const svelte = await loadSvelte();
   const { pathToFileURL } = await import('node:url');
   const { join } = await import('node:path');
-  const { repoRoot } = await import('../models.ts');
+  const { resolvePackageFile } = await import('../models.ts');
   const client = (await import(
-    pathToFileURL(join(repoRoot(), 'node_modules/svelte/src/internal/client/index.js')).href
+    pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'client', 'index.js')).href
   )) as { effect_root: (fn: () => void) => () => void };
   const href = createCompiler(repo).emit(file);
   let invoked = 0;

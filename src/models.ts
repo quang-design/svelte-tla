@@ -1,7 +1,24 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ModelFamily } from './types.ts';
+
+const requireFromHere = createRequire(import.meta.url);
+
+export function resolvePackageRoot(name: string): string {
+  const nested = join(repoRoot(), 'node_modules', name);
+  if (existsSync(join(nested, 'package.json'))) return nested;
+  try {
+    return dirname(requireFromHere.resolve(`${name}/package.json`));
+  } catch {
+    return nested;
+  }
+}
+
+export function resolvePackageFile(name: string, ...parts: string[]): string {
+  return join(resolvePackageRoot(name), ...parts);
+}
 
 export const FAMILY_IDS = [
   'state',

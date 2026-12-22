@@ -1,54 +1,64 @@
-# svelte-tla 0.1.0 core-readiness evidence
+# svelte-tla 0.2.0 core-readiness evidence
 
-Goal: reliable enough for Svelte core engineers to run on real Svelte 5 code without inventing bugs.
+Goal: react-tla-grade readiness for anyone using Svelte 5 or SvelteKit. Private package. Not published to npm.
 
-Pinned runtime: `svelte@5.59.2` (installed `node_modules/svelte`). Citations use that tree, not a floating `main` clone.
+Pins: `svelte@5.59.2` (`svelte.version`), `@sveltejs/kit@2.70.4` (`kit.version`). Citations use installed `node_modules` trees.
 
-## 1. Svelte 5.59.2 file/line mapping
+Hillclimb metric: grounded families with README citations + fuzz + everystate/tla cross-check + named mutants, plus runtime-confirmed verify precision (0 false `CONFIRMED_BUG`). Baseline at `0.1.0`: 6 families. Final: **19 families**, 115 mutants, 9-repo audit.
 
-| Contract | Source |
+## 1. react-tla parity
+
+Adopted from [kitten/react-tla](https://github.com/kitten/react-tla):
+
+- One-prompt agent entry via `skills/svelte-tla/SKILL.md`
+- `find` / `explain` / `check` / `conform` / `verify` CLI surface
+- "Checked at bounds" honesty and mutant-backed invariants
+- Version pin files for replay (`svelte.version`, `kit.version`)
+- Structured verify JSON and human-readable findings
+
+Not copied: 675-module React LLP corpus, Flight conformance adapters, npm publish under a scoped name.
+
+## 2. Svelte 5.59.2 + Kit 2.70.4 file/line mapping
+
+See each `models/*/README.md`. Highlights:
+
+| Area | Citation |
 | --- | --- |
-| `$state` / `internal_set` | `src/internal/client/reactivity/sources.js:98`, `:202` |
-| `===` / NaN equality | `src/internal/client/reactivity/equality.js:4` |
-| `CLEAN` / `DIRTY` / `MAYBE_DIRTY` | `src/internal/client/constants.js:32-34` |
-| `derived()` starts DIRTY | `src/internal/client/reactivity/deriveds.js:71-72` |
-| derived status / dirty check | `src/internal/client/reactivity/status.js:18`, `runtime.js:291` |
-| throw commits deps / ERROR_VALUE | `runtime.js:609`, `:1425` |
-| `$effect` / `$effect.pre` / `$effect.root` | `effects.js:209`, `:249`, `:269` |
-| `$effect.tracking()` | `effects.js:191` |
-| `flushSync` | `batch.js:1592` |
-| `tick` then `flushSync` | `runtime.js:1229-1244` |
+| `$state` / set | `svelte/.../sources.js:98`, `:202` |
+| status bits | `svelte/.../constants.js:32-34` |
+| `derived` | `svelte/.../deriveds.js:71` |
+| `$effect.tracking` | `svelte/.../effects.js:191` |
+| `flushSync` / `tick` | `batch.js:1592`, `runtime.js:1229` |
 | `untrack` | `runtime.js:1562` |
-| `createSubscriber` | `src/reactivity/create-subscriber.js:54` |
-| `onMount` cleanup typeof trap | `src/index-client.js:91`, `:100-101` |
+| `onMount` Promise trap | `index-client.js:91/100/101` |
+| `$state.raw` / snapshot | `CallExpression.js:24`, `proxy.js:41`, `clone.js:21` |
+| `onDestroy` | `index-client.js:115` |
+| context | `context.js:102/122/149` |
+| attachments | `attachments/index.js:30` |
+| SvelteMap/Set/URL/Date | `map.js:59`, `set.js:53`, `url.js:42`, `date.js:42` |
+| SSR `render` | `internal/server/index.js:71` |
+| Kit `depends`/`invalidate` | `kit/.../client.js:932/2368/2394` |
+| Kit navigate | `client.js:2330/2276/2259` |
+| Kit forms | `forms.js`, `client.js:2595` |
+| Kit redirect/error | `exports/index.js:75/90/112/129` |
 
-Each family README under `models/*/README.md` repeats these citations next to the encoded actions. Implied invariants pruned from `.cfg` are labeled there (`PreBeforeEffect`, `StopAfterLast`, `AsyncCleanupIgnored`).
+Official docs: [Svelte](https://svelte.dev/docs/svelte), [SvelteKit](https://svelte.dev/docs/kit).
 
-## 2. Fuzz conformance
+## 3. Fuzz conformance
 
-Command: `bun test --conditions=browser tests/fuzz.test.ts`
+Command: `bun test --conditions=browser tests/fuzz.test.ts` (and measured harness run).
 
 | Metric | Value |
 | --- | ---: |
+| Families | 19 |
 | Seeds | 5 (`1,2,3,7,11`) |
-| Families | 6 |
-| Traces | 30 |
-| Ops | 168 |
+| Traces | 95 |
+| Ops | 385 |
 | Conform failures | 0 |
 
-Harness: `src/harness/fuzz.ts` runs random bounded ops against real `svelte@5.59.2` (`--conditions=browser`) and checks every trace with `everystate conform`.
+## 4. everystate vs tla state counts
 
-Model defects found and fixed during grounding (not product bugs):
-
-- Destroying `$effect.root` before the first flush skipped `$effect.pre` cleanup.
-- `WriteThrow` / `ReadEq` derived edge cases.
-- Async `onMount` remounts broke the old MountRunsOnce/CleanOnUnmount pair; replaced with `CleanupBalance`.
-
-## 3. everystate vs tla-ts state counts
-
-Command: `bun test --conditions=browser tests/crosscheck.test.ts`
-
-| Family | everystate | tla | distinct states |
+| Family | everystate | tla | distinct |
 | --- | --- | --- | ---: |
 | state | ok | success | 40292 |
 | derived | ok | success | 301860 |
@@ -56,69 +66,84 @@ Command: `bun test --conditions=browser tests/crosscheck.test.ts`
 | untrack | ok | success | 21132 |
 | create-subscriber | ok | success | 434 |
 | on-mount | ok | success | 13 |
+| state-raw | ok | success | 204 |
+| props | ok | success | 6 |
+| on-destroy | ok | success | 5 |
+| context | ok | success | 9 |
+| attach | ok | success | 16 |
+| reactive-builtins | ok | success | 340 |
+| module-state | ok | success | 33 |
+| ssr | ok | success | 15 |
+| kit-load | ok | success | 219 |
+| kit-ssr-isolation | ok | success | 2277 |
+| kit-navigate | ok | success | 16 |
+| kit-forms | ok | success | 25 |
+| kit-control-flow | ok | success | 23 |
 
-No checker discrepancy: identical pass/fail and identical distinct counts.
+No checker discrepancy.
 
-## 4. Mutant matrix
+## 5. Mutant matrix
 
-Every `.cfg` invariant has a mutant that fails that named invariant (`tests/mutants.test.ts`).
+Every `.cfg` invariant has a mutant that fails that named invariant. **115** mutants across 19 families.
 
-| Family | Mutants |
-| --- | ---: |
-| state | 6 |
-| derived | 10 |
-| effect | 11 |
-| untrack | 8 |
-| create-subscriber | 7 |
-| on-mount | 4 |
-| **total** | **46** |
+## 6. Generic verify
 
-## 5. Generic `verify --repo`
+AST discovery via `svelte/compiler` + `compileModule` for `.svelte.ts` / `.svelte.js`. Kit route discovery included. Runtime confirmation required for `CONFIRMED_BUG`.
 
-AST discovery via `svelte/compiler` (`src/verify/discover.ts`). Hazard detectors in `src/verify/hazards.ts`. Runtime confirmation in `src/verify/runtime.ts`. No hardcoded filenames on the verify path.
+Fixture true positives that become `CONFIRMED_BUG` with runtime proof: async `onMount` cleanup, unguarded `$effect` cycle, `$derived` write, swallowed `redirect()` without `isRedirect`, module `$state` leak across two SSR `render()` calls.
 
-### Precision across six audited repos
+Guarded cycles and `untrack` writes inside `$derived` are not confirmed as bugs.
+
+## 7. Multi-repo audit precision
 
 Details: [audit-triage.md](audit-triage.md), [audit-findings.json](audit-findings.json).
 
 | repo | SHA | files | findings | CONFIRMED_BUG | NEEDS_RUNTIME_CHECK | FALSE_POSITIVE_RULED_OUT |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| runed | `78e78987bf4f83691f6f8a0808dfe4260a8d6f09` | 90 | 2 | 0 | 2 | 0 |
-| bits-ui | `b742f2b843bbef6a1c5ce7200efbb85d7e0e363a` | 768 | 7 | 0 | 7 | 0 |
-| mode-watcher | `1eb14b4c519d179728dcf1c7352d97fad6f168b9` | 21 | 1 | 0 | 1 | 0 |
-| quang.design | `341e49de667550e91da0bf4e82ff46d58a3597b0` | 43 | 0 | 0 | 0 | 0 |
-| bluesky-client | `4ff6ebd2b9e7674a973720122e07473fa4237794` | 37 | 1 | 0 | 0 | 1 |
-| how-to-pass-reactive-props-to-a-svelte-app | `ae951d3ebb8b3449a48738f522bc0c6b0590d7d8` | 2 | 0 | 0 | 0 | 0 |
+| runed | `78e7898…` | 97 | 2 | 0 | 1 | 1 |
+| bits-ui | `b742f2b…` | 826 | 5 | 0 | 5 | 0 |
+| mode-watcher | `1eb14b4…` | 26 | 1 | 0 | 1 | 0 |
+| quang.design | `341e49d…` | 60 | 0 | 0 | 0 | 0 |
+| bluesky-client | `4ff6ebd…` | 39 | 1 | 0 | 0 | 1 |
+| how-to-pass-reactive-props… | `ae951d3…` | 2 | 0 | 0 | 0 | 0 |
+| realworld | `df79670…` | 37 | 0 | 0 | 0 | 0 |
+| shadcn-svelte | `bca34ee…` | 2258 | 7 | 0 | 1 | 6 |
+| sveltekit-blog-starter | `6a1873d…` | 40 | 0 | 0 | 0 | 0 |
 
-Totals after precision fixes: 11 findings, **0 CONFIRMED_BUG**.
+Totals: 16 findings, **0 analyzer `CONFIRMED_BUG`**, 8 `NEEDS_RUNTIME_CHECK`, 8 `FALSE_POSITIVE_RULED_OUT`.
 
-Before fixes: 16 findings, 10 `CONFIRMED_BUG` from synthetic snippets. Reproduced fraction on that sample: **0/10**. Analyzer fixed so failed mounts stay `NEEDS_RUNTIME_CHECK`.
+First noisy pass: 48 findings → 16 after detector root-cause fixes (`$props` type walk, Kit load heuristic, module SSR overflag).
 
-### Confirmed bugs
+### Runtime-confirmed bug (analyzer left `NEEDS_RUNTIME_CHECK`)
 
-None in the six audited public repos after runtime triage.
+**shadcn-svelte** `docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204` at `bca34ee5996de4a66df8be376961b09a1d95cdb2`.
+
+`$effect` awaits `getUserMedia` without a cancel token. Cleanup only stops tracks if `stream` is already set. Late resolution after unmount leaves the stream live (`readyCalls: 1`, `stopCalls: 0`).
+
+```sh
+bun --conditions=browser scripts/audit-020-repro.ts
+```
+
+`effect-async-no-cancel` has no automatic confirmer yet, so the analyzer verdict stays `NEEDS_RUNTIME_CHECK` while the harness proves the bug. No synthetic snippet was used.
 
 ### False positives ruled out
 
-- `bluesky-client` `src/lib/components/ui/carousel/carousel.svelte:77` at `4ff6ebd…`: live-ref `api.off` cleanup. Verdict `FALSE_POSITIVE_RULED_OUT`. Standalone live-ref cleanup ran once on unmount.
-- Baseline synthetic confirms on mode-watcher derived DOM write, runed deferred ResizeObserver write, bits-ui calendar/floating `set`/`add`/deferred callbacks, and guarded effects. See [audit-triage.md](audit-triage.md).
+Bluesky carousel `carousel.svelte:77` remains `FALSE_POSITIVE_RULED_OUT` (live-ref `api.off`, cleanup ran once).
 
 ### Remaining gaps
 
-- Docs mounts that import unstubbed library exports stay `NEEDS_RUNTIME_CHECK`.
-- `.svelte.ts` modules are not mounted.
-- Guarded `$effect` read/write patterns can still be flagged statically.
-- `untrack` writes inside `$derived` are flagged though Svelte allows them.
-- mode-watcher `setAttribute` DOM writes are not treated as mutating methods.
+- Docs mounts with unstubbed library exports stay `NEEDS_RUNTIME_CHECK`.
+- `effect-async-no-cancel` lacks an automatic confirmer (manual harness exists).
+- Full Kit adapter hosting and Remote Functions are out of scope.
 
-## 6. Packaging smoke (Bun + Node)
+## 8. Packaging smoke (Bun + Node)
 
-Version `0.1.0`. Pack includes `bin`, `dist`, `models`, `skills`, `README.md`.
+Version `0.2.0`. Pack includes `bin`, `dist`, `models`, `skills`, `README.md`.
 
 ### Bun smoke
 
 ```text
-=== bun help ===
+bun 1.5.0
 svelte-tla help
 svelte-tla list
 svelte-tla find [query]
@@ -127,27 +152,26 @@ svelte-tla check [--only <family>]
 svelte-tla conform <family> --trace <file.jsonl>
 svelte-tla verify --repo <path> [--json]
 
-Skill: /tmp/svelte-tla-smoke-bun/node_modules/svelte-tla/skills/svelte-tla/SKILL.md
-=== bun list ===
-state: TypeOK, CleanSeesValue, PendingMeansChange, FlushDrains, NanBump, BatchOnce
-derived: TypeOK, UnreadZero, CacheHit, RunBound, GlitchFree, SameGeneration, UnreadDirty, ThrowCached, StaleTrackAlt, MaybeDirtySkip
-effect: TypeOK, PreMatchesEffect, CleanupOrder, DestroyCleans, LiveCleans, OrderPreThenEffect, DepsFromLastRun, LastDepsValue, TrackingInEffect, InnerWriteDrains, DestroySkipsDirtyRerun
-untrack: TypeOK, IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero, DerivedUnreadZero, DerivedCleanSeesLatest, DerivedUnreadDirty
-create-subscriber: TypeOK, StartOnTrack, NoStartUntilTrack, SharedStart, PendingStopIdle, UpdateDirties, ReenterNoRestart
-on-mount: TypeOK, CleanupOnce, KeptIffSyncMounted, CleanupBalance
-=== bun explain ===
-$state -> state
-$state reads, writes, === equality, NaN bump, batching, and flushSync.
-invariants: TypeOK, CleanSeesValue, PendingMeansChange, FlushDrains, NanBump, BatchOnce
-checked at bounds in models/state/
-=== bun check state ===
-state: ok (exit 0)
-=== bun verify fixture ===
-src/App.svelte:4 async-onmount-cleanup svelte/src/index-client.js:101 CONFIRMED_BUG async onMount returns a cleanup function; Svelte ignores a Promise return
-=== bun find onMount ===
-on-mount -> on-mount: onMount runs after mount. A returned cleanup runs on unmount.
-onMount -> on-mount: onMount runs after mount. A returned cleanup runs on unmount.
-=== bun conform state ===
+families 19
+redirect -> kit-control-flow
+redirect and error throw. A catch that does not rethrow hides them from SvelteKit.
+invariants: TypeOK, SwallowBlocksKit, RedirectOnlyIfRedirect, ErrorOnlyIfHttp, RethrowHandled, UncaughtHandled
+ssr: ok (exit 0)
+{
+  "findings": [
+    {
+      "file": "src/App.svelte",
+      "line": 3,
+      "hazard": "async-onmount-cleanup",
+      "contract": "svelte/src/index-client.js:101",
+      "verdict": "CONFIRMED_BUG",
+      "message": "async onMount returns a cleanup function; Svelte ignores a Promise return",
+      "column": 3,
+      "evidence": "runtime: src/App.svelte async onMount returned a Promise cleanup that did not run after unmount"
+    }
+  ],
+  "exit": 1
+}
 state: ok (exit 0)
 ```
 
@@ -155,7 +179,6 @@ state: ok (exit 0)
 
 ```text
 node v22.24.0
-=== node help ===
 svelte-tla help
 svelte-tla list
 svelte-tla find [query]
@@ -164,60 +187,33 @@ svelte-tla check [--only <family>]
 svelte-tla conform <family> --trace <file.jsonl>
 svelte-tla verify --repo <path> [--json]
 
-Skill: /tmp/svelte-tla-smoke-node/node_modules/svelte-tla/skills/svelte-tla/SKILL.md
-=== node list ===
-state: TypeOK, CleanSeesValue, PendingMeansChange, FlushDrains, NanBump, BatchOnce
-derived: TypeOK, UnreadZero, CacheHit, RunBound, GlitchFree, SameGeneration, UnreadDirty, ThrowCached, StaleTrackAlt, MaybeDirtySkip
-effect: TypeOK, PreMatchesEffect, CleanupOrder, DestroyCleans, LiveCleans, OrderPreThenEffect, DepsFromLastRun, LastDepsValue, TrackingInEffect, InnerWriteDrains, DestroySkipsDirtyRerun
-untrack: TypeOK, IgnoredDoesNotSubscribe, CleanSeesLatest, FlushSeesIgnored, UnreadZero, DerivedUnreadZero, DerivedCleanSeesLatest, DerivedUnreadDirty
-create-subscriber: TypeOK, StartOnTrack, NoStartUntilTrack, SharedStart, PendingStopIdle, UpdateDirties, ReenterNoRestart
-on-mount: TypeOK, CleanupOnce, KeptIffSyncMounted, CleanupBalance
-=== node explain ===
-onMount -> on-mount
-onMount runs after mount. A returned cleanup runs on unmount.
-invariants: TypeOK, CleanupOnce, KeptIffSyncMounted, CleanupBalance
-checked at bounds in models/on-mount/
-=== node check ===
-on-mount: ok (exit 0)
-=== node verify fixture ===
+families 19
+$state.raw -> state-raw
+$state.raw skips the proxy. Nested writes stay silent until the binding is replaced. $state.snapshot clones.
+invariants: TypeOK, DeepCleanSees, RawReplaceSees, RawMutateSilent, SnapFreshCopy
+kit-control-flow: ok (exit 0)
 {
   "findings": [
     {
       "file": "src/App.svelte",
-      "line": 4,
+      "line": 3,
       "hazard": "async-onmount-cleanup",
       "contract": "svelte/src/index-client.js:101",
       "verdict": "CONFIRMED_BUG",
       "message": "async onMount returns a cleanup function; Svelte ignores a Promise return",
       "column": 3,
-      "evidence": "runtime: async onMount cleanup did not run after unmount"
+      "evidence": "runtime: src/App.svelte async onMount returned a Promise cleanup that did not run after unmount"
     }
   ],
   "exit": 1
 }
-=== node find ===
-effect -> effect: $effect.pre before $effect, cleanup order, destroy, and last-run deps.
-$effect -> effect: $effect.pre before $effect, cleanup order, destroy, and last-run deps.
-$effect.pre -> effect: $effect.pre before $effect, cleanup order, destroy, and last-run deps.
-$effect.root -> effect: $effect.pre before $effect, cleanup order, destroy, and last-run deps.
-=== node conform ===
 state: ok (exit 0)
 ```
 
-## 7. Local CI
+## 9. Local CI
 
 ```sh
 bun run ci
 ```
 
-Result at ship time: typecheck pass, **135** tests pass, `svelte-tla check` ok for six families, `dist/` built.
-
-## 8. Official docs / source citations
-
-- [Svelte `onMount`](https://svelte.dev/docs/svelte/lifecycle-hooks#onMount)
-- [Svelte `$effect`](https://svelte.dev/docs/svelte/$effect)
-- [Svelte `$derived`](https://svelte.dev/docs/svelte/$derived)
-- [Svelte `createSubscriber`](https://svelte.dev/docs/svelte/svelte-reactivity#createSubscriber)
-- [kitten/react-tla](https://github.com/kitten/react-tla)
-- [mattzcarey/everystate](https://github.com/mattzcarey/everystate)
-- [aidenybai/tla-ts](https://github.com/aidenybai/tla-ts) / [tla](https://www.npmjs.com/package/tla)
+Result at ship time: typecheck pass, full test suite pass, `svelte-tla check` ok for 19 families, `dist/` built.
