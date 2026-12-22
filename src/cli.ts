@@ -1,48 +1,82 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkFamily, conformFamily, rejectJavaChecker } from './checker.ts';
+import { explainKey, findRecords } from './explain.ts';
 import { isFamilyId, loadFamilies, loadFamily, repoRoot } from './models.ts';
+import { formatVerdict } from './trace.ts';
+import { runEval } from './eval/run.ts';
 
 function skillPath(): string {
   return join(repoRoot(), 'skills', 'svelte-tla', 'SKILL.md');
 }
 
 function printHelp(): void {
-  console.log(`svelte-tla check [--only <family>]
-svelte-tla conform <family> --trace <file.jsonl>
+  console.log(`svelte-tla help
 svelte-tla list
-svelte-tla help
+svelte-tla find [query]
+svelte-tla explain <family-or-api>
+svelte-tla check [--only <family>]
+svelte-tla conform <family> --trace <file.jsonl>
+svelte-tla verify --repo <path>
 
 Skill: ${skillPath()}`);
 }
 
-function parseOnly(argv: string[]): string | undefined {
-  const index = argv.indexOf('--only');
+function parseFlag(argv: string[], flag: string): string | undefined {
+  const index = argv.indexOf(flag);
   if (index === -1) return undefined;
   return argv[index + 1];
 }
 
-function parseTrace(argv: string[]): string | undefined {
-  const index = argv.indexOf('--trace');
-  if (index === -1) return undefined;
-  return argv[index + 1];
+function printCheck(familyId: string, verdict: ReturnType<typeof checkFamily>): number {
+  const family = loadFamily(familyId);
+  if (verdict.status === 'ok') {
+    console.log(`${family.id}: ok (exit ${verdict.exit})`);
+    return 0;
+  }
+  console.log(formatVerdict(family, verdict));
+  return verdict.exit === 0 ? 1 : verdict.exit;
 }
 
-export function main(argv: string[]): number {
+export async function main(argv: string[]): Promise<number> {
   rejectJavaChecker();
   const [command, ...rest] = argv;
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') {
     printHelp();
     return 0;
   }
-  if (command === 'list') {
-    for (const family of loadFamilies()) {
-      console.log(`${family.id}: ${family.invariants.join(', ')}`);
+  if (command === 'list' || command === 'find') {
+    const query = command === 'find' ? rest[0] : undefined;
+    const records = command === 'find' ? findRecords(query) : findRecords();
+    if (records.length === 0) {
+      console.error(`no families match ${query ?? ''}`);
+      return 1;
+    }
+    for (const record of records) {
+      if (command === 'list') console.log(`${record.family}: ${record.invariants.join(', ')}`);
+      else console.log(`${record.key} -> ${record.family}: ${record.summary}`);
     }
     return 0;
   }
+  if (command === 'explain') {
+    const key = rest[0];
+    if (key === undefined) {
+      console.error('usage: svelte-tla explain <family-or-api>');
+      return 1;
+    }
+    const record = explainKey(key);
+    if (record === undefined) {
+      console.error(`unknown key ${key}`);
+      return 1;
+    }
+    console.log(`${record.key} -> ${record.family}`);
+    console.log(record.summary);
+    console.log(`invariants: ${record.invariants.join(', ')}`);
+    console.log(`checked at bounds in models/${record.family}/`);
+    return 0;
+  }
   if (command === 'check') {
-    const only = parseOnly(rest);
+    const only = parseFlag(rest, '--only');
     if (only !== undefined && !isFamilyId(only)) {
       console.error(`unknown family ${only}`);
       return 1;
@@ -50,24 +84,27 @@ export function main(argv: string[]): number {
     const families = only === undefined ? loadFamilies() : [loadFamily(only)];
     let exit = 0;
     for (const family of families) {
-      const verdict = checkFamily(family);
-      const label = verdict.name ? `${verdict.status} ${verdict.name}` : verdict.status;
-      console.log(`${family.id}: ${label} (exit ${verdict.exit})`);
-      if (verdict.status !== 'ok') exit = verdict.exit === 0 ? 1 : verdict.exit;
+      const code = printCheck(family.id, checkFamily(family));
+      if (code !== 0) exit = code;
     }
     return exit;
   }
   if (command === 'conform') {
     const familyId = rest[0];
-    const tracePath = parseTrace(rest);
+    const tracePath = parseFlag(rest, '--trace');
     if (familyId === undefined || !isFamilyId(familyId) || tracePath === undefined) {
       console.error('usage: svelte-tla conform <family> --trace <file.jsonl>');
       return 1;
     }
-    const verdict = conformFamily(loadFamily(familyId), readFileSync(tracePath, 'utf8'));
-    const label = verdict.name ? `${verdict.status} ${verdict.name}` : verdict.status;
-    console.log(`${familyId}: ${label} (exit ${verdict.exit})`);
-    return verdict.status === 'ok' ? 0 : verdict.exit === 0 ? 1 : verdict.exit;
+    return printCheck(familyId, conformFamily(loadFamily(familyId), readFileSync(tracePath, 'utf8')));
+  }
+  if (command === 'verify') {
+    const repo = parseFlag(rest, '--repo');
+    if (repo === undefined) {
+      console.error('usage: svelte-tla verify --repo <path>');
+      return 1;
+    }
+    return runEval(['--repo', repo]);
   }
   console.error(`unknown command ${command}`);
   printHelp();
@@ -81,5 +118,6 @@ if (
   entry.endsWith('svelte-tla.mjs') ||
   entry.endsWith('svelte-tla')
 ) {
-  process.exit(main(process.argv.slice(2)));
+  const code = await main(process.argv.slice(2));
+  process.exit(code);
 }

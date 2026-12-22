@@ -1,6 +1,6 @@
 import { check, conform, type Observation } from 'everystate';
 import { loadConfig, loadFamily, loadModules } from './models.ts';
-import type { CheckVerdict, ModelFamily, TraceObservation } from './types.ts';
+import type { CheckVerdict, ModelFamily, TraceObservation, TraceStep, TraceValue } from './types.ts';
 
 const JAVA_CHECKERS = ['java', 'tlc', 'tla2tools'];
 
@@ -16,17 +16,48 @@ function verdict(status: CheckVerdict['status'], exit: number, name?: string): C
   return name === undefined ? { status, exit } : { status, name, exit };
 }
 
-function fromCheckStatus(status: string, exit: number, name?: string): CheckVerdict {
-  if (status === 'ok') return verdict('ok', exit);
-  if (status === 'invariant' || status === 'invariant-init') return verdict('invariant', exit, name);
-  return verdict('error', exit, name);
+type EverystateCheck = {
+  status: string;
+  exit: number;
+  name?: string;
+  message?: string;
+  trace?: Array<{ action?: { name?: string } | string | null; state?: TraceValue[] }>;
+};
+
+type EverystateConform = {
+  status: string;
+  exit: number;
+  name?: string;
+  message?: string;
+  failed?: { observation?: TraceObservation };
+  nearest?: Array<{ action: string; differs: Array<{ var: string; observed: TraceValue; expected: TraceValue }> }>;
+};
+
+function fromCheckResult(result: EverystateCheck): CheckVerdict {
+  if (result.status === 'ok') return verdict('ok', result.exit);
+  const status = result.status === 'invariant' || result.status === 'invariant-init' ? 'invariant' : 'error';
+  const out = verdict(status, result.exit, result.name);
+  if (result.message) out.message = result.message;
+  if (result.trace) {
+    out.trace = result.trace.map((step) => {
+      const action = typeof step.action === 'string' ? step.action : step.action?.name;
+      const mapped: TraceStep = { state: step.state ?? [] };
+      if (action) mapped.action = action;
+      return mapped;
+    });
+  }
+  return out;
 }
 
-function fromConformStatus(status: string, exit: number, name?: string): CheckVerdict {
-  if (status === 'conforms') return verdict('ok', exit);
-  if (status === 'mismatch') return verdict('mismatch', exit, name);
-  if (status === 'invariant') return verdict('invariant', exit, name);
-  return verdict('error', exit, name);
+function fromConformResult(result: EverystateConform): CheckVerdict {
+  if (result.status === 'conforms') return verdict('ok', result.exit);
+  const status =
+    result.status === 'mismatch' ? 'mismatch' : result.status === 'invariant' ? 'invariant' : 'error';
+  const out = verdict(status, result.exit, result.name);
+  if (result.message) out.message = result.message;
+  if (result.failed?.observation) out.failed = result.failed.observation;
+  if (result.nearest) out.nearest = result.nearest;
+  return out;
 }
 
 export function checkFamily(family: ModelFamily, config = loadConfig(family)): CheckVerdict {
@@ -37,7 +68,7 @@ export function checkFamily(family: ModelFamily, config = loadConfig(family)): C
       modules: loadModules(family),
       config
     });
-    return fromCheckStatus(result.status, result.exit, result.name);
+    return fromCheckResult(result as EverystateCheck);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return verdict('error', 255, message);
@@ -66,7 +97,7 @@ export function conformFamily(
       config,
       trace: input
     });
-    return fromConformStatus(result.status, result.exit, result.name);
+    return fromConformResult(result as EverystateConform);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return verdict('error', 255, message);
