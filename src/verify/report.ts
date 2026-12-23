@@ -18,5 +18,16 @@ export function printReport(report: VerifyReport, json: boolean): void {
     console.log('no hazards');
     return;
   }
-  for (const finding of report.findings) console.log(formatFinding(finding));
+  for (const finding of report.findings) {
+    console.log(formatFinding(finding));
+    if (finding.verdict === 'CONFIRMED_BUG' && finding.evidence) {
+      console.log(`  evidence: ${finding.evidence}`);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (const finding of report.findings) {
+    counts.set(finding.verdict, (counts.get(finding.verdict) ?? 0) + 1);
+  }
+  const parts = [...counts.entries()].map(([verdict, n]) => `${n} ${verdict}`);
+  console.log(`summary: ${report.findings.length} findings (${parts.join(', ')})`);
 }

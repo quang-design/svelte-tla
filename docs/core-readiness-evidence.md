@@ -1,48 +1,55 @@
-# svelte-tla 0.2.1 core-readiness evidence
+# svelte-tla 0.3.0 core-readiness evidence
 
-Goal: automatic `effect-async-no-cancel` confirmation and real-repo mounts for prior `NEEDS_RUNTIME_CHECK` findings, with zero false `CONFIRMED_BUG`. Private package. Not published to npm.
+Goal: expand real-world corpus to ~18 Svelte 5 / Kit repos, harden verify against crash/hang modes, keep zero false `CONFIRMED_BUG`. Private package. Not published to npm.
 
-Pins: `svelte@5.59.2`, `@sveltejs/kit@2.70.4`.
+Pins: `svelte@5.59.2`, `@sveltejs/kit@2.70.4` (`svelte.version`, `kit.version`).
 
-## 0.2.1 delta vs 0.2.0
+## Corpus expansion
 
-| Change | Result |
-| --- | --- |
-| `confirmEffectAsync` for `effect-async-no-cancel` | shadcn live-waveform → analyzer `CONFIRMED_BUG` |
-| Monorepo package compile + named-export shims | 7 of 8 prior NEEDS mounts now execute |
-| 9-repo re-audit | 8 NEEDS → 6 FP + 1 CONFIRMED + 1 still NEEDS |
+From 9 repos (0.2.1) to **18** under gitignored `evals/repos/` (shallow clones). Total files scanned: **8600**.
 
-## Families (unchanged from 0.2.0)
+New in this pass: `svelte.dev`, `skeleton`, `melt-ui/next-gen`, `sveltekit-superforms`, `paneforge`, `formsnap`, `svelte-sonner`, `threlte`, `layerchart`. Kept prior nine (Quang + runed/bits-ui/mode-watcher/shadcn/realworld/blog-starter/bluesky/how-to-pass-reactive-props).
 
-19 families. Fuzz: 5 seeds × 19 = 95 traces (ops vary by run). Cross-check everystate/`tla` distinct counts match. Mutants: 115. See `0.2.0` tables in git history and family READMEs for file:line citations.
+Full table and findings: [audit-triage.md](audit-triage.md), [audit-findings.json](audit-findings.json).
 
-## Verify upgrades
+### Before → after (analyzer totals)
 
-- `src/verify/runtime.ts` — `confirmEffectAsync` intercepts `getUserMedia` / `fetch`, unmounts before resolve, compares stop/callback signals to a resolve-before-unmount control.
-- `src/eval/compile-repo.ts` — maps checkout `package.json` names to source, follows exports/`src/lib`, resolves `$lib`/tsconfig aliases, `svelte-toolbelt` `box` shim, Empty named-export Proxy stubs.
-
-## 9-repo audit precision
-
-Details: [audit-triage.md](audit-triage.md), [audit-findings.json](audit-findings.json).
-
-| Metric | 0.2.0 after precision | 0.2.1 |
+| Metric | 0.2.1 (9 repos) | 0.3.0 (18 repos) |
 | --- | ---: | ---: |
-| findings | 16 | 16 |
-| CONFIRMED_BUG | 0 | 1 |
-| NEEDS_RUNTIME_CHECK | 8 | 1 |
-| FALSE_POSITIVE_RULED_OUT | 8 | 14 |
+| files scanned | ~3420 | 8600 |
+| findings | 16 | 144 |
+| CONFIRMED_BUG | 1 | 1 |
+| NEEDS_RUNTIME_CHECK | 1 | 118 |
+| FALSE_POSITIVE_RULED_OUT | 14 | 25 |
 
-### CONFIRMED_BUG (double-checked)
+Higher NEEDS count is mostly large docs apps (layerchart, threlte, svelte.dev) that need heavy graphics deps or intentionally write DOM from `$derived`.
 
-`shadcn-svelte` `docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204` at `bca34ee5996de4a66df8be376961b09a1d95cdb2`.
+## Confirmed real bug
 
-Analyzer evidence: `stopCalls=0`, `streamDelivered=true`, `callbacksAfterUnmount=2`, `controlStopCalls=1`.
+**shadcn-svelte** `docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204` at `bca34ee5996de4a66df8be376961b09a1d95cdb2`.
 
-Manual harness agrees (`scripts/audit-020-repro.ts`): late resolve leaves `stopCalls: 0`; early resolve yields `stopCalls: 1`.
+Hazard `effect-async-no-cancel`. Contract `svelte/src/index-client.js:101` (onMount Promise cleanup trap; same async-after-unmount class as `$effect`).
 
-### Remaining NEEDS
+Runtime evidence: unmount before `getUserMedia` resolve leaves media tracks live (`stopCalls=0`) and fires ready callbacks after destroy (`callbacksAfterUnmount=2`); control resolves before unmount (`stopCalls=1`).
 
-`mode-watcher` `states.svelte.ts:37` — intentional `$derived` DOM class writes; executes without `state_unsafe_mutation`.
+Manual harness (`scripts/audit-020-repro.ts`): late resolve → `stopCalls: 0`; early resolve → `stopCalls: 1`. Zero synthetic snippets counted as user bugs.
+
+## Improvements shipped from the sweep
+
+| Gap | Fix |
+| --- | --- |
+| svelte.dev crash on `#key` in createSubscriber extract | catch CompileError → NEEDS; wrap confirmers |
+| layerchart missing `prerender` | `$app/server` / `$app/environment` shims |
+| melt missing `useEventListener` | Proxy named-export stubs |
+| threlte `REVISION.replace` | `three` stub exports string `REVISION` |
+| shadcn hang risk under batch load | confirmer timeout + mount reuse |
+| CLI DX | summary counts + evidence under each `CONFIRMED_BUG` |
+
+## Families (unchanged)
+
+19 model families, 115 mutants, everystate/`tla` distinct counts match, fuzz seeds `1,2,3,7,11` across families.
+
+Key citations remain in `models/*/README.md` (e.g. `index-client.js:101` onMount Promise trap, Kit `exports/index.js:112` redirect).
 
 ## Packaging smoke
 
