@@ -1,8 +1,10 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import { verifyRepo } from '../src/verify/index.ts';
+import { discoverRepo } from '../src/verify/discover.ts';
+import { confirmFindings } from '../src/verify/runtime.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
 
 function fixture(files: Record<string, string>): string {
@@ -105,6 +107,85 @@ describe('verifyRepo', () => {
     expect(hits[0]?.line).toBe(4);
     expect(hits[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
   });
+
+  it('confirms an async $effect that leaks a late getUserMedia stream', async () => {
+    const root = fixture({
+      'src/LeakyMic.svelte': `<script>
+  let { active = true, onStreamReady } = $props();
+  let stream = $state(null);
+  $effect(() => {
+    if (!active) return;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((next) => {
+      stream = next;
+      onStreamReady?.(next);
+    });
+    return () => {
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+    };
+  });
+</script>
+<p>{stream ? 'live' : 'idle'}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'effect-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(hits[0]?.evidence).toContain('stopCalls=0');
+  });
+
+  it('rules out an async $effect that cancels a late getUserMedia stream', async () => {
+    const root = fixture({
+      'src/GuardedMic.svelte': `<script>
+  let { active = true, onStreamReady } = $props();
+  let stream = $state(null);
+  $effect(() => {
+    if (!active) return;
+    let cancelled = false;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((next) => {
+      if (cancelled) {
+        next.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream = next;
+      onStreamReady?.(next);
+    });
+    return () => {
+      cancelled = true;
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+    };
+  });
+</script>
+<p>{stream ? 'live' : 'idle'}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((entry) => entry.file === 'src/GuardedMic.svelte');
+    expect(file).toBeDefined();
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/GuardedMic.svelte',
+        line: 5,
+        hazard: 'effect-async-no-cancel',
+        contract: 'effect',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: '$effect starts async work without a stale-run cancel or token guard'
+      }
+    ]);
+    expect(confirmed).toHaveLength(1);
+    expect(confirmed[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+  });
+
+  it('confirms live-waveform async effect when the shadcn-svelte checkout is present', async () => {
+    const repo = 'evals/.cache/shadcn-svelte';
+    const live = join(repo, 'docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte');
+    if (!existsSync(live)) return;
+    const { findings } = await verifyRepo(repo);
+    const hits = findings.filter(
+      (finding) => finding.file.endsWith('live-waveform.svelte') && finding.hazard === 'effect-async-no-cancel'
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(hits[0]?.evidence).toContain('stopCalls=0');
+  }, 30000);
 
   it('does not flag async $effect work that cancels stale runs', async () => {
     const root = fixture({

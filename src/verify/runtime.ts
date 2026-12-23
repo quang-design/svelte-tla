@@ -56,6 +56,331 @@ function isClass(value: unknown): value is new () => unknown {
   return typeof value === 'function' && /^class\s/.test(Function.prototype.toString.call(value));
 }
 
+function collectPatternNames(node: AstNode | undefined, names: string[]): void {
+  if (!node) return;
+  if (node.type === 'Identifier' && typeof node.name === 'string') {
+    names.push(node.name);
+    return;
+  }
+  if (node.type === 'AssignmentPattern') {
+    collectPatternNames(asNode(node.left), names);
+    return;
+  }
+  if (node.type === 'RestElement') {
+    collectPatternNames(asNode(node.argument), names);
+    return;
+  }
+  if (node.type === 'ObjectPattern') {
+    const props = Array.isArray(node.properties) ? node.properties : [];
+    for (const item of props) {
+      const prop = asNode(item);
+      if (!prop) continue;
+      if (prop.type === 'RestElement') collectPatternNames(prop, names);
+      else collectPatternNames(asNode(prop.value) ?? asNode(prop.key), names);
+    }
+    return;
+  }
+  if (node.type === 'ArrayPattern') {
+    const elements = Array.isArray(node.elements) ? node.elements : [];
+    for (const item of elements) collectPatternNames(asNode(item), names);
+  }
+}
+
+function propsFromFile(file: ParsedFile): string[] {
+  const names: string[] = [];
+  for (const program of file.programs) {
+    walkAst(program, (node) => {
+      if (node.type !== 'VariableDeclarator') return;
+      const init = asNode(node.init);
+      if (!init || init.type !== 'CallExpression') return;
+      if (identName(asNode(init.callee)) !== '$props' && calleeName(asNode(init.callee)) !== '$props') return;
+      collectPatternNames(asNode(node.id), names);
+    });
+  }
+  return names;
+}
+
+type FakeTrack = {
+  kind: string;
+  enabled: boolean;
+  readyState: string;
+  stop: () => void;
+};
+
+type FakeStream = {
+  id: string;
+  active: boolean;
+  getTracks: () => FakeTrack[];
+  getAudioTracks: () => FakeTrack[];
+  getVideoTracks: () => FakeTrack[];
+};
+
+type AsyncIntercepts = {
+  gumCalls: number;
+  fetchCalls: number;
+  stopCalls: number;
+  streamDelivered: boolean;
+  fetchDelivered: boolean;
+  gumResolvers: Array<(stream: FakeStream) => void>;
+  fetchResolvers: Array<(response: Response) => void>;
+  restore: () => void;
+};
+
+type AsyncPass = {
+  ok: boolean;
+  error?: string;
+  gumCalls: number;
+  fetchCalls: number;
+  stopCalls: number;
+  streamDelivered: boolean;
+  fetchDelivered: boolean;
+  callbacksAfterUnmount: number;
+  htmlBefore: string;
+  htmlAfter: string;
+};
+
+function makeFakeStream(onStop: () => void): FakeStream {
+  const track: FakeTrack = {
+    kind: 'audio',
+    enabled: true,
+    readyState: 'live',
+    stop() {
+      onStop();
+      track.readyState = 'ended';
+    }
+  };
+  return {
+    id: 'svelte-tla-stream',
+    active: true,
+    getTracks: () => [track],
+    getAudioTracks: () => [track],
+    getVideoTracks: () => []
+  };
+}
+
+function installAsyncIntercepts(wrapFetch: boolean): AsyncIntercepts {
+  const state: AsyncIntercepts = {
+    gumCalls: 0,
+    fetchCalls: 0,
+    stopCalls: 0,
+    streamDelivered: false,
+    fetchDelivered: false,
+    gumResolvers: [],
+    fetchResolvers: [],
+    restore: () => {}
+  };
+  const nav = navigator as Navigator & { mediaDevices?: { getUserMedia?: unknown } | undefined };
+  const originalMediaDesc =
+    Object.getOwnPropertyDescriptor(navigator, 'mediaDevices') ??
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'mediaDevices');
+  const originalMedia = nav.mediaDevices;
+  const originalFetch = globalThis.fetch;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    writable: true,
+    value: {
+      ...(originalMedia && typeof originalMedia === 'object' ? originalMedia : {}),
+      getUserMedia() {
+        state.gumCalls += 1;
+        return new Promise<FakeStream>((resolve) => {
+          state.gumResolvers.push(resolve);
+        });
+      }
+    }
+  });
+  if (wrapFetch) {
+    globalThis.fetch = ((..._args: Parameters<typeof fetch>) => {
+      state.fetchCalls += 1;
+      return new Promise<Response>((resolve) => {
+        state.fetchResolvers.push(resolve);
+      });
+    }) as typeof fetch;
+  }
+  state.restore = () => {
+    if (originalMediaDesc) Object.defineProperty(navigator, 'mediaDevices', originalMediaDesc);
+    else Object.defineProperty(navigator, 'mediaDevices', { configurable: true, writable: true, value: originalMedia });
+    globalThis.fetch = originalFetch;
+  };
+  return state;
+}
+
+function resolveIntercepts(state: AsyncIntercepts): void {
+  for (const resolve of state.gumResolvers.splice(0)) {
+    state.streamDelivered = true;
+    resolve(
+      makeFakeStream(() => {
+        state.stopCalls += 1;
+      })
+    );
+  }
+  for (const resolve of state.fetchResolvers.splice(0)) {
+    state.fetchDelivered = true;
+    resolve(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  }
+}
+
+async function yieldRuntime(flushSync: () => void): Promise<void> {
+  flushSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+async function yieldTimer(flushSync: () => void): Promise<void> {
+  await yieldRuntime(flushSync);
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 20);
+  });
+  flushSync();
+}
+
+function asyncCallbackProps(
+  file: ParsedFile,
+  counts: Record<string, number>,
+  unmounted: { value: boolean }
+): Record<string, unknown> {
+  const props: Record<string, unknown> = { active: true };
+  const names = new Set([...propsFromFile(file), 'onStreamReady', 'onStreamEnd', 'onError']);
+  for (const name of names) {
+    if (!/^on[A-Z]/.test(name)) continue;
+    props[name] = () => {
+      counts[name] = (counts[name] ?? 0) + 1;
+      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+    };
+  }
+  return props;
+}
+
+function emptyAsyncPass(error?: string): AsyncPass {
+  return {
+    ok: false,
+    ...(error !== undefined ? { error } : {}),
+    gumCalls: 0,
+    fetchCalls: 0,
+    stopCalls: 0,
+    streamDelivered: false,
+    fetchDelivered: false,
+    callbacksAfterUnmount: 0,
+    htmlBefore: '',
+    htmlAfter: ''
+  };
+}
+
+async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount: boolean): Promise<AsyncPass> {
+  const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
+  const counts: Record<string, number> = {};
+  const unmounted = { value: false };
+  const { mount, unmount, flushSync } = await loadSvelte();
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  try {
+    const href = createCompiler(repo).emit(file.abs);
+    const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
+    const attempts: Record<string, unknown>[] = [asyncCallbackProps(file, counts, unmounted), { active: true }, {}];
+    let instance: unknown;
+    let lastError: unknown;
+    for (const props of attempts) {
+      try {
+        instance = mount(mod.default as never, { target, props: props as never });
+        lastError = undefined;
+        break;
+      } catch (error) {
+        lastError = error;
+        target.replaceChildren();
+      }
+    }
+    if (instance === undefined) return emptyAsyncPass(errorMessage(lastError ?? 'mount failed'));
+    await yieldRuntime(flushSync);
+    if (resolveBeforeUnmount) {
+      resolveIntercepts(intercepts);
+      await yieldTimer(flushSync);
+    }
+    unmount(instance as never);
+    flushSync();
+    unmounted.value = true;
+    const htmlBefore = `${target.innerHTML}\n${document.body.innerHTML}`;
+    if (!resolveBeforeUnmount) {
+      resolveIntercepts(intercepts);
+      await yieldTimer(flushSync);
+    } else {
+      await yieldRuntime(flushSync);
+    }
+    return {
+      ok: true,
+      gumCalls: intercepts.gumCalls,
+      fetchCalls: intercepts.fetchCalls,
+      stopCalls: intercepts.stopCalls,
+      streamDelivered: intercepts.streamDelivered,
+      fetchDelivered: intercepts.fetchDelivered,
+      callbacksAfterUnmount: counts.afterUnmount ?? 0,
+      htmlBefore,
+      htmlAfter: `${target.innerHTML}\n${document.body.innerHTML}`
+    };
+  } catch (error) {
+    return emptyAsyncPass(errorMessage(error));
+  } finally {
+    target.remove();
+    intercepts.restore();
+  }
+}
+
+export async function confirmEffectAsync(
+  repo: string,
+  file: ParsedFile | undefined,
+  finding: HazardFinding
+): Promise<Confirm> {
+  if (!file) {
+    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for async effect check' };
+  }
+  if (!file.abs.endsWith('.svelte')) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} is not a component, async effect was not mounted`
+    };
+  }
+  await ensureDom();
+  await loadSvelte();
+  const control = await runAsyncPass(repo, file, true);
+  if (!control.ok) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not mount ${file.file}: ${control.error ?? 'unknown error'}`
+    };
+  }
+  const experiment = await runAsyncPass(repo, file, false);
+  if (!experiment.ok) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not remount ${file.file}: ${experiment.error ?? 'unknown error'}`
+    };
+  }
+  if (control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} mounted, no controllable getUserMedia or fetch call was observed`
+    };
+  }
+  const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
+  const callbackRan = experiment.callbacksAfterUnmount > 0;
+  const mutated = experiment.htmlAfter !== experiment.htmlBefore;
+  if (tracksLeaked || callbackRan || mutated) {
+    return {
+      verdict: 'CONFIRMED_BUG',
+      evidence: `runtime: ${file.file}:${finding.line} async $effect continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, controlStopCalls=${control.stopCalls})`
+    };
+  }
+  if (experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1) {
+    return {
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file}:${finding.line} stopped late stream tracks (stopCalls=${experiment.stopCalls}, controlStopCalls=${control.stopCalls})`
+    };
+  }
+  return {
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    evidence: `runtime: ${file.file}:${finding.line} mounted and hit async APIs, late-resolve outcome was inconclusive (stopCalls=${experiment.stopCalls}, controlStopCalls=${control.stopCalls})`
+  };
+}
+
 async function executeModule(repo: string, file: ParsedFile): Promise<IsolatedResult> {
   await ensureDom();
   const svelte = await loadSvelte();
@@ -725,6 +1050,8 @@ export async function confirmFindings(
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: 'runtime: derived check needs an executable component or module'
       };
+    } else if (finding.hazard === 'effect-async-no-cancel') {
+      result = await confirmEffectAsync(repo, file, finding);
     } else if (finding.hazard === 'effect-cleanup-stale-ref') {
       result = await confirmCleanup(repo, file, finding);
     } else if (finding.hazard === 'kit-redirect-swallowed') {
