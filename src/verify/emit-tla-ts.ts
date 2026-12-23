@@ -238,20 +238,50 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   ].join('\n');
 }
 
+function bumpedModuleCells(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string[] {
+  const locals = new Set(slice.start.reinit.map((cell) => cell.name));
+  const found = new Set<string>();
+  for (const line of slice.start.body) {
+    for (const part of line.split('\n')) {
+      const bump = part.match(/if \(([A-Za-z_$][\w$]*) < \d+\) \1 = \1 \+ /);
+      if (bump?.[1] && !locals.has(bump[1])) found.add(bump[1]);
+      const assign = part.match(/^\s*([A-Za-z_$][\w$]*) = \1 \+ /);
+      if (assign?.[1] && !locals.has(assign[1])) found.add(assign[1]);
+    }
+  }
+  return [...found];
+}
+
 function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const nav = obs(slice.cells, 'nav');
   const inflight = obs(slice.cells, 'inflight');
   const stale = obs(slice.cells, 'stale');
-  const slots = slotsOf(slice.bounds);
+  const inflightCap = cap(slice.bounds, 'inflight');
+  const slots = inflightCap + cap(slice.bounds, 'nav');
   const locals = slice.start.reinit;
   const writes = snapshotWrites(assignedNames(slice.resolve.body).filter((name) => names.has(name)));
-  const startExtras = [
-    `  if (${inflight} >= ${slots}) return;`,
+  const genCap = cap(slice.bounds, 'gen');
+  const gens = bumpedModuleCells(slice);
+  const startBody = [
     ...locals.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
     ...occupySlot(slice.cells, locals, slots, [['loadNav', nav]]),
     `  ${inflight} = ${inflight} + 1;`
+  ];
+  const startExtras = [
+    `  if (${inflight} >= ${inflightCap}) return;`,
+    ...gens.map((name) => `  if (${name} >= ${genCap}) return;`),
+    ...startBody
+  ];
+  const navigateBody = [
+    `  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;`,
+    `  ${nav} = ${nav} + 1;`,
+    `  if (${inflight} >= ${slots}${gens.map((name) => ` || ${name} >= ${genCap}`).join('')}) {`,
+    ...gens.map((name) => `    ${name} = ${name} + 1;`),
+    '    return;',
+    '  }',
+    ...startBody
   ];
   const resolves = Array.from({ length: slots }, (_, slot) => {
     const live = slotCell(slice.cells, 'live', slot);
@@ -276,7 +306,7 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
     '',
     `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
     '',
-    `export const ${slice.navigate.name} = () => {\n  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;\n  ${nav} = ${nav} + 1;\n};`,
+    `export const ${slice.navigate.name} = () => {\n${navigateBody.join('\n')}\n};`,
     '',
     resolves,
     '',

@@ -19,6 +19,10 @@ function writeBounds(bounds: Bounds): Bounds {
   };
 }
 
+function navBounds(bounds: Bounds): Bounds {
+  return writeBounds(bounds);
+}
+
 export type ComponentIr = {
   id: string;
   file: string;
@@ -1356,7 +1360,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
   const navigateSites = findNavigateSites(files);
   for (const file of files) {
     if (!isLoadFile(file)) continue;
-    const ctx = printCtx(bounds, new Set());
+    const ctx = printCtx(navBounds(bounds), new Set());
     for (const program of file.programs) {
       const mutable = moduleMutable(program, ctx);
       for (const fn of loadFunctions(program)) {
@@ -1454,7 +1458,12 @@ export function slicesOf(model: AppModel): FlowSlice[] {
     .filter((flow) => !(flow.kind === 'stale-write' && flow.optOutLastWriteWins))
     .map((flow) => ({
       ...flow,
-      bounds: flow.kind === 'stale-write' || flow.kind === 'form-half-apply' ? writeBounds(model.bounds) : model.bounds
+      bounds:
+        flow.kind === 'stale-nav'
+          ? navBounds(model.bounds)
+          : flow.kind === 'stale-write' || flow.kind === 'form-half-apply'
+            ? writeBounds(model.bounds)
+            : model.bounds
     }));
 }
 
