@@ -1,6 +1,6 @@
 {
   "name": "svelte-tla",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Bounded TLA+ models and AST verify for Svelte 5 and SvelteKit",
   "type": "module",
   "license": "MIT",
@@ -21,7 +21,9 @@
     "dist",
     "models",
     "skills",
-    "README.md"
+    "README.md",
+    "llms.txt",
+    "AGENTS.md"
   ],
   "scripts": {
     "build": "bun scripts/build.mjs",

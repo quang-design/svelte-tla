@@ -1,0 +1,62 @@
+{
+  "generatedAt": "2026-12-23T04:30:00.000Z",
+  "version": "0.6.0",
+  "note": "Corrected: open-webui kit-async-beforenavigate is FALSE_POSITIVE_RULED_OUT (no cancel()).",
+  "rows": [
+    {
+      "repo": "flowbite-svelte",
+      "sha": "85f20a048ec51598e2be099bd57b5f555fe7a5b4",
+      "filesScanned": 1348,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 11,
+      "FALSE_POSITIVE_RULED_OUT": 6,
+      "crash": false
+    },
+    {
+      "repo": "svelte-dnd-action",
+      "sha": "6a67e9c9afacb183ff79155955108252ac7a9a6a",
+      "filesScanned": 4,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "svelte-ux",
+      "sha": "7172294e25f587700608e44e6555f4a4b8879ea9",
+      "filesScanned": 290,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "lucide",
+      "verifyPath": "packages/svelte",
+      "sha": "92e9f3192b35c5ef10375626234e68bf29afde52",
+      "filesScanned": 6,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "open-webui",
+      "sha": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4",
+      "filesScanned": 1005,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 9,
+      "FALSE_POSITIVE_RULED_OUT": 1,
+      "crash": false
+    },
+    {
+      "repo": "shadcn-svelte",
+      "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
+      "filesScanned": 2258,
+      "CONFIRMED_BUG": 1,
+      "NEEDS_RUNTIME_CHECK": 1,
+      "FALSE_POSITIVE_RULED_OUT": 5,
+      "crash": false
+    }
+  ]
+}

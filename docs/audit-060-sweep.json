@@ -1,0 +1,142 @@
+{
+  "generatedAt": "2026-12-23T04:30:00.000Z",
+  "version": "0.6.0",
+  "notes": [
+    "Verdicts use CONFIRMED_BUG (runtime-proven), not CONFIRMED_RUNTIME.",
+    "open-webui +layout beforeNavigate was initially confirmed then ruled out: async callback never calls cancel(); confirmer tightened.",
+    "sveltejs/mcp redirects to sveltejs/ai-tools.",
+    "Most NEEDS under sveltejs/svelte and sveltejs/kit are intentional compiler/runtime test fixtures."
+  ],
+  "rows": [
+    {
+      "repo": "sveltejs/svelte",
+      "sha": "27792bd0186a7e0ba05f4e0eb0159ca0e145fa60",
+      "verifyPath": ".",
+      "filesScanned": 7190,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 12,
+      "FALSE_POSITIVE_RULED_OUT": 64,
+      "crash": false,
+      "conformanceSeed1": "ok (packages/svelte@5.63.0)"
+    },
+    {
+      "repo": "sveltejs/kit",
+      "sha": "611769717a82a3f61e41190add0af7b4597ba5c5",
+      "filesScanned": 1777,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 14,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "sveltejs/svelte.dev",
+      "sha": "5e1b24d58151dc1bf09baf77654974b2dea4ea8a",
+      "filesScanned": 732,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 3,
+      "FALSE_POSITIVE_RULED_OUT": 14,
+      "crash": false
+    },
+    {
+      "repo": "sveltejs/cli",
+      "sha": "88899ecb7f31b97f3bac08c218a2c1892629f836",
+      "filesScanned": 131,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 1,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "sveltejs/ai-tools",
+      "note": "official MCP (sveltejs/mcp → ai-tools)",
+      "sha": "32e081d9b0e5f444bbdfda1cdad6a67a57275692",
+      "filesScanned": 13,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "sveltejs/vite-plugin-svelte",
+      "sha": "d53433cbeadcc0b14357ac8b033b1092db9d39ab",
+      "filesScanned": 126,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "sveltejs/language-tools",
+      "sha": "c704f53ced1bf6145dd0bf031a8865077395ac2a",
+      "filesScanned": 968,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "themesberg/flowbite-svelte",
+      "sha": "85f20a048ec51598e2be099bd57b5f555fe7a5b4",
+      "filesScanned": 1348,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 11,
+      "FALSE_POSITIVE_RULED_OUT": 6,
+      "crash": false
+    },
+    {
+      "repo": "isaacHagoel/svelte-dnd-action",
+      "sha": "6a67e9c9afacb183ff79155955108252ac7a9a6a",
+      "filesScanned": 4,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "techniq/svelte-ux",
+      "sha": "7172294e25f587700608e44e6555f4a4b8879ea9",
+      "filesScanned": 290,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "lucide-icons/lucide",
+      "verifyPath": "packages/svelte",
+      "sha": "92e9f3192b35c5ef10375626234e68bf29afde52",
+      "filesScanned": 6,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 0,
+      "FALSE_POSITIVE_RULED_OUT": 0,
+      "crash": false
+    },
+    {
+      "repo": "open-webui/open-webui",
+      "sha": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4",
+      "filesScanned": 1005,
+      "CONFIRMED_BUG": 0,
+      "NEEDS_RUNTIME_CHECK": 9,
+      "FALSE_POSITIVE_RULED_OUT": 1,
+      "crash": false,
+      "note": "async beforeNavigate without cancel → FALSE_POSITIVE_RULED_OUT after confirmer fix"
+    },
+    {
+      "repo": "huntabyte/shadcn-svelte",
+      "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
+      "filesScanned": 2258,
+      "CONFIRMED_BUG": 1,
+      "NEEDS_RUNTIME_CHECK": 1,
+      "FALSE_POSITIVE_RULED_OUT": 5,
+      "crash": false,
+      "confirmed": [
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
+          "line": 204,
+          "hazard": "effect-async-no-cancel",
+          "evidence": "async $effect continued after unmount (stopCalls=0, streamDelivered=true)"
+        }
+      ]
+    }
+  ]
+}

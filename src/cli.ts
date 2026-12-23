@@ -22,8 +22,24 @@ svelte-tla check [--only <family>]
 svelte-tla conform <family> --trace <file.jsonl>
 svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]
 svelte-tla verify --repo <path> [--svelte-path <dir>] [--json]
+svelte-tla skill
+svelte-tla --skill-path
 
 Skill: ${skillPath()}`);
+}
+
+function printSkill(pathOnly: boolean): number {
+  const path = skillPath();
+  console.log(path);
+  if (pathOnly) return 0;
+  try {
+    const lines = readFileSync(path, 'utf8').split('\n').slice(0, 8);
+    console.log(lines.join('\n'));
+    return 0;
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    return 1;
+  }
 }
 
 function parseFlag(argv: string[], flag: string): string | undefined {
@@ -57,12 +73,29 @@ function browserReady(): boolean {
   );
 }
 
+function withSilencedStdout<T>(fn: () => Promise<T>): Promise<T> {
+  const log = console.log;
+  const info = console.info;
+  const debug = console.debug;
+  console.log = () => {};
+  console.info = () => {};
+  console.debug = () => {};
+  return fn().finally(() => {
+    console.log = log;
+    console.info = info;
+    console.debug = debug;
+  });
+}
+
 export async function main(argv: string[]): Promise<number> {
   rejectJavaChecker();
   const [command, ...rest] = argv;
   if (command === undefined || command === 'help' || command === '--help' || command === '-h') {
     printHelp();
     return 0;
+  }
+  if (command === 'skill' || command === '--skill-path') {
+    return printSkill(command === '--skill-path' || rest.includes('--skill-path'));
   }
   if (command === 'list' || command === 'find') {
     const query = command === 'find' ? rest[0] : undefined;
@@ -134,8 +167,9 @@ export async function main(argv: string[]): Promise<number> {
       if (kitPath !== undefined) opts.kitPath = kitPath;
       if (only !== undefined) opts.only = only;
       if (seed !== undefined) opts.seed = seed;
-      const report = await runConformance(opts);
-      printConformance(report, rest.includes('--json'));
+      const json = rest.includes('--json');
+      const report = json ? await withSilencedStdout(() => runConformance(opts)) : await runConformance(opts);
+      printConformance(report, json);
       return report.exit;
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -163,8 +197,9 @@ export async function main(argv: string[]): Promise<number> {
       console.error(err instanceof Error ? err.message : String(err));
       return 1;
     }
-    const report = await verifyRepo(repo);
-    printReport(report, rest.includes('--json'));
+    const json = rest.includes('--json');
+    const report = json ? await withSilencedStdout(() => verifyRepo(repo)) : await verifyRepo(repo);
+    printReport(report, json);
     return report.exit;
   }
   console.error(`unknown command ${command}`);

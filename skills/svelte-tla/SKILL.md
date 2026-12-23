@@ -1,6 +1,6 @@
 ---
 name: svelte-tla
-description: Check a Svelte 5 or SvelteKit repo against bounded TLA+ models of reactivity, SSR, and Kit load/navigation/forms/control-flow. Use for find, explain, check, conform, conformance (--svelte-path), or verify, and when a counterexample must be retold in Svelte steps.
+description: Check a Svelte 5 or SvelteKit repo against bounded TLA+ models of reactivity, SSR, and Kit load/navigation/forms/control-flow. Use for find, explain, check, conform, conformance (--svelte-path), verify, or skill/--skill-path, and when a counterexample must be retold in Svelte steps.
 ---
 
 # svelte-tla
@@ -9,14 +9,15 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this checkout or a packed `svelte-tla-0.5.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
+Install from this checkout or a packed `svelte-tla-0.6.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.5.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.6.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
+./node_modules/.bin/svelte-tla skill
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.5.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Read the skill path printed by `--help`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.6.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. `skill` and `--skill-path` print the installed `SKILL.md` absolute path. `--help` also prints that path.
 
 ## One-prompt workflow
 
@@ -25,6 +26,15 @@ Read skills/svelte-tla/SKILL.md and check this Svelte 5 / SvelteKit repo.
 ```
 
 Then run `svelte-tla verify --repo .` (add `--json` for structured findings). For a model question, `find` / `explain` / `check --only <family>`. For a local `packages/svelte` PR, `svelte-tla conformance --svelte-path <dir>`.
+
+## Skill path
+
+```sh
+svelte-tla skill
+svelte-tla --skill-path
+```
+
+`skill` prints the absolute `SKILL.md` path and the first lines of the file. `--skill-path` prints only the absolute path.
 
 ## Conformance (core maintainers)
 
@@ -118,7 +128,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | kit-forms | enhance / applyAction | `forms.js`, `client.js:2595` |
 | kit-control-flow | redirect / error / isRedirect | `exports/index.js:75/90/112/129` |
 
-SYNC_COMMIT: 57cacc6d683b9a68aff3fa885cd3dbb8bf6d71a9
+SYNC_COMMIT: bc9b084e4b57cf6c8127ae33b48f7b2c445020f7
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4` at that commit. Local `sveltejs/svelte` `packages/svelte@5.63.0` at `27792bd0186a7e0ba05f4e0eb0159ca0e145fa60` also passes `conformance` seeds `1,2,3,7,11`.
 

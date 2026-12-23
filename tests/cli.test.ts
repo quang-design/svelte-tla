@@ -18,6 +18,24 @@ describe('cli', () => {
     expect(result.stdout).toContain('skills/svelte-tla/SKILL.md');
     expect(result.stdout).toContain('explain');
     expect(result.stdout).toContain('verify --repo');
+    expect(result.stdout).toContain('conformance');
+    expect(result.stdout).toContain('skill');
+  });
+
+  it('prints the skill path and first lines', () => {
+    const skill = run(['skill']);
+    expect(skill.status).toBe(0);
+    const lines = skill.stdout.trimEnd().split('\n');
+    const pathLine = lines[0] ?? '';
+    expect(pathLine.startsWith('/')).toBe(true);
+    expect(pathLine).toContain('skills/svelte-tla/SKILL.md');
+    expect(lines.slice(1).join('\n')).toContain('name: svelte-tla');
+    const pathOnly = run(['--skill-path']);
+    expect(pathOnly.status).toBe(0);
+    expect(pathOnly.stdout.trim()).toBe(pathLine);
+    const skillPathOnly = run(['skill', '--skill-path']);
+    expect(skillPathOnly.status).toBe(0);
+    expect(skillPathOnly.stdout.trim()).toBe(pathLine);
   });
 
   it('verifies a repo and can emit JSON findings', () => {
@@ -44,8 +62,13 @@ describe('cli', () => {
       cwd: process.cwd()
     });
     expect(json.status).toBe(1);
-    const parsed = JSON.parse(json.stdout) as { findings: Array<{ hazard: string }>; exit: number };
+    const parsed = JSON.parse(json.stdout) as {
+      findings: Array<{ hazard: string }>;
+      exit: number;
+      filesScanned: number;
+    };
     expect(parsed.exit).toBe(1);
+    expect(parsed.filesScanned).toBeGreaterThan(0);
     expect(parsed.findings.some((finding) => finding.hazard === 'effect-cycle')).toBe(true);
   });
 

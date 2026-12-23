@@ -1033,6 +1033,12 @@ async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Conf
     to: { url: new URL('https://example.test/next') }
   };
   try {
+    if (!/\bcancel\s*\(/.test(callback)) {
+      return {
+        verdict: 'FALSE_POSITIVE_RULED_OUT',
+        evidence: `runtime: ${file.file} async beforeNavigate never calls cancel(); Kit async-cancel trap does not apply`
+      };
+    }
     const runner = new Function(`return (${callback});`) as () => (nav: typeof navigation) => unknown;
     const extracted = runner();
     const callbacks = [extracted];
