@@ -19,9 +19,82 @@ export async function microtask(): Promise<void> {
 
 let domReady = false;
 
+function installDomShims(): void {
+  const g = globalThis as typeof globalThis & Record<string, unknown>;
+  if (typeof g.ResizeObserver !== 'function') {
+    g.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  if (typeof g.IntersectionObserver !== 'function') {
+    g.IntersectionObserver = class {
+      root = null;
+      rootMargin = '';
+      thresholds = [];
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    };
+  }
+  if (typeof g.matchMedia !== 'function') {
+    g.matchMedia = (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return false;
+      }
+    });
+  }
+  if (typeof HTMLCanvasElement !== 'undefined') {
+    const proto = HTMLCanvasElement.prototype as HTMLCanvasElement & {
+      getContext: (type: string, attrs?: unknown) => unknown;
+    };
+    const original = proto.getContext;
+    proto.getContext = function (type: string, attrs?: unknown) {
+      try {
+        const ctx = original.call(this, type, attrs);
+        if (ctx) return ctx;
+      } catch {
+        /* fall through to stub */
+      }
+      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
+        const canvas = this;
+        return new Proxy(
+          {},
+          {
+            get(_t, prop) {
+              if (prop === 'canvas') return canvas;
+              if (prop === 'getExtension') return () => ({});
+              if (prop === 'getParameter') return () => 0;
+              if (prop === 'getShaderPrecisionFormat') return () => ({ rangeMin: 0, rangeMax: 0, precision: 0 });
+              if (typeof prop === 'symbol') return undefined;
+              return () => 0;
+            }
+          }
+        );
+      }
+      return null;
+    };
+  }
+}
+
 export async function ensureDom(): Promise<void> {
-  if (domReady && typeof document !== 'undefined') return;
+  if (domReady && typeof document !== 'undefined') {
+    installDomShims();
+    return;
+  }
   const { GlobalRegistrator } = await import('@happy-dom/global-registrator');
   GlobalRegistrator.register();
+  installDomShims();
   domReady = true;
 }

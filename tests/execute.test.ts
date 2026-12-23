@@ -167,4 +167,20 @@ export function bump() { count.current += 1; }
     mod.bump();
     expect(mod.count.current).toBe(2);
   });
+
+  it('stubs unknown packages as chainable constructible proxies', async () => {
+    const root = fixture({
+      'src/chain.ts': `import { z } from 'zod-missing';
+import { forceSimulation } from 'd3-force-missing';
+export const optional = z.string().optional();
+export const stopped = forceSimulation().stop();
+export const built = new (forceSimulation().Node || function Node() {})();
+`
+    });
+    const href = createCompiler(root).emit(join(root, 'src/chain.ts'));
+    const mod = (await import(href)) as { optional: unknown; stopped: unknown; built: unknown };
+    expect(mod.optional).toBeDefined();
+    expect(mod.stopped).toBeDefined();
+    expect(mod.built).toBeDefined();
+  });
 });

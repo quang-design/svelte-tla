@@ -680,39 +680,61 @@ export default { ${parts.join(', ')} };
 }
 
 const STUB_RUNTIME = `function noop() {}
+function deepStub(special) {
+  const fn = function () {};
+  return new Proxy(fn, {
+    apply(_t, _this, args) {
+      if (args.length === 0) return deepStub(special);
+      return deepStub(special);
+    },
+    construct() {
+      return deepStub(special);
+    },
+    get(_target, prop) {
+      if (prop === 'then' || prop === '__esModule') return undefined;
+      if (prop === Symbol.toPrimitive) return () => 0;
+      if (prop === Symbol.iterator) return function* () {};
+      if (prop === Symbol.asyncIterator) return async function* () {};
+      if (prop === 'toString') return () => '';
+      if (prop === 'valueOf') return () => 0;
+      if (prop === 'length') return 0;
+      if (prop === 'size') return 0;
+      if (typeof prop === 'symbol') return undefined;
+      return stubValue(String(prop), special);
+    },
+    has() { return true; }
+  });
+}
 function stubValue(name, special) {
   if (special && Object.prototype.hasOwnProperty.call(special, name)) return special[name];
   if (name === 'then' || name === '__esModule') return undefined;
   if (/^[A-Z]/.test(name)) {
     const ctor = class {};
     return new Proxy(ctor, {
-      construct(target, args) { return Reflect.construct(target, args); },
-      apply() { return Empty; },
+      construct(target, args) {
+        try { return Reflect.construct(target, args); } catch { return deepStub(special); }
+      },
+      apply() { return deepStub(special); },
       get(target, prop, recv) {
+        if (prop === 'prototype') return Reflect.get(target, prop, recv);
         if (prop in target || typeof prop === 'symbol') return Reflect.get(target, prop, recv);
         return stubValue(String(prop), special);
       }
     });
   }
-  const fn = function () {};
-  return new Proxy(fn, {
-    construct() { return {}; },
-    apply() { return undefined; },
-    get(target, prop, recv) {
-      if (prop in target || typeof prop === 'symbol') return Reflect.get(target, prop, recv);
-      return stubValue(String(prop), special);
-    }
-  });
+  return deepStub(special);
 }
 function stubProxy(special) {
   return new Proxy(Empty, {
     get(_target, prop) {
       if (prop === 'default') return Empty;
+      if (prop === Symbol.toPrimitive) return () => 0;
+      if (prop === Symbol.iterator) return function* () {};
       if (typeof prop === 'symbol') return undefined;
       return stubValue(String(prop), special);
     },
-    apply() { return Empty; },
-    construct() { return {}; }
+    apply() { return deepStub(special); },
+    construct() { return deepStub(special); }
   });
 }
 `;

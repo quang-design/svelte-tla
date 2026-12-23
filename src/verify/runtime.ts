@@ -8,13 +8,20 @@ import { createCompiler } from '../eval/compile-repo.ts';
 import { repoRoot, resolvePackageFile } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
+import { deepProps, isMissingPropError } from './deep-props.ts';
 
 type Confirm = {
   verdict: HazardFinding['verdict'];
   evidence: string;
 };
 
-type IsolatedResult = { ok: boolean; error?: string; invoked?: number };
+type IsolatedResult = {
+  ok: boolean;
+  error?: string;
+  invoked?: number;
+  subscriberStarts?: number;
+  subscriberStops?: number;
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -451,14 +458,30 @@ async function mountComponent(repo: string, file: ParsedFile): Promise<IsolatedR
   try {
     const href = createCompiler(repo).emit(file.abs);
     const mod = (await import(href)) as { default: unknown };
-    const instance = mount(mod.default as never, { target, props: {} });
-    flushSync();
-    await Promise.resolve();
-    flushSync();
-    unmount(instance);
-    flushSync();
+    const attempts: Record<string, unknown>[] = [{}, deepProps()];
+    let lastError: unknown;
+    for (const props of attempts) {
+      try {
+        const instance = mount(mod.default as never, { target, props: props as never });
+        flushSync();
+        await Promise.resolve();
+        flushSync();
+        unmount(instance);
+        flushSync();
+        target.remove();
+        return { ok: true, invoked: 1 };
+      } catch (error) {
+        lastError = error;
+        const message = errorMessage(error);
+        if (isHazardThrow(error)) {
+          target.remove();
+          return { ok: false, error: message };
+        }
+        if (!isMissingPropError(message) && props === attempts[attempts.length - 1]) break;
+      }
+    }
     target.remove();
-    return { ok: true, invoked: 1 };
+    return { ok: false, error: errorMessage(lastError ?? 'mount failed') };
   } catch (error) {
     target.remove();
     return { ok: false, error: errorMessage(error) };
@@ -645,24 +668,35 @@ async function confirmCreateSubscriber(repo: string, file: ParsedFile | undefine
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for createSubscriber check' };
   }
   const ran = mountUserFileIsolated(repo, file);
-  if (!ran.ok) {
-    const extracted = extractCreateSubscriber(file);
-    if (!extracted) {
+  if (ran.ok && (ran.subscriberStarts ?? 0) >= 1) {
+    if ((ran.subscriberStops ?? 0) === 0) {
       return {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: `runtime: could not execute ${file.file}: ${ran.error ?? 'unknown error'}`
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: ${file.file} createSubscriber started ${ran.subscriberStarts} time(s) and stopped ${ran.subscriberStops ?? 0} after destroy`
       };
     }
-    return confirmExtractedSubscriber(file, extracted);
-  }
-  const extracted = extractCreateSubscriber(file);
-  if (!extracted) {
     return {
-      verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: executed ${file.file}, createSubscriber callback was not extracted`
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file} createSubscriber starts=${ran.subscriberStarts} stops=${ran.subscriberStops}`
     };
   }
-  return confirmExtractedSubscriber(file, extracted);
+  const extracted = extractCreateSubscriber(file);
+  if (extracted) {
+    const confirmed = await confirmExtractedSubscriber(file, extracted);
+    if (confirmed.verdict !== 'NEEDS_RUNTIME_CHECK' || !confirmed.evidence.includes('Private field')) {
+      return confirmed;
+    }
+  }
+  if (!ran.ok) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not execute ${file.file}: ${ran.error ?? 'unknown error'}`
+    };
+  }
+  return {
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    evidence: `runtime: executed ${file.file}, createSubscriber callback was not observed`
+  };
 }
 
 function extractCreateSubscriber(file: ParsedFile): string | undefined {

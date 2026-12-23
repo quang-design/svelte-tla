@@ -189,8 +189,12 @@ function packageScore(root: string): number {
   return 1;
 }
 
-export function createCompiler(checkout: string): CompileRepo {
-  const dir = join(tmpdir(), 'svelte-tla-eval', hash(checkout));
+export type CompilerOptions = {
+  reactivityProbeHref?: string;
+};
+
+export function createCompiler(checkout: string, options: CompilerOptions = {}): CompileRepo {
+  const dir = join(tmpdir(), 'svelte-tla-eval', hash(checkout + (options.reactivityProbeHref ?? '')));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const emitted = new Map<string, string>();
@@ -539,6 +543,9 @@ export function createCompiler(checkout: string): CompileRepo {
 
   function resolveSpecifier(fromFile: string, specifier: string, generate: CompileGenerate, statement: string): string {
     if (specifier.startsWith('node:')) return specifier;
+    if (specifier === 'svelte/reactivity' && options.reactivityProbeHref) {
+      return options.reactivityProbeHref;
+    }
     if (specifier === 'svelte' || specifier.startsWith('svelte/')) {
       const href = installedHref(specifier);
       return href ?? stubHref(specifier, statement);
