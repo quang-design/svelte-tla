@@ -1844,4 +1844,121 @@ export function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('still flags a then load whose catch writes the module cache', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export function load() {
+  const mine = ++seq;
+  return fetch('/x').then((data) => {
+    if (mine !== seq) return cached;
+    cached = data;
+    return cached;
+  }).catch(() => {
+    cached = { n: 0 };
+    return cached;
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a then load that writes the cache again after the promise', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export function load() {
+  const mine = ++seq;
+  fetch('/x').then((data) => {
+    if (mine === seq) cached = data;
+  }).catch(() => {});
+  cached = { n: 0 };
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a then load whose helper writes the cache', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+function apply(data) {
+  cached = data;
+}
+
+export function load() {
+  const mine = ++seq;
+  return fetch('/x').then((data) => {
+    if (mine === seq) cached = data;
+    apply(data);
+    return cached;
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('does not flag a then form whose catch rolls back every write', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/load');
+    fetch('/save').then(() => {
+      first = 1;
+      second = 1;
+      try {
+        throw new Error('mid');
+      } catch {
+        first = 0;
+        second = 0;
+      }
+    });
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
+
+  it('does not flag a nested helper whose catch rolls back every write', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    const apply = () => {
+      first = 1;
+      second = 1;
+      try {
+        throw new Error('mid');
+      } catch {
+        first = 0;
+        second = 0;
+      }
+    };
+    await fetch('/save');
+    apply();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
 });

@@ -1411,6 +1411,8 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Pro
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale load check' };
   }
+  const swallow = (): void => {};
+  process.on('unhandledRejection', swallow);
   try {
     const href = createCompiler(repo).emit(file.abs);
     const mod = (await import(href)) as { load?: (event: Record<string, unknown>) => unknown };
@@ -1434,6 +1436,8 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Pro
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: could not execute ${file.file}: ${errorMessage(error)}`
     };
+  } finally {
+    process.off('unhandledRejection', swallow);
   }
 }
 
