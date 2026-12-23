@@ -441,14 +441,30 @@ function thenCallbacks(fn: AstNode, program: AstNode): AstNode[] {
   walkWithCallees(fn, program, (node) => {
     if (node.type !== 'CallExpression') return;
     const callee = asNode(node.callee);
-    const isThen =
-      (callee?.type === 'MemberExpression' && identName(asNode(callee.property)) === 'then') ||
-      calleeName(callee) === 'then';
+    const method = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : calleeName(callee);
+    const isThen = method === 'then' || method === 'catch' || method === 'finally';
     if (!isThen) return;
     const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
   });
-  return found;
+  return found.sort((left, right) => Number(left.start ?? 0) - Number(right.start ?? 0));
+}
+
+function thenMethod(node: AstNode, program: AstNode, fn: AstNode): string | undefined {
+  let method: string | undefined;
+  const visit = (root: AstNode) => {
+    walkAst(root, (part) => {
+      if (part.type !== 'CallExpression' || method) return;
+      const callee = asNode(part.callee);
+      const name = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : calleeName(callee);
+      if (name !== 'then' && name !== 'catch' && name !== 'finally') return;
+      const arg = asNode(Array.isArray(part.arguments) ? part.arguments[0] : undefined);
+      if (arg === node) method = name;
+    });
+  };
+  visit(fn);
+  if (!method) visit(program);
+  return method;
 }
 
 function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
@@ -461,6 +477,19 @@ function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
     else if (arg) {
       const resolved = functionFromArg(program, arg);
+      if (resolved) found.push(resolved);
+    }
+  });
+  walkAst(fn, (node) => {
+    if (node.type !== 'AssignmentExpression') return;
+    const left = asNode(node.left);
+    if (left?.type !== 'MemberExpression' || left.computed) return;
+    const prop = identName(asNode(left.property));
+    if (prop !== 'onload' && prop !== 'onreadystatechange') return;
+    const right = asNode(node.right);
+    if (right && FUNCTION_TYPES.has(right.type)) found.push(right);
+    else if (right) {
+      const resolved = functionFromArg(program, right) ?? functionFromArg(fn, right);
       if (resolved) found.push(resolved);
     }
   });
@@ -495,6 +524,7 @@ function hasAsyncWork(fn: AstNode, program: AstNode): boolean {
       if (
         name === 'fetch' ||
         name === 'then' ||
+        name === 'XMLHttpRequest' ||
         name?.endsWith('.then') ||
         name?.endsWith('.getUserMedia') ||
         (name !== undefined && TIMER_START.has(name))
@@ -504,6 +534,8 @@ function hasAsyncWork(fn: AstNode, program: AstNode): boolean {
     }
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') found = true;
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'getUserMedia') found = true;
+    if (node.type === 'MemberExpression' && (identName(asNode(node.property)) === 'onload' || identName(asNode(node.property)) === 'onreadystatechange')) found = true;
+    if (node.type === 'NewExpression' && calleeName(asNode(node.callee)) === 'XMLHttpRequest') found = true;
   });
   return found;
 }
@@ -604,7 +636,26 @@ function inlineLocalCalls(stmts: AstNode[], program: AstNode, seen = new Set<Ast
     const local = identName(callee) ? functionFromArg(program, callee) : undefined;
     if (local && !seen.has(local) && seen.size < 6 && !hasAsyncWork(local, program)) {
       seen.add(local);
-      out.push(...inlineLocalCalls(bodyOf(local).filter((item) => item.type !== 'ReturnStatement'), program, seen));
+      const body = inlineLocalCalls(bodyOf(local), program, seen);
+      out.push({
+        type: 'ExpressionStatement',
+        start: 0,
+        end: 0,
+        expression: {
+          type: 'CallExpression',
+          start: 0,
+          end: 0,
+          callee: {
+            type: 'ArrowFunctionExpression',
+            start: 0,
+            end: 0,
+            params: Array.isArray(local.params) ? local.params : [],
+            body: { type: 'BlockStatement', start: 0, end: 0, body },
+            expression: false
+          },
+          arguments: Array.isArray(call?.arguments) ? call.arguments : []
+        }
+      });
       continue;
     }
     out.push(stmt);
@@ -672,7 +723,7 @@ function cleanupCancelsTimer(fn: AstNode | undefined, continuationIsTimer: boole
 function continuationOf(
   fn: AstNode,
   program: AstNode
-): { prefix: AstNode[]; resolve: AstNode[]; nodeParam?: string; resolveFn?: AstNode } {
+): { prefix: AstNode[]; resolve: AstNode[]; nodeParam?: string; resolveFn?: AstNode; resolveFns?: AstNode[] } {
   const stmts = bodyOf(fn);
   const awaitIndex = stmts.findIndex((stmt) => containsAwait(stmt));
   const nodeParam = identName(asNode(Array.isArray(fn.params) ? fn.params[0] : undefined));
@@ -689,8 +740,28 @@ function continuationOf(
   const thens = thenCallbacks(fn, program);
   const timers = timerCallbacks(fn, program);
   const imports = importCallbacks(fn, program);
-  const blocked = [...thens, ...imports].filter((item) => asNode(item.body)?.type === 'BlockStatement');
-  const callback = blocked.at(-1) ?? thens.at(-1) ?? imports.at(-1) ?? timers.at(-1);
+  const chain = thens.filter((item) => thenMethod(item, program, fn) === 'then');
+  const branched = thens.some((item) => {
+    const method = thenMethod(item, program, fn);
+    return method === 'catch' || method === 'finally';
+  });
+  const chained = !branched && chain.length > 0 ? chain.flatMap((item) => bodyOf(item)) : [];
+  const written = (items: AstNode[]) => items.filter((item) => bodyOf(item).length > 0);
+  const blocked = written([...thens, ...imports]).filter((item) => asNode(item.body)?.type === 'BlockStatement');
+  let callback = blocked.at(-1) ?? written(thens).at(-1) ?? written(imports).at(-1) ?? timers.at(-1);
+  if (chained.length === 0 && written(thens).length === 0 && callback && bodyOf(callback).length === 0 && timers.at(-1)) {
+    callback = timers.at(-1);
+  }
+  if (chained.length > 0) {
+    const last = chain.at(-1);
+    return {
+      prefix: stmts.filter((stmt) => stmt.type !== 'ReturnStatement'),
+      resolve: chained,
+      ...(last ? { resolveFn: last } : {}),
+      resolveFns: chain,
+      ...(nodeParam ? { nodeParam } : {})
+    };
+  }
   if (callback) {
     return {
       prefix: stmts.filter((stmt) => stmt.type !== 'ReturnStatement'),
@@ -838,7 +909,7 @@ function collectContextNames(program: AstNode): Set<string> {
   return names;
 }
 
-function writesName(node: AstNode | undefined, name: string): boolean {
+function writesName(node: AstNode | undefined, name: string, scope?: AstNode, seen = new Set<AstNode>()): boolean {
   if (!node) return false;
   let found = false;
   const hits = (target: AstNode | undefined): boolean => {
@@ -853,6 +924,13 @@ function writesName(node: AstNode | undefined, name: string): boolean {
       if (callee?.type === 'MemberExpression' && identName(asNode(callee.object)) === name) {
         const method = identName(asNode(callee.property));
         if (method === 'set' || method === 'update') found = true;
+      }
+      if (scope && identName(callee)) {
+        const local = functionFromArg(scope, callee);
+        if (local && !seen.has(local)) {
+          seen.add(local);
+          if (writesName(local, name, scope, seen)) found = true;
+        }
       }
     }
   });
@@ -974,6 +1052,15 @@ function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
   for (const name of ctx.stores) ctx.bindings.add(name);
   if (!scope) return;
   for (const item of namedFunctions(scope)) ctx.bindings.add(item.name);
+  if (!ctx.functions) ctx.functions = new Set();
+  walkAst(scope, (node) => {
+    if (node.type !== 'FunctionDeclaration') return;
+    const name = identName(asNode(node.id));
+    if (!name) return;
+    ctx.bindings?.add(name);
+    if (node.async || hasAsyncWork(node, scope)) return;
+    ctx.functions?.add(name);
+  });
 }
 
 function calledFunctionCells(nodes: AstNode[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
@@ -985,16 +1072,25 @@ function calledFunctionCells(nodes: AstNode[], scope: AstNode, ctx: PrintCtx): M
       const name = identName(asNode(part.callee));
       if (!name || seen.has(name)) return;
       const fn = functionFromArg(scope, asNode(part.callee));
-      if (!fn || fn.async || hasAsyncWork(fn, scope)) return;
+      if (!fn || fn.async || hasAsyncWork(fn, scope) || seen.has(name)) return;
       seen.add(name);
       cells.push({ name, init: printFunctionCell(fn, ctx) });
+      for (const cell of calledFunctionCells([fn], scope, ctx)) {
+        if (seen.has(cell.name)) continue;
+        seen.add(cell.name);
+        cells.push(cell);
+      }
     });
   }
   return cells;
 }
 
 function printFunctionCell(fn: AstNode, ctx: PrintCtx): string {
-  const printed = printExpr(fn.type === 'FunctionDeclaration' ? { ...fn, type: 'FunctionExpression' } : fn, ctx);
+  const name = identName(asNode(fn.id));
+  const printed = printExpr(fn.type === 'FunctionDeclaration' ? { ...fn, type: 'FunctionExpression' } : fn, {
+    ...ctx,
+    calling: new Set([...(ctx.calling ?? []), ...(name ? [name] : [])])
+  });
   return printed;
 }
 
@@ -1003,37 +1099,74 @@ function importedMutable(file: ParsedFile, files: ParsedFile[], program: AstNode
   for (const binding of importBindings(program)) {
     if (!binding.source.startsWith('.')) continue;
     const target = resolveLocalFile(file.abs, binding.source, files);
-    const targetProgram = target?.programs[0];
-    if (!targetProgram) continue;
-    for (const cell of moduleMutable(targetProgram, ctx)) {
-      if (cell.name !== binding.imported && cell.name !== binding.local) continue;
-      cells.push({ name: binding.local, init: cell.init });
+    for (const targetProgram of target?.programs ?? []) {
+      for (const cell of moduleMutable(targetProgram, ctx)) {
+        if (cell.name !== binding.imported && cell.name !== binding.local) continue;
+        cells.push({ name: binding.local, init: cell.init });
+      }
     }
   }
   return cells;
 }
 
 function exportedInit(program: AstNode, name: string): AstNode | undefined {
+  const localInit = (local: string): AstNode | undefined => {
+    for (const stmt of Array.isArray(program.body) ? program.body : []) {
+      const node = asNode(stmt);
+      if (!node) continue;
+      const decl = node.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : node.type === 'VariableDeclaration' ? node : undefined;
+      if (!decl || decl.type !== 'VariableDeclaration') continue;
+      for (const item of Array.isArray(decl.declarations) ? decl.declarations : []) {
+        const part = asNode(item);
+        if (identName(asNode(part?.id)) === local) return asNode(part?.init);
+      }
+    }
+    return undefined;
+  };
+  if (name !== 'default') return localInit(name);
   for (const stmt of Array.isArray(program.body) ? program.body : []) {
     const node = asNode(stmt);
-    if (!node) continue;
-    const decl = node.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : node.type === 'VariableDeclaration' ? node : undefined;
-    if (!decl || decl.type !== 'VariableDeclaration') continue;
-    for (const item of Array.isArray(decl.declarations) ? decl.declarations : []) {
-      const part = asNode(item);
-      if (identName(asNode(part?.id)) === name) return asNode(part?.init);
-    }
+    if (!node || node.type !== 'ExportDefaultDeclaration') continue;
+    const decl = asNode(node.declaration);
+    if (!decl) continue;
+    if (decl.type === 'Identifier') return localInit(String(decl.name));
+    if (decl.type === 'Literal') return decl;
   }
   return undefined;
 }
 
-function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, ctx: PrintCtx): Map<string, string> {
+function sameFileConsts(file: ParsedFile, program: AstNode, ctx: PrintCtx): Map<string, string> {
   const values = new Map<string, string>();
+  for (const other of file.programs) {
+    if (other === program) continue;
+    for (const stmt of Array.isArray(other.body) ? other.body : []) {
+      const node = asNode(stmt);
+      if (!node) continue;
+      const declaration =
+        node.type === 'VariableDeclaration' ? node : node.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : undefined;
+      if (!declaration || declaration.type !== 'VariableDeclaration' || declaration.kind !== 'const') continue;
+      for (const item of Array.isArray(declaration.declarations) ? declaration.declarations : []) {
+        const decl = asNode(item);
+        const name = identName(asNode(decl?.id));
+        const init = asNode(decl?.init);
+        if (name && init) values.set(name, literalInit(init, ctx));
+      }
+    }
+  }
+  return values;
+}
+
+function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, ctx: PrintCtx): Map<string, string> {
+  const values = sameFileConsts(file, program, ctx);
   for (const binding of importBindings(program)) {
     values.set(binding.local, '0');
     if (!binding.source.startsWith('.')) continue;
     const target = resolveLocalFile(file.abs, binding.source, files);
-    const init = target?.programs[0] ? exportedInit(target.programs[0], binding.imported) : undefined;
+    let init: AstNode | undefined;
+    for (const program of target?.programs ?? []) {
+      init = exportedInit(program, binding.imported);
+      if (init) break;
+    }
     if (init) values.set(binding.local, literalInit(init, ctx));
   }
   return values;
@@ -1049,8 +1182,16 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
   for (const param of Array.isArray(fn.params) ? fn.params : []) {
     for (const name of patternNames(asNode(param))) {
       const props = new Set<string>();
+      const called = new Set<string>();
       let indexed = false;
       walkAst(fn, (node) => {
+        if (node.type === 'CallExpression') {
+          const callee = asNode(node.callee);
+          if (callee?.type === 'MemberExpression' && identName(asNode(callee.object)) === name) {
+            const method = identName(asNode(callee.property));
+            if (method) called.add(method);
+          }
+        }
         if (node.type !== 'MemberExpression') return;
         const object = asNode(node.object);
         if (object?.computed && identName(asNode(object.object)) === name) indexed = true;
@@ -1059,6 +1200,7 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
         const prop = node.computed ? undefined : identName(asNode(node.property));
         if (prop) props.add(prop);
       });
+      for (const method of called) props.delete(method);
       let arrayReceiver = false;
       walkAst(fn, (node) => {
         if (node.type !== 'CallExpression') return;
@@ -1068,11 +1210,23 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
         if (identName(asNode(callee?.type === 'MemberExpression' ? callee.object : undefined)) === name) arrayReceiver = true;
       });
       if (arrayReceiver) {
-        cells.push({ name, init: '[0]' });
-        binds.push(`  ${name} = [0];`);
-        continue;
+        walkAst(fn, (node) => {
+          if (node.type !== 'CallExpression') return;
+          const callee = asNode(node.callee);
+          if (callee?.type !== 'MemberExpression' || identName(asNode(callee.object)) !== name) return;
+          const callback = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
+          if (!callback || !FUNCTION_TYPES.has(callback.type)) return;
+          const param = identName(asNode(Array.isArray(callback.params) ? callback.params[0] : undefined));
+          if (!param) return;
+          walkAst(callback, (part) => {
+            if (part.type !== 'MemberExpression' || part.computed) return;
+            if (identName(asNode(part.object)) !== param) return;
+            const prop = identName(asNode(part.property));
+            if (prop) props.add(prop);
+          });
+        });
       }
-      if (props.size === 0 && !indexed) {
+      if (props.size === 0 && !indexed && !arrayReceiver) {
         cells.push({ name, init: '0' });
         binds.push(`  ${name} = 0;`);
         continue;
@@ -1082,8 +1236,8 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
         if (ctx.hostCells && !ctx.hostCells.has(host)) ctx.hostCells.set(host, 'false');
         return `${prop}: ${ctx.hostCells?.has(host) ? host : 'false'}`;
       });
-      const object = `{ ${fields.join(', ')} }`;
-      const init = indexed ? `[${object}]` : object;
+      const object = fields.length > 0 ? `{ ${fields.join(', ')} }` : '0';
+      const init = arrayReceiver || indexed ? `[${object}]` : object;
       cells.push({ name, init });
       binds.push(`  ${name} = ${init};`);
     }
@@ -1184,6 +1338,11 @@ function fetchThen(owner: AstNode, scope: AstNode, callback: AstNode): boolean {
     const sourceCall = source?.type === 'CallExpression' ? source : undefined;
     const name = sourceCall ? calleeName(asNode(sourceCall.callee)) : undefined;
     if (name === 'fetch' || name?.endsWith('.fetch')) found = true;
+    if (source?.type === 'AwaitExpression') {
+      const awaited = asNode(source.argument);
+      const awaitedName = awaited?.type === 'CallExpression' ? calleeName(asNode(awaited.callee)) : undefined;
+      if (awaitedName === 'fetch' || awaitedName?.endsWith('.fetch')) found = true;
+    }
   });
   return found;
 }
@@ -1339,7 +1498,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     if (!fn || !hasAsyncWork(fn, scope)) return;
     const split = continuationOf(fn, scope);
     if (split.resolve.length === 0 && !fn.async) return;
-    const cleanupFn = site === 'onmount' && fn.async ? undefined : cleanupFunctions(fn, scope)[0];
+    const cleanupFn = fn.async ? undefined : cleanupFunctions(fn, scope)[0];
     const hostCells = new Map<string, string>();
     const imports = importValues(file, files, scope, printCtx(bounds, stores));
     const imported = importedModelCells(file, files, scope, cells);
@@ -1354,7 +1513,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const ctx = printCtx(bounds, stores, split.nodeParam, aborted, imports, hostCells);
     bindNames(ctx, [...fileCells, ...localsGuess], scope);
     const locals = localsIn(fn, ctx);
-    const writes = writesIn(split.resolve, ctx);
+    const writes = writesIn([...split.prefix, ...split.resolve], ctx);
     const modelCells = uniqueCells([
       ...fileCells,
       ...paramCells(fn),
@@ -1378,7 +1537,11 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const before = errors.length;
     const prefixPrint = safePrint(
       inlineLocalCalls(split.prefix, scope).filter(
-        (stmt) => !isAsyncKickoff(stmt) && !callsAsyncHelper(stmt, scope) && stmt.type !== 'VariableDeclaration'
+        (stmt) =>
+          !isAsyncKickoff(stmt) &&
+          !callsAsyncHelper(stmt, scope) &&
+          stmt.type !== 'VariableDeclaration' &&
+          !assignsLoadHandler(stmt)
       ),
       ctx,
       errors,
@@ -1391,9 +1554,15 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       ? safePrint(inlineLocalCalls(bodyOf(cleanupFn), scope), ctx, errors, file.file, line, `${base}Cleanup`)
       : [];
     const thenCtx = { ...ctx, editValue: ctx.awaitValue };
+    const resolveStmts = fn.async
+      ? split.resolve.filter((stmt) => {
+          const argument = asNode(stmt.argument);
+          return !(stmt.type === 'ReturnStatement' && argument && FUNCTION_TYPES.has(argument.type));
+        })
+      : split.resolve;
     const resolveBody = [
-      ...(split.resolveFn ? paramBinds(split.resolveFn, thenCtx) : []),
-      ...safePrint(split.resolve, markFetchParams(split.resolveFn, ctx, fn, scope), errors, file.file, line, `${base}Then`)
+      ...(split.resolveFns ?? (split.resolveFn ? [split.resolveFn] : [])).flatMap((item) => paramBinds(item, thenCtx)),
+      ...safePrint(resolveStmts, markFetchParams(split.resolveFn, ctx, fn, scope), errors, file.file, line, `${base}Then`)
     ];
     if (errors.length > before) return;
     const continuationIsTimer = timerCallbacks(fn, scope).length > 0 && thenCallbacks(fn, scope).length === 0;
@@ -1480,13 +1649,13 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...importedCells, ...(aborted ? [abortCell(aborted)] : [])]);
         bindNames(ctx, fileCells, scope);
         for (const cell of names) {
-          if (!writesName(fn, cell) && !writesIn(split.resolve, ctx).includes(cell)) continue;
+          if (!writesName(fn, cell, scope) && !writesIn(split.resolve, ctx).includes(cell)) continue;
           const editors: ActionIr[] = [];
           const editorParams: ModelCell[] = [];
           for (const other of namedFunctions(scope)) {
             if (other.name === name) continue;
             if (other.fn.async || containsAwait(other.fn)) continue;
-            if (!writesName(other.fn, cell)) continue;
+            if (!writesName(other.fn, cell, scope)) continue;
             editorParams.push(...paramCells(other.fn, ctx.editValue));
             const body = [
               ...paramBinds(other.fn, ctx),
@@ -1507,7 +1676,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           const before = errors.length;
           const startBody = safePrint(split.prefix, ctx, errors, file.file, line, name);
           const resolveBody = [
-            ...(split.resolveFn ? paramBinds(split.resolveFn, { ...ctx, editValue: ctx.awaitValue }) : []),
+            ...(split.resolveFns ?? (split.resolveFn ? [split.resolveFn] : [])).flatMap((item) =>
+              paramBinds(item, { ...ctx, editValue: ctx.awaitValue })
+            ),
             ...safePrint(resolveStmts, markFetchParams(split.resolveFn, ctx, fn, scope), errors, file.file, line, `${name}Resolve`)
           ];
           if (errors.length > before) continue;
@@ -1535,7 +1706,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             optOutLastWriteWins: optOut
           });
         }
-        const written = [...names].filter((cell) => writesName(fn, cell) || writesIn(split.resolve, ctx).includes(cell));
+        const written = [...names].filter((cell) => writesName(fn, cell, scope) || writesIn(split.resolve, ctx).includes(cell));
         if (written.length >= 2) {
           const line = lineOf(file, fn);
           const before = errors.length;
@@ -1730,6 +1901,16 @@ function callsAsyncHelper(stmt: AstNode, program: AstNode): boolean {
   const callee = asNode(call?.callee);
   const local = identName(callee) ? functionFromArg(program, callee) : undefined;
   return Boolean(local && hasAsyncWork(local, program));
+}
+
+function assignsLoadHandler(stmt: AstNode): boolean {
+  if (stmt.type !== 'ExpressionStatement') return false;
+  const expr = asNode(stmt.expression);
+  if (expr?.type !== 'AssignmentExpression') return false;
+  const left = asNode(expr.left);
+  if (left?.type !== 'MemberExpression' || left.computed) return false;
+  const prop = identName(asNode(left.property));
+  return prop === 'onload' || prop === 'onreadystatechange';
 }
 
 function isAsyncKickoff(stmt: AstNode): boolean {

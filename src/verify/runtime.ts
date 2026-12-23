@@ -312,11 +312,13 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
-function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): () => void {
+function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): (() => void) & { flush: () => void } {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
   const originalRaf =
     typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
+  const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
+  const held: Array<() => void> = [];
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
     return originalTimeout(() => {
@@ -340,20 +342,73 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
       });
     }) as typeof requestAnimationFrame;
   }
-  return () => {
-    globalThis.setTimeout = originalTimeout as typeof setTimeout;
-    globalThis.setInterval = originalInterval as typeof setInterval;
-    if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
-  };
+  globalThis.queueMicrotask = ((handler: VoidFunction) => {
+    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+    held.push(() => {
+      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+      handler();
+    });
+  }) as typeof queueMicrotask;
+  const restore = Object.assign(
+    () => {
+      globalThis.setTimeout = originalTimeout as typeof setTimeout;
+      globalThis.setInterval = originalInterval as typeof setInterval;
+      if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+      globalThis.queueMicrotask = originalMicrotask;
+    },
+    {
+      flush: () => {
+        for (const run of held.splice(0)) run();
+      }
+    }
+  );
+  return restore as (() => void) & { flush: () => void };
+}
+
+function installXhrIntercepts(counts: Record<string, number>, unmounted: { value: boolean }): (() => void) & { flush: () => void } {
+  const original = globalThis.XMLHttpRequest;
+  const pending: Array<() => void> = [];
+  class HeldXhr {
+    status = 200;
+    responseText = '[]';
+    onload: (() => void) | null = null;
+    open(): void {}
+    send(): void {
+      counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+      pending.push(() => {
+        if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+        this.onload?.();
+      });
+    }
+  }
+  globalThis.XMLHttpRequest = HeldXhr as unknown as typeof XMLHttpRequest;
+  return Object.assign(
+    () => {
+      globalThis.XMLHttpRequest = original;
+    },
+    {
+      flush: () => {
+        for (const run of pending.splice(0)) run();
+      }
+    }
+  );
 }
 
 async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount: boolean): Promise<AsyncPass> {
   const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
   const counts: Record<string, number> = {};
   const unmounted = { value: false };
-  const wantsTimers = /\b(?:setTimeout|setInterval|requestAnimationFrame)\s*\(/.test(file.source);
-  const restoreTimers = wantsTimers ? installTimerIntercepts(unmounted, counts) : () => {};
+  const restoreXhr = /\bXMLHttpRequest\b/.test(file.source)
+    ? installXhrIntercepts(counts, unmounted)
+    : Object.assign(() => {}, { flush: () => {} });
+  const wantsTimers = /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(file.source);
+  const restoreTimers: (() => void) & { flush: () => void } = wantsTimers
+    ? installTimerIntercepts(unmounted, counts)
+    : Object.assign(() => {}, { flush: () => {} });
   await loadSvelte();
+  if (document.body) {
+    for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
+  }
   const shimHref = writeContextShim();
   const { mount, unmount, flushSync } = (await import(shimHref)) as {
     mount: typeof import('svelte').mount;
@@ -387,16 +442,26 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     const nodes = [...target.querySelectorAll('*')];
     if (resolveBeforeUnmount) {
       resolveIntercepts(intercepts);
+      restoreTimers.flush();
+      restoreXhr.flush();
       await yieldTimer(flushSync);
     }
     unmount(instance as never);
     flushSync();
     unmounted.value = true;
-    const htmlBefore = `${target.innerHTML}\n${document.body.innerHTML}`;
+    const htmlBefore = pageMark(target);
     const detachedBefore = nodes.map((node) => node.textContent ?? '');
     if (!resolveBeforeUnmount) {
       resolveIntercepts(intercepts);
+      restoreTimers.flush();
+      restoreXhr.flush();
       await yieldTimer(flushSync);
+      if (/\bXMLHttpRequest\b/.test(file.source)) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 40);
+        });
+        flushSync();
+      }
     } else {
       await yieldRuntime(flushSync);
     }
@@ -410,7 +475,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       fetchDelivered: intercepts.fetchDelivered,
       callbacksAfterUnmount: counts.afterUnmount ?? 0,
       htmlBefore,
-      htmlAfter: `${target.innerHTML}\n${document.body.innerHTML}`,
+      htmlAfter: pageMark(target),
       lateWrite: detachedAfter.some((text, index) => text !== detachedBefore[index])
     };
   } catch (error) {
@@ -419,12 +484,19 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     target.remove();
     intercepts.restore();
     restoreTimers();
+    restoreXhr();
   }
 }
 
 function fieldValue(node: Element): string {
   if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return node.value;
   return node.textContent ?? '';
+}
+
+function pageMark(target: HTMLElement): string {
+  const body = document.body;
+  const dataset = body ? Object.entries(body.dataset).map(([key, value]) => `${key}=${value ?? ''}`).join('&') : '';
+  return `${target.innerHTML}\n${body?.innerHTML ?? ''}\n${dataset}\n${body?.outerHTML ?? ''}`;
 }
 
 function viewSnapshot(target: HTMLElement): string {
@@ -570,11 +642,18 @@ async function confirmStaleAsyncWrite(
     const editLanded = midEdit !== beforeEdit || fieldShows(target, textAfterEdit);
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
+    if (/\bsetTimeout\s*\(/.test(file.source)) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 80);
+      });
+      flushSync();
+    }
     const after = viewSnapshot(target);
     unmount(instance as never);
     flushSync();
+    const asyncSeen = intercepts.fetchCalls > 0 || /\b(?:setTimeout|Promise)\b/.test(file.source);
     const clobbered =
-      intercepts.fetchCalls > 0 &&
+      asyncSeen &&
       editLanded &&
       after !== midEdit &&
       !fieldShowsValue(after, textAfterEdit) &&
@@ -637,7 +716,10 @@ export async function confirmEffectAsync(
       evidence: `runtime: could not remount ${file.file}: ${experiment.error ?? 'unknown error'}`
     };
   }
-  if (control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0) {
+  if (
+    control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
+    !/\b(?:XMLHttpRequest|Promise)\b/.test(file.source)
+  ) {
     return {
       verdict: 'FALSE_POSITIVE_RULED_OUT',
       evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`

@@ -35,7 +35,7 @@ Layer 2: inventory every stateful surface (.svelte, .svelte.ts, $state/$effect/{
 svelte-tla verify --repo . --json
 ```
 
-Translates the app's `$state`, stores, context, handlers, `$effect`, `{@attach}`, `onMount`, async continuations, `load`, navigation, and forms into bounded tla-ts slices. Prints source action names and source conditions. Splits `await` / `.then` into start and resolve. Checks `noLateAfterDestroy`, `noStaleOverwrite`, `noStaleNavApply`, and `noHalfAppliedForm` at `maxGen` / `maxInflight` / `maxNav`. If extract or the tla-ts check fails, reports that failure. Then confirms traces on the pin. Remaining hazards still use AST + runtime. Findings from the model checker carry `engine: tla-ts` and a trace. Exit `0` if no `CONFIRMED_BUG`, else `1`. Checker docs: [tla-ts llms.txt](https://tla-ts.com/llms.txt).
+Translates the app's `$state`, stores, context, handlers, `$effect`, `{@attach}`, `onMount`, async continuations, `load`, navigation, and forms into bounded tla-ts slices. Prints source action names and source conditions. Splits `await` / `.then` into start and resolve. Checks `noLateAfterDestroy`, `noStaleOverwrite`, `noStaleNavApply`, and `noHalfAppliedForm` at `maxGen` / `maxInflight` / `maxNav`. A `for-of` model unrolls the first two items. An async `$effect`, `{@attach}`, or `onMount` callback does not run the cleanup function it returns. If extract or the tla-ts check fails, reports that failure. Then confirms traces on the pin. Remaining hazards still use AST + runtime. Findings from the model checker carry `engine: tla-ts` and a trace. Exit `0` if no `CONFIRMED_BUG`, else `1`. Checker docs: [tla-ts llms.txt](https://tla-ts.com/llms.txt).
 
 ### Layer 2 — `tla-ts` intention models
 

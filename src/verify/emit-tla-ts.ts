@@ -23,12 +23,26 @@ function asState(lines: string[], cells: Set<string>): string[] {
 }
 
 function snapshotWrites(writes: string[]): { before: string[]; changed: string } {
-  const names = writes.filter((name) => !name.includes('.'));
+  const names = writes.filter((name) => /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*$/.test(name));
   if (names.length === 0) return { before: [], changed: 'true' };
-  return {
-    before: names.map((name) => `  const before_${name} = ${name};`),
-    changed: names.map((name) => `${name} !== before_${name}`).join(' || ')
+  const slot = (name: string) => name.replace(/[^\w$]/g, '_');
+  const read = (name: string) => {
+    const root = name.split(/[.\[]/)[0];
+    return name === root ? name : `(${root} == null ? undefined : ${name})`;
   };
+  return {
+    before: names.map((name) => `  const before_${slot(name)} = ${read(name)};`),
+    changed: names.map((name) => `${read(name)} !== before_${slot(name)}`).join(' || ')
+  };
+}
+
+function writtenPaths(lines: string[]): string[] {
+  const names: string[] = [];
+  for (const line of lines) {
+    const match = line.match(/^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*)\s*=/);
+    if (match?.[1]) names.push(match[1]);
+  }
+  return names;
 }
 
 function writtenCells(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): Set<string> {
@@ -50,8 +64,10 @@ function obs(cells: ModelCell[], name: string): string {
   return next;
 }
 
-function wrapApply(body: string[]): string[] {
-  return ['  const apply = () => {', ...body.map((line) => (line.startsWith('  ') ? `  ${line}` : `    ${line}`)), '  };', '  apply();'];
+function wrapApply(body: string[], taken: Set<string> = new Set()): string[] {
+  let name = 'apply';
+  while (taken.has(name)) name = `_${name}`;
+  return [`  const ${name} = () => {`, ...body.map((line) => (line.startsWith('  ') ? `  ${line}` : `    ${line}`)), '  };', `  ${name}();`];
 }
 
 function assignedNames(lines: string[]): string[] {
@@ -70,8 +86,12 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
   const attached = obs(slice.cells, 'attached');
   const inflight = obs(slice.cells, 'inflight');
   const late = obs(slice.cells, 'late');
+  const locals = new Set(slice.start.reinit.map((cell) => cell.name));
   const toggles = slice.cells
-    .filter((cell) => (cell.init === 'true' || cell.init === 'false') && !written.has(cell.name))
+    .filter(
+      (cell) =>
+        (cell.init === 'true' || cell.init === 'false') && !written.has(cell.name) && !locals.has(cell.name)
+    )
     .map(
       (cell) =>
         `export const ${cell.name}On = () => {\n  ${cell.name} = true;\n};\n\nexport const ${cell.name}Off = () => {\n  ${cell.name} = false;\n};`
@@ -104,7 +124,7 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
     `  if (${inflight} <= 0) return;`,
     `  ${inflight} = ${inflight} - 1;`,
     ...writes.before,
-    ...wrapApply(asState(slice.resolve.body, names)),
+    ...wrapApply(asState(slice.resolve.body, names), names),
     `  if (!${attached} && (${writes.changed})) ${late} = 1;`
   ];
   return [
@@ -211,7 +231,9 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
         return `  if (${live}) ${edited} = true;`;
       });
       const body = [...gens.map((name) => `  if (${name} >= ${genCap}) return;`), ...asState(editor.body, names), ...marks];
-      return `export const ${editor.name} = () => {\n${body.join('\n')}\n};`;
+      let editorName = editor.name;
+      while (names.has(editorName)) editorName = `${editorName}Action`;
+      return `export const ${editorName} = () => {\n${body.join('\n')}\n};`;
     })
     .join('\n\n');
   const resolves = Array.from({ length: slots }, (_, slot) => {
@@ -222,9 +244,9 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
       `  ${live} = false;`,
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
-      `  const before = ${slice.cellName};`,
-      ...wrapApply(asState(slice.resolve.body, names)),
-      `  if (${slice.cellName} !== before && ${edited}) ${stale} = 1;`
+      ...snapshotWrites(writtenPaths(slice.resolve.body).length > 0 ? writtenPaths(slice.resolve.body) : [slice.cellName]).before,
+      ...wrapApply(asState(slice.resolve.body, names), names),
+      `  if (${snapshotWrites(writtenPaths(slice.resolve.body).length > 0 ? writtenPaths(slice.resolve.body) : [slice.cellName]).changed} && ${edited}) ${stale} = 1;`
     ];
     return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
   }).join('\n\n');
@@ -299,7 +321,7 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
       ...writes.before,
-      ...wrapApply(asState(slice.resolve.body, names)),
+      ...wrapApply(asState(slice.resolve.body, names), names),
       `  if (${loadNav} !== ${nav} && (${writes.changed})) ${stale} = 1;`
     ];
     return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
@@ -350,10 +372,13 @@ function emitForm(slice: Extract<FlowSlice, { kind: 'form-half-apply' }>): strin
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
       ...before,
-      '  const apply = () => {',
-      ...resolveInner,
-      '  };',
-      '  apply();',
+      ...wrapApply(resolveInner, names).slice(0, -1),
+      '  try {',
+      `  ${wrapApply(resolveInner, names).at(-1)?.trim() ?? 'apply();'}`,
+      '  } catch {',
+      `    if (${partial}) ${halfApply} = 1;`,
+      '    throw new Error("fail");',
+      '  }',
       `  if (${partial}) ${halfApply} = 1;`,
       '};'
     ].join('\n');

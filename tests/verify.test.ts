@@ -1602,7 +1602,7 @@ export async function load({ fetch }) {
   let hits = $state([]);
   $effect(() => {
     fetch('/search').then(() => {
-      switch (hits.length) { default: hits = []; }
+      done: hits = [];
     });
   });
 </script>`
@@ -2874,6 +2874,132 @@ export async function load({ fetch }) {
     expect(hit?.trace?.length ?? 0).toBeGreaterThan(0);
   });
 
+  it('confirms late writes the printer used to fold or skip', async () => {
+    const cases = [
+      `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (!document.hidden) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const flags = [true];
+    fetch('/x').then(() => {
+      if ([...flags].includes(true)) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    fetch('/x').then(async (response) => {
+      const text = await response.text();
+      if (text.length) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      [1].forEach(() => {
+        switch (1) { case 1: break; }
+      });
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  let ready = $state(true);
+  function note() {
+    if (ready) return;
+    ready = false;
+  }
+  function paint(node) {
+    note();
+    fetch('/x').then(() => { node.textContent = 'late'; });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    function arm(flag) { if (flag) node.dataset.armed = '1'; }
+    arm(true);
+    fetch('/x').then(() => { node.textContent = 'late'; });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    ];
+    for (const source of cases) {
+      const root = fixture({ 'src/Card.svelte': source });
+      const { findings } = await verifyRepo(root);
+      expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+    }
+  });
+
+  it('keeps a default export and a member fetch guard in the late-write model', async () => {
+    const exported = fixture({
+      'src/flags.ts': `const FLAG = true;\nexport default FLAG;\n`,
+      'src/Card.svelte': `<script>
+  import FLAG from './flags';
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (FLAG) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const exportedFindings = await verifyRepo(exported);
+    expect(reported(exportedFindings.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const moduleFlag = fixture({
+      'src/Card.svelte': `<script module>
+  const FLAG = true;
+  export { FLAG };
+</script>
+<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (FLAG) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const moduleFindings = await verifyRepo(moduleFlag);
+    expect(reported(moduleFindings.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const fetched = fixture({
+      'src/Card.svelte': `<script>
+  const api = { fetch };
+  function paint(node) {
+    const run = async () => {
+      const response = await api.fetch('/x');
+      if (response.ok) node.textContent = 'late';
+    };
+    run();
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const fetchedFindings = await verifyRepo(fetched);
+    expect(reported(fetchedFindings.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('keeps a for-of continue from skipping the write after the loop', async () => {
     const root = fixture({
       'src/Card.svelte': `<script>
@@ -2892,5 +3018,283 @@ export async function load({ fetch }) {
     });
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a late write inside getTracks forEach', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      stream.getTracks().forEach(() => { node.textContent = 'late'; });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not confirm a loop break or a rejected filter write', async () => {
+    const broken = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const items = [0, 1];
+    fetch('/x').then(() => {
+      for (const item of items) {
+        if (!item) break;
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const brokenFindings = await verifyRepo(broken);
+    expect(ofHazard(brokenFindings.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('VERIFIED_AT_BOUNDS');
+
+    const filtered = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const rows = [[1]];
+    fetch('/x').then(() => {
+      for (const row of rows) {
+        if (row.filter((item) => { return item < 0; }).length) node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const filteredFindings = await verifyRepo(filtered);
+    expect(ofHazard(filteredFindings.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('VERIFIED_AT_BOUNDS');
+  });
+
+  it('confirms written guards and field writes the model used to drop', async () => {
+    const ready = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (document.readyState === 'complete') node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(ready)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const query = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (document.querySelector('div')) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(query)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const finished = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').finally(() => { node.textContent = 'late'; });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(finished)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const micro = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    queueMicrotask(() => { node.textContent = 'late'; });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(micro)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const field = fixture({
+      'src/App.svelte': `<script>
+  let box = $state({ text: 'hi' });
+  const edit = () => { box.text = 'edited'; };
+  const load = async () => {
+    const res = await fetch('/x');
+    box.text = await res.text();
+  };
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{box.text}</p>`
+    });
+    expect(reported((await verifyRepo(field)).findings, 'stale-async-write')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a stale overwrite when a helper and an editor share a name', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let text = $state('');
+  function apply(next) { text = next; }
+  const load = async () => {
+    const next = await fetch('/x').then((r) => r.text());
+    apply(next);
+  };
+  const edit = () => { apply('edited'); };
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'stale-async-write')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('lets tla-ts find late writes the continuation walk used to drop', async () => {
+    const chained = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {}).then(() => {
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(chained)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const hiddenTimer = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    setTimeout(() => {
+      node.textContent = 'late';
+    }, 5);
+    fetch('/x').then(() => {});
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(hiddenTimer)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const asyncAttach = fixture({
+      'src/Card.svelte': `<script>
+  const paint = async (node) => {
+    let cancelled = false;
+    await fetch('/x');
+    if (!cancelled) node.textContent = 'late';
+    return () => { cancelled = true; };
+  };
+</script>
+<div {@attach paint}></div>`
+    });
+    const attachSlice = slicesOf(extractAppModel(discoverRepo(asyncAttach))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(attachSlice!)).not.toContain('cancelled = true');
+    expect(emitTlaTs(attachSlice!)).not.toContain('cancelledOn');
+    expect(reported((await verifyRepo(asyncAttach)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const asyncEffect = fixture({
+      'src/Card.svelte': `<script>
+  let hits = $state(0);
+  $effect(async () => {
+    let cancelled = false;
+    await fetch('/x');
+    if (!cancelled) {
+      hits = 1;
+      document.body.dataset.late = '1';
+    }
+    return () => { cancelled = true; };
+  });
+</script>
+<p>{hits}</p>`
+    });
+    expect(reported((await verifyRepo(asyncEffect)).findings, 'effect-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const half = fixture({
+      'src/Form.svelte': `<script>
+  let first = $state('a');
+  let second = $state('b');
+  const save = async () => {
+    await fetch('/save');
+    first = 'A';
+    throw new Error('fail');
+    second = 'B';
+  };
+</script>
+<button onclick={() => { void save().catch(() => {}); }}>save</button>
+<p>{first}{second}</p>`
+    });
+    expect(reported((await verifyRepo(half)).findings, 'form-half-apply')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const xhr = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', '/x');
+    xhr.onload = () => { node.textContent = 'late'; };
+    xhr.send();
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(xhr)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const timed = fixture({
+      'src/Card.svelte': `<script>
+  let text = $state('hi');
+  const load = async () => {
+    const next = await new Promise((resolve) => {
+      setTimeout(() => resolve('fromFetch'), 40);
+    });
+    text = next;
+  };
+  const edit = () => { text = 'edited'; };
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{text}</p>`
+    });
+    expect(reported((await verifyRepo(timed)).findings, 'stale-async-write')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const hostAssign = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const pending = new Promise((resolve) => {
+      globalThis.__release = () => resolve('late');
+    });
+    pending.then((text) => {
+      node.textContent = text;
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const hostSlice = slicesOf(extractAppModel(discoverRepo(hostAssign))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(hostSlice!)).not.toContain('0.__release');
+    const hostCheck = await runTlaTs(emitTlaTs(hostSlice!));
+    expect(hostCheck.status).not.toBe('error');
+
+    const emptyCatch = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      node.textContent = 'late';
+    }).catch(() => {});
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(emptyCatch)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 });
