@@ -1,0 +1,17 @@
+[
+  {
+    "invariant": "TypeOK",
+    "find": "/\\ value = 0\n  /\\ gen = 0",
+    "replace": "/\\ value = 99\n  /\\ gen = 0"
+  },
+  {
+    "invariant": "NoStaleWrite",
+    "find": "/\\ IF token = gen /\\ ~editing\n       THEN /\\ value' = (value + 1) % (MaxN + 1)\n            /\\ UNCHANGED stale\n       ELSE /\\ UNCHANGED value\n            /\\ UNCHANGED stale",
+    "replace": "/\\ value' = (value + 1) % (MaxN + 1)\n  /\\ stale' = IF token /= gen \\/ editing THEN stale + 1 ELSE stale"
+  },
+  {
+    "invariant": "OwnedResolve",
+    "find": "/\\ gen' = gen + 1\n  /\\ token' = gen + 1\n  /\\ runs' = runs + 1",
+    "replace": "/\\ gen' = gen\n  /\\ token' = gen + 2\n  /\\ runs' = runs + 1"
+  }
+]

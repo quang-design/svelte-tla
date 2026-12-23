@@ -1,6 +1,6 @@
-# Public verify audit (0.7.0)
+# Public verify audit (0.8.0)
 
-`attach-async-no-cancel` (0.7.0) flags `{@attach}` bodies that start async work without cancel/clear/disconnect on teardown ([`{@attach}`](https://svelte.dev/docs/svelte/@attach)).
+`attach-async-no-cancel` walks same-file helpers / observer callbacks (Attach model `CallHelper` → `StartAsyncViaHelper`). `onmount-async-no-cancel` shares that rule. `stale-async-write` flags late async writes over editable `$state` without a generation/editing gate (model `stale-async-write` / `NoStaleWrite`).
 
 Pinned runtimes: `svelte@5.59.2`, `@sveltejs/kit@2.70.4`.
 
@@ -10,17 +10,11 @@ Pinned runtimes: `svelte@5.59.2`, `@sveltejs/kit@2.70.4`.
 
 | Corpus | Confirmed | Notes |
 | --- | ---: | --- |
-| Official `sveltejs/*` (svelte, kit, svelte.dev, cli, ai-tools, vite-plugin-svelte, language-tools) | 0 | Many NEEDS under svelte/kit are intentional compiler or runtime fixtures |
-| Popular Svelte 5 apps/libs (flowbite-svelte, svelte-dnd-action, svelte-ux, lucide `packages/svelte`, open-webui, shadcn-svelte) | 1 | See below |
+| Official `sveltejs/*` | 0 | Many NEEDS under svelte/kit are intentional fixtures |
+| Popular Svelte 5 apps/libs | 1 | live-waveform `effect-async-no-cancel` (prior) |
 
-`svelte-tla conformance --svelte-path <packages/svelte>` against a local `packages/svelte@5.63.0` tree: pass (seed `1`).
+## Confirmed bug (prior sweep)
 
-## Confirmed bug
+- **huntabyte/shadcn-svelte** live-waveform async `$effect` without cancel — `effect-async-no-cancel`
 
-- **huntabyte/shadcn-svelte** @ `bca34ee5996de4a66df8be376961b09a1d95cdb2`
-- File: `docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204`
-- Hazard: `effect-async-no-cancel`
-- Evidence: async `$effect` continues after unmount (`stopCalls=0`); control cancel path stops the stream (`stopCalls=1`)
-- Contract: async work past await must not run after teardown ([`$effect`](https://svelte.dev/docs/svelte/$effect))
-
-No other runtime-confirmed app bugs in this sweep. Async `beforeNavigate` callbacks that never call `cancel()` are `FALSE_POSITIVE_RULED_OUT` ([`beforeNavigate`](https://svelte.dev/docs/kit/$app-navigation#beforeNavigate)).
+No other runtime-confirmed app bugs in the public sweep. Class vocabulary: [reframe-async-classes.md](reframe-async-classes.md).

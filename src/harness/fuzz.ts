@@ -7,7 +7,8 @@ import {
   fuzzKitForms,
   fuzzKitLoad,
   fuzzKitNavigate,
-  fuzzKitSsrIsolation
+  fuzzKitSsrIsolation,
+  fuzzStaleAsyncWrite
 } from './kit-fuzz.ts';
 import {
   fuzzAttach,
@@ -725,6 +726,7 @@ const runners: Record<string, (seed: number, steps: number) => Promise<TraceObse
   'on-destroy': fuzzOnDestroy,
   context: fuzzContext,
   attach: fuzzAttach,
+  'stale-async-write': fuzzStaleAsyncWrite,
   'reactive-builtins': fuzzReactiveBuiltins,
   'module-state': fuzzModuleState,
   ssr: fuzzSsr,

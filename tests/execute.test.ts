@@ -19,9 +19,9 @@ function fixture(files: Record<string, string>): string {
 describe('executeRepo', () => {
   it('mounts named fixture-site files from a local checkout', async () => {
     const root = mkdtempSync(join(tmpdir(), 'svelte-tla-exec-'));
-    mkdirSync(join(root, 'src/routes/engineer/telescopic'), { recursive: true });
+    mkdirSync(join(root, 'src/routes/engineer/expandable'), { recursive: true });
     writeFileSync(
-      join(root, 'src/routes/engineer/telescopic/editable-text.svelte'),
+      join(root, 'src/routes/engineer/expandable/editable-text.svelte'),
       `<script>
         let { text } = $props();
       </script>
@@ -31,8 +31,8 @@ describe('executeRepo', () => {
     mkdirSync(join(namedRoot, 'src/routes/engineer/minesweeper'), { recursive: true });
     mkdirSync(join(namedRoot, 'src/lib/components/markdown'), { recursive: true });
     mkdirSync(join(namedRoot, 'src/lib/components/shared'), { recursive: true });
-    mkdirSync(join(namedRoot, 'src/routes/engineer/telescopic'), { recursive: true });
-    mkdirSync(join(namedRoot, 'src/routes/engineer/microscopic'), { recursive: true });
+    mkdirSync(join(namedRoot, 'src/routes/engineer/expandable'), { recursive: true });
+    mkdirSync(join(namedRoot, 'src/routes/engineer/editor'), { recursive: true });
     mkdirSync(join(namedRoot, 'src/lib/components/layout'), { recursive: true });
     const stubs: Record<string, string> = {
       'src/routes/engineer/minesweeper/Minesweeper.svelte': `<script>
@@ -41,12 +41,12 @@ describe('executeRepo', () => {
       <button aria-label={revealed ? 'Row 1 column 1, empty' : 'Row 1 column 1, hidden'} onclick={() => revealed = true}>cell</button>`,
       'src/lib/components/markdown/code-block.svelte': `<pre class="shiki">const x = 1</pre>`,
       'src/lib/components/shared/subscribe.svelte': `<input id="subscribe-email" />`,
-      'src/routes/engineer/telescopic/editable-text.svelte': `<script>
+      'src/routes/engineer/expandable/editable-text.svelte': `<script>
         let editing = $state(false);
       </script>
       <button onclick={() => editing = true}>{editing ? 'Done' : 'Edit'}</button>
       {#if editing}<div contenteditable="true">hello world</div>{/if}`,
-      'src/routes/engineer/microscopic/text-editor.svelte': `<p>hello</p>`,
+      'src/routes/engineer/editor/text-editor.svelte': `<p>hello</p>`,
       'src/lib/components/layout/status-bar.svelte': `<p>22:00:00</p>`
     };
     for (const [file, stub] of Object.entries(stubs)) {

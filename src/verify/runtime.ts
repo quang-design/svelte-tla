@@ -415,6 +415,107 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   }
 }
 
+async function confirmStaleAsyncWrite(
+  repo: string,
+  file: ParsedFile | undefined,
+  finding: HazardFinding
+): Promise<Confirm> {
+  if (!file) {
+    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale async write check' };
+  }
+  if (!file.abs.endsWith('.svelte')) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} is not a component, stale async write was not mounted`
+    };
+  }
+  await ensureDom();
+  await loadSvelte();
+  const intercepts = installAsyncIntercepts(true);
+  const counts: Record<string, number> = {};
+  const unmounted = { value: false };
+  const shimHref = writeContextShim();
+  const { mount, unmount, flushSync } = (await import(shimHref)) as {
+    mount: typeof import('svelte').mount;
+    unmount: typeof import('svelte').unmount;
+    flushSync: typeof import('svelte').flushSync;
+  };
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  try {
+    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
+    const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
+    const props = asyncCallbackProps(file, counts, unmounted);
+    let textBefore = '';
+    let textAfterEdit = 'user-edit';
+    props.onTextChange = (next: string) => {
+      counts.edit = (counts.edit ?? 0) + 1;
+      textAfterEdit = next;
+    };
+    const instance = mount(mod.default as never, {
+      target,
+      props: props as never,
+      context: fallbackContextMap() as never
+    });
+    flushSync();
+    await yieldRuntime(flushSync);
+    textBefore = target.textContent ?? '';
+    const buttons = [...target.querySelectorAll('button, [data-expand]')].filter(
+      (node): node is HTMLElement => node instanceof HTMLElement
+    );
+    const expand = buttons.find((node) => !/edit/i.test(node.textContent ?? '')) ?? buttons[0];
+    const editBtn = buttons.find((node) => /edit|start-edit/i.test(node.textContent ?? '')) ?? buttons[1];
+    expand?.click();
+    flushSync();
+    await yieldRuntime(flushSync);
+    const beforeEdit = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    editBtn?.click();
+    const editable = target.querySelector('[contenteditable], textarea, input');
+    if (editable instanceof HTMLElement) {
+      editable.textContent = textAfterEdit;
+      editable.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (typeof props.onTextChange === 'function') {
+      (props.onTextChange as (v: string) => void)(textAfterEdit);
+    }
+    flushSync();
+    const midEdit = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    resolveIntercepts(intercepts);
+    await yieldTimer(flushSync);
+    const after = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    unmount(instance as never);
+    flushSync();
+    const edited = midEdit !== beforeEdit || (counts.edit ?? 0) >= 1 || Boolean(editBtn);
+    const clobbered = intercepts.fetchCalls > 0 && edited && after !== midEdit && after.includes(textAfterEdit) === false;
+    const responseLanded = intercepts.fetchDelivered || after !== midEdit;
+    if (clobbered || (intercepts.fetchCalls > 0 && edited && responseLanded && after !== midEdit && !after.includes('user-edit'))) {
+      return {
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: ${file.file}:${finding.line} late async write overwrote an in-flight user edit`
+      };
+    }
+    if (intercepts.fetchCalls > 0 && edited && after === midEdit) {
+      return {
+        verdict: 'FALSE_POSITIVE_RULED_OUT',
+        evidence: `runtime: ${file.file}:${finding.line} late async write respected the edit gate`
+      };
+    }
+    void textBefore;
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file}:${finding.line} mounted; stale-write outcome inconclusive (fetchCalls=${intercepts.fetchCalls}, edits=${counts.edit ?? 0})`
+    };
+  } catch (error) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not mount ${file.file}: ${errorMessage(error)}`
+    };
+  } finally {
+    target.remove();
+    intercepts.restore();
+  }
+}
+
 export async function confirmEffectAsync(
   repo: string,
   file: ParsedFile | undefined,
@@ -454,7 +555,12 @@ export async function confirmEffectAsync(
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
-  const label = finding.hazard === 'attach-async-no-cancel' ? '{@attach}' : '$effect';
+  const label =
+    finding.hazard === 'attach-async-no-cancel'
+      ? '{@attach}'
+      : finding.hazard === 'onmount-async-no-cancel'
+        ? 'onMount'
+        : '$effect';
   if (tracksLeaked || callbackRan || mutated) {
     return {
       verdict: 'CONFIRMED_BUG',
@@ -1246,8 +1352,15 @@ async function confirmOne(
       }
     );
   }
-  if (finding.hazard === 'effect-async-no-cancel' || finding.hazard === 'attach-async-no-cancel') {
+  if (
+    finding.hazard === 'effect-async-no-cancel' ||
+    finding.hazard === 'attach-async-no-cancel' ||
+    finding.hazard === 'onmount-async-no-cancel'
+  ) {
     return confirmEffectAsync(repo, file, finding);
+  }
+  if (finding.hazard === 'stale-async-write') {
+    return confirmStaleAsyncWrite(repo, file, finding);
   }
   if (finding.hazard === 'effect-cleanup-stale-ref') {
     return confirmCleanup(repo, file, finding);

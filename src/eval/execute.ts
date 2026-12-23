@@ -18,10 +18,10 @@ const NAMED: Record<string, Array<{ file: string; props?: Record<string, unknown
     },
     { file: 'src/lib/components/shared/subscribe.svelte' },
     {
-      file: 'src/routes/engineer/telescopic/editable-text.svelte',
+      file: 'src/routes/engineer/expandable/editable-text.svelte',
       props: { text: 'hello world', onTextChange() {}, onWordClick() {} }
     },
-    { file: 'src/routes/engineer/microscopic/text-editor.svelte', props: { initialText: 'hello' } },
+    { file: 'src/routes/engineer/editor/text-editor.svelte', props: { initialText: 'hello' } },
     { file: 'src/lib/components/layout/status-bar.svelte', props: { title: 'fixture-site' } }
   ],
   'bluesky-client': [

@@ -379,14 +379,35 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
   let runs = 0;
   let cleans = 0;
   let lastN = -1;
+  let viaHelper = false;
   let inflight = false;
   let cancelled = false;
   let late = 0;
   let instance: { set: (v: number) => void } | undefined;
-  const snap = (): Snap => ({ mounted, n, dirty, runs, cleans, lastN, inflight, cancelled, late });
+  const snap = (): Snap => ({
+    mounted,
+    n,
+    dirty,
+    runs,
+    cleans,
+    lastN,
+    viaHelper,
+    inflight,
+    cancelled,
+    late
+  });
   const trace: TraceObservation[] = [step(undefined, snap())];
   for (let i = 0; i < steps; i += 1) {
-    const op = pick(rand, ['Mount', 'Write', 'Flush', 'Unmount', 'StartAsync', 'ResolveAsync'] as const);
+    const op = pick(rand, [
+      'Mount',
+      'Write',
+      'Flush',
+      'Unmount',
+      'CallHelper',
+      'StartAsyncDirect',
+      'StartAsyncViaHelper',
+      'ResolveAsync'
+    ] as const);
     if (op === 'Mount' && !mounted && runs < 2) {
       const log: string[] = [];
       const target = document.createElement('div');
@@ -397,6 +418,7 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
       dirty = false;
       runs += 1;
       lastN = n;
+      viaHelper = false;
       inflight = false;
       cancelled = false;
       trace.push(step('Mount', snap()));
@@ -405,16 +427,24 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
       instance!.set(n);
       dirty = true;
       trace.push(step('Write', snap()));
-    } else if (op === 'StartAsync' && mounted && !inflight) {
+    } else if (op === 'CallHelper' && mounted && !viaHelper) {
+      viaHelper = true;
+      trace.push(step('CallHelper', snap()));
+    } else if (op === 'StartAsyncDirect' && mounted && !inflight) {
       inflight = true;
       cancelled = false;
-      trace.push(step('StartAsync', snap()));
+      trace.push(step('StartAsyncDirect', snap()));
+    } else if (op === 'StartAsyncViaHelper' && mounted && viaHelper && !inflight) {
+      inflight = true;
+      cancelled = false;
+      trace.push(step('StartAsyncViaHelper', snap()));
     } else if (op === 'Flush' && mounted && dirty && runs < 2) {
       flushSync();
       dirty = false;
       runs += 1;
       cleans += 1;
       lastN = n;
+      viaHelper = false;
       if (inflight) cancelled = true;
       trace.push(step('Flush', snap()));
     } else if (op === 'Unmount' && mounted) {
@@ -423,6 +453,7 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
       mounted = false;
       dirty = false;
       cleans += 1;
+      viaHelper = false;
       if (inflight) cancelled = true;
       trace.push(step('Unmount', snap()));
     } else if (op === 'ResolveAsync' && inflight) {

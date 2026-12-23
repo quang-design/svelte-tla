@@ -305,6 +305,7 @@ export async function runAttach(): Promise<TraceObservation[]> {
   flushSync();
   if (log.join(',') !== 'attach:0') throw new Error(`attach mount: ${log.join(',')}`);
   const idle = {
+    viaHelper: false,
     inflight: false,
     cancelled: false,
     late: 0
@@ -326,11 +327,21 @@ export async function runAttach(): Promise<TraceObservation[]> {
 }
 
 export async function runAttachAsyncCancel(): Promise<TraceObservation[]> {
-  const idle = { n: 0, dirty: false, lastN: 0 };
+  const idle = { n: 0, dirty: false, lastN: 0, viaHelper: false };
   const trace: TraceObservation[] = [
     step(undefined, { mounted: false, runs: 0, cleans: 0, inflight: false, cancelled: false, late: 0, ...idle, lastN: -1 }),
     step('Mount', { mounted: true, runs: 1, cleans: 0, inflight: false, cancelled: false, late: 0, ...idle }),
-    step('StartAsync', { mounted: true, runs: 1, cleans: 0, inflight: true, cancelled: false, late: 0, ...idle }),
+    step('CallHelper', { mounted: true, runs: 1, cleans: 0, inflight: false, cancelled: false, late: 0, ...idle, viaHelper: true }),
+    step('StartAsyncViaHelper', {
+      mounted: true,
+      runs: 1,
+      cleans: 0,
+      inflight: true,
+      cancelled: false,
+      late: 0,
+      ...idle,
+      viaHelper: true
+    }),
     step('Unmount', { mounted: false, runs: 1, cleans: 1, inflight: true, cancelled: true, late: 0, ...idle }),
     step('ResolveAsync', { mounted: false, runs: 1, cleans: 1, inflight: false, cancelled: true, late: 0, ...idle })
   ];
@@ -361,7 +372,7 @@ export async function runAttachKey(): Promise<TraceObservation[]> {
   const inst = mount(api.default as never, { target, props: { log } });
   flushSync();
   if (log.join(',') !== 'key:DIV') throw new Error(`attach key: ${log.join(',')}`);
-  const idle = { inflight: false, cancelled: false, late: 0 };
+  const idle = { viaHelper: false, inflight: false, cancelled: false, late: 0 };
   const trace: TraceObservation[] = [
     step(undefined, { mounted: false, n: 0, dirty: false, runs: 0, cleans: 0, lastN: -1, ...idle }),
     step('Mount', { mounted: true, n: 0, dirty: false, runs: 1, cleans: 0, lastN: 0, ...idle })

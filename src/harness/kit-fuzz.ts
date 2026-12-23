@@ -346,6 +346,48 @@ export async function fuzzKitForms(seed: number, steps: number): Promise<TraceOb
   return trace;
 }
 
+export async function fuzzStaleAsyncWrite(seed: number, steps: number): Promise<TraceObservation[]> {
+  const rand = rng(seed);
+  let value = 0;
+  let gen = 0;
+  let token = 0;
+  let inflight = false;
+  let editing = false;
+  let stale = 0;
+  let runs = 0;
+  const maxN = 1;
+  const maxRuns = 2;
+  const snap = (): Snap => ({ value, gen, token, inflight, editing, stale, runs });
+  const trace: TraceObservation[] = [step(undefined, snap())];
+  const ops = ['UserEdit', 'EndEdit', 'StartAsync', 'ResolveGuarded'] as const;
+  for (let i = 0; i < steps; i += 1) {
+    const op = pick(rand, [...ops]);
+    if (op === 'UserEdit' && gen < maxRuns + maxN) {
+      const next = value === 0 ? 1 : 0;
+      if (next !== value) {
+        editing = true;
+        value = next;
+        gen += 1;
+        trace.push(step('UserEdit', snap()));
+      }
+    } else if (op === 'EndEdit' && editing) {
+      editing = false;
+      trace.push(step('EndEdit', snap()));
+    } else if (op === 'StartAsync' && !inflight && !editing && runs < maxRuns && gen < maxRuns + maxN) {
+      inflight = true;
+      gen += 1;
+      token = gen;
+      runs += 1;
+      trace.push(step('StartAsync', snap()));
+    } else if (op === 'ResolveGuarded' && inflight) {
+      inflight = false;
+      if (token === gen && !editing) value = (value + 1) % (maxN + 1);
+      trace.push(step('ResolveGuarded', snap()));
+    }
+  }
+  return trace;
+}
+
 export async function fuzzKitControlFlow(seed: number, steps: number): Promise<TraceObservation[]> {
   const { error, isHttpError, isRedirect, redirect } = await loadKit();
   const rand = rng(seed);

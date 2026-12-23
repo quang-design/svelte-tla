@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in svelte-tla 0.7.0.
+Instructions for coding agents in svelte-tla 0.8.0.
 
 ## Runtime
 
@@ -31,22 +31,24 @@ bun src/cli.ts --skill-path
 
 ## Exhaustive audit (apps under test)
 
-1. **Layer 1:** `svelte-tla verify --repo . --json` — modeled Svelte 5 / Kit / `{@attach}` hazards with runtime confirmation. Report only `CONFIRMED_BUG`.
+1. **Layer 1:** `svelte-tla verify --repo . --json` — lifecycle async-after-teardown (`$effect` / `{@attach}` / `onMount`, including helper hops), stale async writes over edits, plus other modeled hazards. Report only `CONFIRMED_BUG`.
 2. **Layer 2:** Inventory every stateful surface; model intended product invariants with [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -noTE`). Hardest flows first. No tautological invariants. Trace counterexamples to source, reproduce with a clean control, classify lifecycle vs app race, note `verify` detector gaps. Record modeled and skipped flows.
+
+Class vocabulary: [docs/reframe-async-classes.md](docs/reframe-async-classes.md).
 
 ## Architecture
 
-- `src/verify/` — discovery (scripts + template `{@attach}`), AST hazards, runtime confirmation, report
+- `src/verify/` — discovery (scripts + template `{@attach}`), AST hazards (callee walk), runtime confirmation, report
 - `src/harness/` — compile, mount, fuzz, Kit/Svelte probes
-- `models/` — 19 TLA+ families, `.cfg` bounds, mutants
-- `src/cli.ts` — CLI boundary (flag validation, exit codes)
+- `models/` — 20 TLA+ families, `.cfg` bounds, mutants
+- `src/cli.ts` — CLI boundary
 - `skills/svelte-tla/SKILL.md` — agent skill
 
 ## Invariants
 
 - Promote `CONFIRMED_BUG` only after real Svelte/Kit runtime reproduces the break, then a manual check of the user file. Static hits stay `NEEDS_RUNTIME_CHECK`.
 - Do not weaken an invariant to get a pass.
-- Never commit `evals/repos` or `evals/.cache`. Do not publish the unscoped npm name while it is an unrelated placeholder. Do not `bun add svelte-tla` / `npm install svelte-tla` from the public registry.
+- Never commit `evals/repos` or `evals/.cache`. Do not publish the unscoped npm name while it is an unrelated placeholder.
 - Reject Java / TLC / `tla2tools`; checker is everystate.
 
 ## Exit codes

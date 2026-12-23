@@ -425,9 +425,41 @@ function effectCallee(node: AstNode): boolean {
   return name === '$effect' || name === '$effect.pre';
 }
 
-function hasPromiseAsync(fn: AstNode): boolean {
-  let found = Boolean(fn.async);
+function walkWithCallees(
+  fn: AstNode,
+  program: AstNode,
+  visit: (node: AstNode) => void,
+  seen = new Set<AstNode>(),
+  depth = 0
+): void {
+  if (seen.has(fn) || depth > 8) return;
+  seen.add(fn);
   walkAst(fn, (node) => {
+    visit(node);
+    if (node.type === 'NewExpression' || node.type === 'CallExpression') {
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      for (const item of args) {
+        const arg = asNode(item);
+        if (!arg) continue;
+        if (FUNCTION_TYPES.has(arg.type)) walkWithCallees(arg, program, visit, seen, depth + 1);
+        else {
+          const resolved = functionFromArg(program, arg);
+          if (resolved) walkWithCallees(resolved, program, visit, seen, depth + 1);
+        }
+      }
+      const callee = asNode(node.callee);
+      const name = identName(callee);
+      if (name) {
+        const local = functionFromArg(program, callee);
+        if (local) walkWithCallees(local, program, visit, seen, depth + 1);
+      }
+    }
+  });
+}
+
+function hasPromiseAsync(fn: AstNode, program?: AstNode): boolean {
+  let found = Boolean(fn.async);
+  const visit = (node: AstNode) => {
     if (node.type === 'AwaitExpression') found = true;
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
@@ -438,24 +470,28 @@ function hasPromiseAsync(fn: AstNode): boolean {
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') found = true;
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'getUserMedia') found = true;
     if (node.type === 'NewExpression' && identName(asNode(node.callee)) === 'Promise') found = true;
-  });
+  };
+  if (program) walkWithCallees(fn, program, visit);
+  else walkAst(fn, visit);
   return found;
 }
 
-function hasTimerAsync(fn: AstNode): boolean {
+function hasTimerAsync(fn: AstNode, program?: AstNode): boolean {
   let found = false;
-  walkAst(fn, (node) => {
+  const visit = (node: AstNode) => {
     if (node.type !== 'CallExpression') return;
     const name = calleeName(asNode(node.callee));
     if (name === 'setTimeout' || name === 'setInterval' || name === 'requestAnimationFrame' || name === 'queueMicrotask') {
       found = true;
     }
-  });
+  };
+  if (program) walkWithCallees(fn, program, visit);
+  else walkAst(fn, visit);
   return found;
 }
 
-function hasAsyncWork(fn: AstNode): boolean {
-  return hasPromiseAsync(fn) || hasTimerAsync(fn);
+function hasAsyncWork(fn: AstNode, program?: AstNode): boolean {
+  return hasPromiseAsync(fn, program) || hasTimerAsync(fn, program);
 }
 
 function callsTimerCancel(node: AstNode): boolean {
@@ -478,10 +514,35 @@ function callsTimerCancel(node: AstNode): boolean {
   return found;
 }
 
+function cleanupGateWrites(fn: AstNode, program: AstNode): Set<string> {
+  const gates = new Set<string>();
+  for (const cleanup of cleanupFunctions(fn, program)) {
+    walkAst(cleanup, (node) => {
+      if (node.type !== 'AssignmentExpression') return;
+      const name = bindingName(asNode(node.left));
+      if (name && CANCEL_NAMES.test(name)) gates.add(name);
+    });
+  }
+  return gates;
+}
+
+function continuationReadsGates(fn: AstNode, program: AstNode, gates: Set<string>): boolean {
+  if (gates.size === 0) return false;
+  let hit = false;
+  walkWithCallees(fn, program, (node) => {
+    if (hit) return;
+    if (node.type !== 'Identifier' || typeof node.name !== 'string') return;
+    if (!gates.has(node.name)) return;
+    hit = true;
+  });
+  return hit;
+}
+
 function hasCancelGuard(fn: AstNode, program?: AstNode): boolean {
+  const scope = program ?? fn;
   const locals = localsDeclaredIn(fn);
   let found = false;
-  walkAst(fn, (node) => {
+  walkWithCallees(fn, scope, (node) => {
     if (
       node.type === 'Identifier' &&
       typeof node.name === 'string' &&
@@ -498,9 +559,11 @@ function hasCancelGuard(fn: AstNode, program?: AstNode): boolean {
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'aborted') found = true;
   });
   if (found) return true;
-  if (hasPromiseAsync(fn)) return false;
-  if (!hasTimerAsync(fn)) return false;
-  const cleanups = cleanupFunctions(fn, program ?? fn);
+  const gates = cleanupGateWrites(fn, scope);
+  if (gates.size > 0 && continuationReadsGates(fn, scope, gates)) return true;
+  if (hasPromiseAsync(fn, scope)) return false;
+  if (!hasTimerAsync(fn, scope)) return false;
+  const cleanups = cleanupFunctions(fn, scope);
   return cleanups.some((cleanup) => callsTimerCancel(cleanup));
 }
 
@@ -850,7 +913,7 @@ function detectEffectAsync(file: ParsedFile): HazardFinding[] {
       if (node.type !== 'CallExpression' || !effectCallee(node)) return;
       const args = Array.isArray(node.arguments) ? node.arguments : [];
       const fn = functionFromArg(program, asNode(args[0]));
-      if (!fn || !hasAsyncWork(fn) || hasCancelGuard(fn)) return;
+      if (!fn || !hasAsyncWork(fn, program) || hasCancelGuard(fn, program)) return;
       findings.push(
         finding(
           file,
@@ -868,11 +931,13 @@ function detectEffectAsync(file: ParsedFile): HazardFinding[] {
 function detectAttachAsync(file: ParsedFile): HazardFinding[] {
   if (!file.template) return [];
   const findings: HazardFinding[] = [];
+  const program = file.programs[0];
   walkAst(file.template, (node) => {
     if (node.type !== 'AttachTag') return;
     const expr = asNode(node.expression);
     const body = attachmentBody(file, expr);
-    if (!body || !hasAsyncWork(body) || hasCancelGuard(body)) return;
+    if (!body || !program) return;
+    if (!hasAsyncWork(body, program) || hasCancelGuard(body, program)) return;
     findings.push(
       finding(
         file,
@@ -883,6 +948,32 @@ function detectAttachAsync(file: ParsedFile): HazardFinding[] {
       )
     );
   });
+  return findings;
+}
+
+function detectOnMountAsync(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const locals = importedLocals(program, 'svelte', 'onMount');
+    locals.add('onMount');
+    walkAst(program, (node) => {
+      if (node.type !== 'CallExpression') return;
+      const name = calleeName(asNode(node.callee));
+      if (!name || !locals.has(name)) return;
+      const args = Array.isArray(node.arguments) ? node.arguments : [];
+      const fn = functionFromArg(program, asNode(args[0]));
+      if (!fn || !hasAsyncWork(fn, program) || hasCancelGuard(fn, program)) return;
+      findings.push(
+        finding(
+          file,
+          node,
+          'onmount-async-no-cancel',
+          'svelte/src/index-client.js:91',
+          'onMount starts async work without a cancel or dispose gate on teardown'
+        )
+      );
+    });
+  }
   return findings;
 }
 
@@ -1314,6 +1405,134 @@ function detectDerivedSideEffect(file: ParsedFile): HazardFinding[] {
   return findings;
 }
 
+const EDIT_HANDLER = /^(on)?(text)?(change|input|edit|editingchange)$/i;
+const OWNERSHIP_NAME = /^(editing|isEditing|edit|token|gen|generation|seq|expandGen|requestId|version|alive|disposed|cancelled|canceled|stale|aborted)$/i;
+
+function templateBindNames(file: ParsedFile): Set<string> {
+  const names = new Set<string>();
+  if (!file.template) return names;
+  walkAst(file.template, (node) => {
+    if (node.type === 'BindDirective' || node.type === 'BindTag') {
+      const expr = asNode(node.expression) ?? asNode(node.value);
+      const name = identName(expr) ?? memberRootName(expr);
+      if (name) names.add(name);
+    }
+    if (node.type === 'Attribute' && typeof node.name === 'string' && node.name.startsWith('bind:')) {
+      const vals = Array.isArray(node.value) ? node.value : [];
+      for (const item of vals) {
+        const part = asNode(item);
+        const expr = part?.type === 'ExpressionTag' ? asNode(part.expression) : part;
+        const name = identName(expr) ?? memberRootName(expr);
+        if (name) names.add(name);
+      }
+    }
+  });
+  return names;
+}
+
+function syncEditWriters(program: AstNode, states: Set<string>): Set<string> {
+  const edited = new Set<string>();
+  walkAst(program, (node) => {
+    if (node.type !== 'VariableDeclarator' && node.type !== 'FunctionDeclaration') return;
+    let name: string | undefined;
+    let fn: AstNode | undefined;
+    if (node.type === 'FunctionDeclaration') {
+      name = identName(asNode(node.id));
+      fn = node;
+    } else {
+      name = identName(asNode(node.id));
+      const init = asNode(node.init);
+      if (init && FUNCTION_TYPES.has(init.type)) fn = init;
+    }
+    if (!name || !fn || fn.async) return;
+    if (!EDIT_HANDLER.test(name) && !/Change$/i.test(name)) return;
+    for (const state of states) {
+      if (writesName(fn, state)) edited.add(state);
+    }
+  });
+  return edited;
+}
+
+function awaitStarts(fn: AstNode): number[] {
+  const starts: number[] = [];
+  walkAst(fn, (node) => {
+    if (node.type === 'AwaitExpression') starts.push(node.start);
+    if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') starts.push(node.start);
+    if (node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (name === 'then' || name?.endsWith('.then')) starts.push(node.start);
+    }
+  });
+  return starts;
+}
+
+function hasOwnershipGuardAfter(fn: AstNode, after: number): boolean {
+  let hit = false;
+  walkAst(fn, (node) => {
+    if (hit || node.start < after) return;
+    if (node.type === 'Identifier' && typeof node.name === 'string' && OWNERSHIP_NAME.test(node.name)) {
+      hit = true;
+    }
+    if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'aborted') hit = true;
+    if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
+      const left = identName(asNode(node.left));
+      const right = identName(asNode(node.right));
+      if ((left && OWNERSHIP_NAME.test(left)) || (right && OWNERSHIP_NAME.test(right))) hit = true;
+    }
+  });
+  return hit;
+}
+
+function detectStaleAsyncWrite(file: ParsedFile): HazardFinding[] {
+  const findings: HazardFinding[] = [];
+  for (const program of file.programs) {
+    const { states } = collectBindings(program);
+    if (states.size === 0) continue;
+    const editable = new Set([...templateBindNames(file), ...syncEditWriters(program, states)]);
+    if (editable.size === 0) continue;
+    const candidates: Array<{ fn: AstNode; site: AstNode }> = [];
+    walkAst(program, (node) => {
+      if (node.type === 'FunctionDeclaration' && node.async) {
+        candidates.push({ fn: node, site: node });
+        return;
+      }
+      if (node.type !== 'VariableDeclarator') return;
+      const init = asNode(node.init);
+      if (init && FUNCTION_TYPES.has(init.type) && (init.async || awaitStarts(init).length > 0)) {
+        candidates.push({ fn: init, site: node });
+      }
+    });
+    for (const { fn, site } of candidates) {
+      const awaits = awaitStarts(fn);
+      if (awaits.length === 0 && !fn.async) continue;
+      const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
+      for (const state of editable) {
+        if (!writesName(fn, state)) continue;
+        let writesAfter = false;
+        walkAst(fn, (part) => {
+          if (part.type !== 'AssignmentExpression' && part.type !== 'UpdateExpression') return;
+          if (part.start < after) return;
+          const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
+          if (targetNames(target).includes(state)) writesAfter = true;
+        });
+        if (!writesAfter) continue;
+        if (hasOwnershipGuardAfter(fn, after)) continue;
+        findings.push(
+          finding(
+            file,
+            site,
+            'stale-async-write',
+            'stale-async-write',
+            `async handler writes editable $state ${state} after await without a generation or editing guard`
+          )
+        );
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
 export const DETECTORS: Detector[] = [
   { hazard: 'async-onmount-cleanup', contract: 'svelte/src/index-client.js:101', detect: detectAsyncOnMount },
   { hazard: 'effect-cycle', contract: 'effect', detect: detectEffectCycle },
@@ -1322,6 +1541,16 @@ export const DETECTORS: Detector[] = [
     hazard: 'attach-async-no-cancel',
     contract: 'svelte/src/internal/client/dom/elements/attachments.js:28',
     detect: detectAttachAsync
+  },
+  {
+    hazard: 'onmount-async-no-cancel',
+    contract: 'svelte/src/index-client.js:91',
+    detect: detectOnMountAsync
+  },
+  {
+    hazard: 'stale-async-write',
+    contract: 'stale-async-write',
+    detect: detectStaleAsyncWrite
   },
   { hazard: 'effect-cleanup-stale-ref', contract: 'effect', detect: detectCleanupStaleRef },
   { hazard: 'create-subscriber-lifecycle', contract: 'create-subscriber', detect: detectCreateSubscriber },

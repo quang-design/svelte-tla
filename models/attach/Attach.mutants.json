@@ -6,8 +6,8 @@
   },
   {
     "invariant": "CleanSeesN",
-    "find": "/\\ lastN' = n\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>",
-    "replace": "/\\ lastN' = 0\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>"
+    "find": "/\\ lastN' = n\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>",
+    "replace": "/\\ lastN' = 0\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>"
   },
   {
     "invariant": "LiveCleans",
@@ -16,8 +16,8 @@
   },
   {
     "invariant": "DestroyCleans",
-    "find": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
-    "replace": "/\\ cleans' = cleans\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
+    "find": "/\\ cleans' = cleans + 1\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
+    "replace": "/\\ cleans' = cleans\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
   },
   {
     "invariant": "NoLateAfterDestroy",
@@ -26,7 +26,7 @@
   },
   {
     "invariant": "UnmountCancelsInflight",
-    "find": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
-    "replace": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = FALSE\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
+    "find": "/\\ cleans' = cleans + 1\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
+    "replace": "/\\ cleans' = cleans + 1\n  /\\ viaHelper' = FALSE\n  /\\ cancelled' = FALSE\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
   }
 ]

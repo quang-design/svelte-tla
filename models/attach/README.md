@@ -1,6 +1,6 @@
 # attach
 
-Bounded model of `{@attach}` and `createAttachmentKey`.
+Bounded model of `{@attach}` (and the shared lifecycle-async contract for `$effect` / `onMount`).
 
 Checked at `MaxN=1`, `MaxRuns=2`.
 
@@ -10,14 +10,15 @@ Checked at `MaxN=1`, `MaxRuns=2`.
 - `svelte/src/internal/client/dom/elements/attachments.js:12` `attach`
 - `svelte/src/internal/client/dom/elements/attachments.js:19` attachment factory runs in `managed`
 - `svelte/src/internal/client/dom/elements/attachments.js:28` the attachment body runs in an `effect`
-- `svelte/src/internal/client/index.js:1` `createAttachmentKey` as `attachment`
-- Docs: https://svelte.dev/docs/svelte/@attach and https://svelte.dev/docs/svelte/svelte-attachments
+- Docs: https://svelte.dev/docs/svelte/@attach and https://svelte.dev/docs/svelte/$effect
 
-An attachment runs when the element mounts (inside an effect). A reactive read inside the attachment reruns it after cleanup. Unmount runs the last cleanup. Async work (`fetch`, timers, animation frames, promises) started in the attachment must cancel or gate on that cleanup; otherwise a late continuation can run after teardown (`NoLateAfterDestroy`).
+## Helper hop
 
-## Implied, pruned from `.cfg`
+`CallHelper` then `StartAsyncViaHelper` models async work that never appears in the attachment AST itself (observer callback → sibling `play()` → `Promise.then` → `setTimeout`). A body-only syntax scan misses that path; the model does not.
 
-- `MountRunsOnce` follows from `LiveCleans` and `CleanSeesN`.
+## Weak cleanup counterexample
+
+Mutating `Unmount` so it leaves `cancelled = FALSE` while `inflight` (timer/observer disconnect only) lets `ResolveAsync` bump `late` after destroy. That violates `NoLateAfterDestroy` / `UnmountCancelsInflight`. Detector rule: promise async via helpers needs a dispose gate written in cleanup and read in the continuation, not only `clearTimeout` / `disconnect`.
 
 ## Invariants
 

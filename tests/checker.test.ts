@@ -16,6 +16,7 @@ describe('checker', () => {
       'on-destroy',
       'context',
       'attach',
+      'stale-async-write',
       'reactive-builtins',
       'module-state',
       'ssr',

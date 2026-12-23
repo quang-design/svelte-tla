@@ -297,6 +297,128 @@ describe('verifyRepo', () => {
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
+  it('flags {@attach} async work reached only through a helper', async () => {
+    const root = fixture({
+      'src/HelperAttach.svelte': `<script>
+  let visible = false;
+  let loopTimer;
+  function play() {
+    Promise.resolve().then(() => {
+      if (visible) loopTimer = setTimeout(play, 5);
+    });
+  }
+  function autoplay(el) {
+    const observer = new IntersectionObserver((entries) => {
+      visible = entries[0].isIntersecting;
+      if (visible) play();
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      clearTimeout(loopTimer);
+    };
+  }
+</script>
+<div {@attach autoplay}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('rules out {@attach} helper async that sets a dispose gate on teardown', async () => {
+    const root = fixture({
+      'src/HelperSafe.svelte': `<script>
+  let visible = false;
+  let disposed = false;
+  let loopTimer;
+  function play() {
+    if (disposed) return;
+    Promise.resolve().then(() => {
+      if (disposed || !visible) return;
+      loopTimer = setTimeout(play, 5);
+    });
+  }
+  function autoplay(el) {
+    disposed = false;
+    const observer = new IntersectionObserver((entries) => {
+      if (disposed) return;
+      visible = entries[0].isIntersecting;
+      if (visible) play();
+    });
+    observer.observe(el);
+    return () => {
+      disposed = true;
+      visible = false;
+      observer.disconnect();
+      clearTimeout(loopTimer);
+    };
+  }
+</script>
+<div {@attach autoplay}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('confirms a late async write over an editable $state', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  const onTextChange = (next) => {
+    text = next;
+  };
+  const onWordClick = async () => {
+    const snap = text;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text = data.t ?? snap;
+  };
+</script>
+<button onclick={() => onWordClick()}>go</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('rules out a late async write guarded by generation and editing', async () => {
+    const root = fixture({
+      'src/ExpandSafe.svelte': `<script>
+  let text = \$state('hi');
+  let editing = false;
+  let expandGen = 0;
+  const onTextChange = (next) => {
+    text = next;
+  };
+  const onEditingChange = (next) => {
+    editing = next;
+    expandGen += 1;
+  };
+  const onWordClick = async () => {
+    if (editing) return;
+    const token = ++expandGen;
+    const snap = text;
+    const res = await fetch('/expand');
+    if (token !== expandGen || editing) return;
+    const data = await res.json();
+    if (token !== expandGen || editing) return;
+    text = data.t ?? snap;
+  };
+</script>
+<button onclick={() => onWordClick()}>go</button>
+<button onclick={() => onEditingChange(true)}>start-edit</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'stale-async-write')).toHaveLength(0);
+  });
+
   it('does not confirm a carousel-like live-ref cleanup', async () => {
     const root = fixture({
       'src/Carousel.svelte': `<script>

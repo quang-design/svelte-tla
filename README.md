@@ -13,7 +13,7 @@ Agent docs: [llms.txt](llms.txt) ([llmstxt.org](https://llmstxt.org/)), [AGENTS.
 
 ```
 Read skills/svelte-tla/SKILL.md.
-Layer 1: svelte-tla verify --repo . --json. Treat only CONFIRMED_BUG as a real Svelte/Kit lifecycle bug.
+Layer 1: svelte-tla verify --repo . --json. Treat only CONFIRMED_BUG as a real bug (lifecycle async-after-teardown incl. helper hops; stale async writes over edits; other modeled hazards).
 Layer 2: inventory every stateful surface; model intended product invariants with tla-ts (bun x tla <model>.tla.ts -noTE; no tautologies). Hardest flows first. Trace counterexamples to source, discard models, reproduce survivors with a clean control. Classify lifecycle vs app race; note verify detector gaps. Record every flow modeled or skipped with justification.
 ```
 
@@ -26,16 +26,16 @@ On exit 1, paste the counterexample (family, seed, observations) before changing
 
 ## Install
 
-This checkout documents `0.7.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
+This checkout documents `0.8.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.7.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.8.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.7.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.8.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
@@ -73,7 +73,7 @@ svelte-tla conformance --svelte-path ../svelte/packages/svelte --only effect --s
 SVELTE_TLA_SVELTE_PATH=../svelte/packages/svelte svelte-tla conformance --seed 1
 ```
 
-Prints the resolved Svelte path + `package.json` version, runs the 19 model checks and seedable fuzz traces, and exits `1` with a minimal counterexample on a runtime regression. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH` binds Kit the same way. Default (no path) uses pinned `svelte@5.59.2`.
+Prints the resolved Svelte path + `package.json` version, runs the 20 model checks and seedable fuzz traces, and exits `1` with a minimal counterexample on a runtime regression. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH` binds Kit the same way. Default (no path) uses pinned `svelte@5.59.2`.
 
 `verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
 
@@ -81,7 +81,7 @@ Verdicts: `CONFIRMED_BUG` (runtime-proven only), `NEEDS_RUNTIME_CHECK`, `FALSE_P
 
 ## Coverage at a glance
 
-19 model families: six core reactivity families, eight additional Svelte 5 families (`state-raw`, `props`, `on-destroy`, `context`, `attach`, `reactive-builtins`, `module-state`, `ssr`), and five SvelteKit families (`kit-load`, `kit-ssr-isolation`, `kit-navigate`, `kit-forms`, `kit-control-flow`).
+20 model families: core reactivity, Svelte 5 extras (`state-raw`, `props`, `on-destroy`, `context`, `attach`, `stale-async-write`, `reactive-builtins`, `module-state`, `ssr`), and five SvelteKit families. Async class reframe: [docs/reframe-async-classes.md](docs/reframe-async-classes.md).
 
 Out of scope: async runes / experimental Async Svelte, transitions, Remote Functions, and full Kit adapter hosting.
 
