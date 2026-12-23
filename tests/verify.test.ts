@@ -2503,4 +2503,44 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('does not flag a load whose later var redeclaration replaces the cache writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  var api = { apply() {} };
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('flags a load whose later var redeclaration writes the cache', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  var api = { apply() {} };
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });

@@ -1181,7 +1181,7 @@ function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBindi
         const scope = blocks[blocks.length - 1] ?? fn;
         if (scope === fn || containsPos(scope, at)) {
           const depth = blocks.length;
-          if (!best || depth > best.depth) best = { depth, binding: { kind: 'function', node } };
+          if (!best || depth >= best.depth) best = { depth, binding: { kind: 'function', node } };
         }
       }
       return;
@@ -1214,7 +1214,7 @@ function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBindi
               ? { kind: 'function', node: init }
               : { kind: 'opaque' };
         const depth = declKind === 'var' ? 0 : nextBlocks.length;
-        if (!best || depth > best.depth) best = { depth, binding };
+        if (!best || depth >= best.depth) best = { depth, binding };
       }
     }
     for (const [key, value] of Object.entries(node)) {
