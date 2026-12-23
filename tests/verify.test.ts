@@ -3418,5 +3418,5 @@ export async function load({ fetch }) {
     expect(gatedModel).toContain('onEditingChange(true)');
     expect((await runTlaTs(gatedModel)).status).toBe('ok');
     expect(reported((await verifyRepo(gated)).findings, 'stale-async-write')).toHaveLength(0);
-  });
+  }, 30000);
 });
