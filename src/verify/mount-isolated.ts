@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { ensureDom, loadSvelte } from '../harness/runtime.ts';
 import { createCompiler } from '../eval/compile-repo.ts';
 import { resolvePackageFile } from '../models.ts';
-import { deepProps, isMissingPropError } from './deep-props.ts';
+import { writeContextShim } from './context-shim.ts';
+import { deepProps, fallbackContextMap, isMissingPropError } from './deep-props.ts';
 
 type IsolatedResult = {
   ok: boolean;
@@ -48,6 +49,11 @@ export function __subscriberProbe() {
   return { starts, stops };
 }
 export const MediaQuery = actual.MediaQuery;
+export const SvelteDate = actual.SvelteDate;
+export const SvelteSet = actual.SvelteSet;
+export const SvelteMap = actual.SvelteMap;
+export const SvelteURL = actual.SvelteURL;
+export const SvelteURLSearchParams = actual.SvelteURLSearchParams;
 export const createSubscriberProbe = __subscriberProbe;
 `
   );
@@ -173,17 +179,27 @@ async function executeModule(repo: string, file: string): Promise<IsolatedResult
 
 async function mountComponent(repo: string, file: string): Promise<IsolatedResult> {
   await ensureDom();
-  const { mount, unmount, flushSync } = await loadSvelte();
+  await loadSvelte();
+  const shimHref = writeContextShim();
+  const { mount, unmount, flushSync } = (await import(shimHref)) as {
+    mount: typeof import('svelte').mount;
+    unmount: typeof import('svelte').unmount;
+    flushSync: typeof import('svelte').flushSync;
+  };
   const target = document.createElement('div');
   document.body.appendChild(target);
   try {
-    const href = createCompiler(repo).emit(file);
+    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file);
     const mod = (await import(href)) as { default: unknown };
     const attempts: Record<string, unknown>[] = [{}, deepProps()];
     let lastError: unknown;
     for (const props of attempts) {
       try {
-        const instance = mount(mod.default as never, { target, props: props as never });
+        const instance = mount(mod.default as never, {
+          target,
+          props: props as never,
+          context: fallbackContextMap() as never
+        });
         flushSync();
         await Promise.resolve();
         flushSync();

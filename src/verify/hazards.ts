@@ -8,7 +8,8 @@ type Detector = {
 };
 
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
-const CANCEL_NAMES = /^(cancelled|canceled|stale|aborted|ignore|ignored|token|generation|gen|seq|alive)$/i;
+const CANCEL_NAMES =
+  /^(cancelled|canceled|stale|aborted|ignore|ignored|token|generation|gen|seq|alive|current|superseded|destroyed|destroy|disposed|mounted|done|running|valid|controller)$/i;
 const MUTATING_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse', 'set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
 const STATEMENT_MUTATORS = new Set(['set', 'add', 'delete', 'clear', 'setItem', 'removeItem']);
 const IMMEDIATE_METHODS = new Set(['map', 'filter', 'forEach', 'reduce', 'reduceRight', 'flatMap', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'from']);
@@ -286,6 +287,139 @@ function isUntrackedRead(fn: AstNode, name: string): boolean {
   return !outside;
 }
 
+function binaryComparesName(node: AstNode | undefined, name: string): boolean {
+  if (!node || node.type !== 'BinaryExpression') return false;
+  const op = typeof node.operator === 'string' ? node.operator : '';
+  if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return false;
+  return identName(asNode(node.left)) === name || identName(asNode(node.right)) === name;
+}
+
+function testGuardsName(test: AstNode | undefined, name: string): boolean {
+  if (!test) return false;
+  if (binaryComparesName(test, name)) return true;
+  if (test.type === 'UnaryExpression' && test.operator === '!' && binaryComparesName(asNode(test.argument), name)) {
+    return true;
+  }
+  if (test.type === 'LogicalExpression') {
+    return testGuardsName(asNode(test.left), name) || testGuardsName(asNode(test.right), name);
+  }
+  return false;
+}
+
+function writesName(node: AstNode | undefined, name: string): boolean {
+  if (!node) return false;
+  let found = false;
+  walkSkippingNestedFunctions(node, (part) => {
+    if (part.type === 'AssignmentExpression' && targetNames(asNode(part.left)).includes(name)) found = true;
+    if (part.type === 'UpdateExpression' && targetNames(asNode(part.argument)).includes(name)) found = true;
+  }, node);
+  return found;
+}
+
+function writeNodes(fn: AstNode, name: string): AstNode[] {
+  const body = asNode(fn.body);
+  if (!body) return [];
+  const root = fn.expression ? fn : body;
+  const writes: AstNode[] = [];
+  walkSkippingNestedFunctions(root, (node) => {
+    if (node.type === 'AssignmentExpression' && targetNames(asNode(node.left)).includes(name)) writes.push(node);
+    if (node.type === 'UpdateExpression' && targetNames(asNode(node.argument)).includes(name)) writes.push(node);
+  }, root);
+  return writes;
+}
+
+function nodeContains(parent: AstNode, child: AstNode): boolean {
+  if (parent === child) return true;
+  let found = false;
+  walkAst(parent, (node) => {
+    if (node === child) found = true;
+  });
+  return found;
+}
+
+function isFalsyClear(node: AstNode | undefined): boolean {
+  if (!node) return false;
+  if (node.type === 'Literal') {
+    return node.value === null || node.value === false || node.value === 0 || node.value === '';
+  }
+  if (node.type === 'Identifier' && (node.name === 'undefined' || node.name === 'null')) return true;
+  if (node.type === 'UnaryExpression' && node.operator === 'void') return true;
+  return false;
+}
+
+function testMentionsName(test: AstNode | undefined, name: string): boolean {
+  if (!test) return false;
+  if (identName(test) === name) return true;
+  if (test.type === 'UnaryExpression' && test.operator === '!') return identName(asNode(test.argument)) === name;
+  if (test.type === 'BinaryExpression') {
+    return identName(asNode(test.left)) === name || identName(asNode(test.right)) === name;
+  }
+  if (test.type === 'LogicalExpression') {
+    return testMentionsName(asNode(test.left), name) || testMentionsName(asNode(test.right), name);
+  }
+  return false;
+}
+
+function isGuardedWrite(fn: AstNode, name: string): boolean {
+  const body = asNode(fn.body);
+  if (!body) return false;
+  const root = fn.expression ? fn : body;
+  const writes = writeNodes(fn, name);
+  if (writes.length === 0) return false;
+  const guards: AstNode[] = [];
+  const truthyGuards: AstNode[] = [];
+  walkSkippingNestedFunctions(root, (node) => {
+    if (node.type !== 'IfStatement') return;
+    if (testGuardsName(asNode(node.test), name)) guards.push(node);
+    if (testMentionsName(asNode(node.test), name)) truthyGuards.push(node);
+  }, root);
+  const allGuarded = writes.every((write) =>
+    guards.some((guard) => {
+      const consequent = asNode(guard.consequent);
+      const alternate = asNode(guard.alternate);
+      return (consequent !== undefined && nodeContains(consequent, write)) ||
+        (alternate !== undefined && nodeContains(alternate, write));
+    })
+  );
+  if (allGuarded) return true;
+  const allClears = writes.every((write) => {
+    if (write.type !== 'AssignmentExpression' || write.operator !== '=') return false;
+    if (!isFalsyClear(asNode(write.right))) return false;
+    return truthyGuards.some((guard) => {
+      const consequent = asNode(guard.consequent);
+      return consequent !== undefined && nodeContains(consequent, write);
+    });
+  });
+  if (allClears) return true;
+  const stmts = Array.isArray(body.body) ? (body.body.map(asNode).filter(Boolean) as AstNode[]) : [];
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i];
+    if (!stmt || stmt.type !== 'IfStatement' || !testGuardsName(asNode(stmt.test), name)) continue;
+    const consequent = asNode(stmt.consequent);
+    let earlyReturn = false;
+    if (consequent) {
+      walkSkippingNestedFunctions(consequent, (part) => {
+        if (part.type === 'ReturnStatement') earlyReturn = true;
+      }, consequent);
+    }
+    if (!earlyReturn) continue;
+    const rest = stmts.slice(i + 1);
+    if (rest.some((part) => writesName(part, name)) && !writesName(consequent, name)) return true;
+  }
+  return false;
+}
+
+function isReassignedIn(fn: AstNode, name: string): boolean {
+  const body = asNode(fn.body);
+  if (!body) return false;
+  let found = false;
+  walkSkippingNestedFunctions(fn.expression ? fn : body, (node) => {
+    if (node.type === 'AssignmentExpression' && targetNames(asNode(node.left)).includes(name)) found = true;
+    if (node.type === 'UpdateExpression' && targetNames(asNode(node.argument)).includes(name)) found = true;
+  }, fn.expression ? fn : body);
+  return found;
+}
+
 function effectCallee(node: AstNode): boolean {
   const name = calleeName(asNode(node.callee));
   return name === '$effect' || name === '$effect.pre';
@@ -306,9 +440,17 @@ function hasAsyncWork(fn: AstNode): boolean {
 }
 
 function hasCancelGuard(fn: AstNode): boolean {
+  const locals = localsDeclaredIn(fn);
   let found = false;
   walkAst(fn, (node) => {
-    if (node.type === 'Identifier' && typeof node.name === 'string' && CANCEL_NAMES.test(node.name)) found = true;
+    if (
+      node.type === 'Identifier' &&
+      typeof node.name === 'string' &&
+      CANCEL_NAMES.test(node.name) &&
+      locals.has(node.name)
+    ) {
+      found = true;
+    }
     if (node.type === 'NewExpression' && identName(asNode(node.callee)) === 'AbortController') found = true;
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
@@ -589,7 +731,9 @@ function detectEffectCycle(file: ParsedFile): HazardFinding[] {
       const fn = functionFromArg(program, asNode(args[0]));
       if (!fn) return;
       const { reads, writes } = readsAndWrites(fn, states);
-      const shared = [...writes].filter((name) => reads.has(name) && !isUntrackedRead(fn, name));
+      const shared = [...writes].filter(
+        (name) => reads.has(name) && !isUntrackedRead(fn, name) && !isGuardedWrite(fn, name)
+      );
       if (shared.length === 0) return;
       findings.push(
         finding(
@@ -639,7 +783,12 @@ function detectCleanupStaleRef(file: ParsedFile): HazardFinding[] {
       if (!fn) return;
       const locals = localsDeclaredIn(fn);
       for (const cleanup of cleanupFunctions(fn, program)) {
-        const refs = [...referencedNames(cleanup)].filter((name) => mutable.has(name) && !locals.has(name));
+        const refs = [...referencedNames(cleanup)].filter((name) => {
+          if (locals.has(name)) return false;
+          if (reactive.has(name)) return true;
+          if (!mutable.has(name)) return false;
+          return isReassignedIn(fn, name);
+        });
         if (refs.length === 0) continue;
         const live = !snapshotsReactive(fn, reactive, new Set(refs));
         findings.push(

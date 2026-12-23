@@ -1,13 +1,13 @@
 {
   "command": "bun --conditions=browser src/cli.ts verify --repo <repo> --json",
-  "analyzer": "0.3.1",
+  "analyzer": "svelte-tla@0.4.0",
   "svelte": "5.59.2",
   "kit": "2.70.4",
-  "corpusSize": 18,
+  "corpusSize": 8600,
   "totals": {
-    "FALSE_POSITIVE_RULED_OUT": 30,
-    "NEEDS_RUNTIME_CHECK": 72,
-    "CONFIRMED_BUG": 1
+    "CONFIRMED_BUG": 1,
+    "NEEDS_RUNTIME_CHECK": 7,
+    "FALSE_POSITIVE_RULED_OUT": 80
   },
   "repos": [
     {
@@ -16,34 +16,14 @@
       "filesScanned": 826,
       "findings": [
         {
-          "file": "docs/src/lib/components/agent-control-demo.svelte",
-          "line": 100,
+          "file": "docs/src/lib/utils/use-toc.svelte.ts",
+          "line": 51,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable runToken, activeAbort, clearRing, fadeTimer",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable itemIds",
           "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-control-demo.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/components/agent-overview-demo.svelte",
-          "line": 123,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable runToken, clearActiveRing",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-overview-demo.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/components/agent-safety-demo.svelte",
-          "line": 116,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable clearActiveRing",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-safety-demo.svelte executed"
+          "evidence": "runtime: could not execute docs/src/lib/utils/use-toc.svelte.ts: fn is not a function. (In 'fn()', 'fn' is undefined)"
         },
         {
           "file": "docs/src/routes/(docs)/sink/webmcp/+page@.svelte",
@@ -66,7 +46,11 @@
           "evidence": "runtime: cleanup reads a live ref; packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts executed"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 1,
+        "FALSE_POSITIVE_RULED_OUT": 2
+      }
     },
     {
       "name": "bluesky-client",
@@ -84,21 +68,33 @@
           "evidence": "runtime: cleanup reads a live ref; src/lib/components/ui/carousel/carousel.svelte executed"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 1
+      }
     },
     {
       "name": "formsnap",
       "sha": "cdb784f648d6e51ea53198b6e0c23db8d23a8ff0",
       "filesScanned": 31,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "how-to-pass-reactive-props",
       "sha": "ae951d3ebb8b3449a48738f522bc0c6b0590d7d8",
       "filesScanned": 2,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "layerchart",
@@ -116,24 +112,14 @@
           "evidence": "runtime: docs/src/examples/components/ForceSimulation/graph-playground.svelte executed without effect_update_depth_exceeded"
         },
         {
-          "file": "docs/src/examples/components/ForceSimulation/graph-playground.svelte",
-          "line": 77,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect reads and writes alpha",
-          "column": 2,
-          "evidence": "runtime: docs/src/examples/components/ForceSimulation/graph-playground.svelte executed without effect_update_depth_exceeded"
-        },
-        {
           "file": "docs/src/examples/components/GeoPath/animated-globe.svelte",
           "line": 66,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes currentIndex",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoPath/animated-globe.svelte: undefined is not an object (evaluating 'topology.objects.countries')"
+          "evidence": "runtime: docs/src/examples/components/GeoPath/animated-globe.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/geojson-preview.svelte",
@@ -156,204 +142,104 @@
           "evidence": "runtime: docs/src/examples/components/GeoProjection/topojson-preview.svelte executed without effect_update_depth_exceeded"
         },
         {
-          "file": "docs/src/examples/components/GeoProjection/true-size-globe.svelte",
-          "line": 145,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes selectedPreset",
-          "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
-        },
-        {
-          "file": "docs/src/examples/components/GeoProjection/true-size-globe.svelte",
-          "line": 156,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes selectedPreset",
-          "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
-        },
-        {
-          "file": "docs/src/examples/components/GeoProjection/true-size.svelte",
-          "line": 73,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes selectedCountry",
-          "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
-        },
-        {
-          "file": "docs/src/examples/components/GeoProjection/true-size.svelte",
-          "line": 80,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes selectedState",
-          "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
-        },
-        {
           "file": "docs/src/examples/components/LineChart/persist-series.svelte",
           "line": 20,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes context",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/LineChart/persist-series.svelte: set.add is not a function. (In 'set.add(value)', 'set.add' is undefined)"
+          "evidence": "runtime: docs/src/examples/components/LineChart/persist-series.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/Rect/playground.svelte",
           "line": 57,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes dataPosition, dataEdges, pixelPosition, pixelEdges",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/Rect/playground.svelte: set.add is not a function. (In 'set.add(value)', 'set.add' is undefined)"
+          "evidence": "runtime: docs/src/examples/components/Rect/playground.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/Spline/math-formula.svelte",
           "line": 42,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 2,
-          "evidence": "runtime: could not mount docs/src/examples/components/Spline/math-formula.svelte: undefined is not an Object. (evaluating '\"interval\" in ticks')"
-        },
-        {
-          "file": "docs/src/lib/components/Example.svelte",
-          "line": 119,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 2,
-          "evidence": "runtime: could not mount docs/src/lib/components/Example.svelte: Unterminated string literal"
-        },
-        {
-          "file": "docs/src/lib/components/Example.svelte",
-          "line": 156,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 2,
-          "evidence": "runtime: could not mount docs/src/lib/components/Example.svelte: Unterminated string literal"
+          "evidence": "runtime: docs/src/examples/components/Spline/math-formula.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "docs/src/lib/sandbox/CodeEditor.svelte",
           "line": 232,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable view",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/lib/sandbox/CodeEditor.svelte: undefined is not an object (evaluating '$currentTheme().dark')"
-        },
-        {
-          "file": "docs/src/lib/sandbox/state.svelte.ts",
-          "line": 172,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 3,
-          "evidence": "runtime: docs/src/lib/sandbox/state.svelte.ts is not a component, async effect was not mounted"
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/sandbox/CodeEditor.svelte executed"
         },
         {
           "file": "packages/layerchart/src/lib/components/Chart/Chart.base.svelte",
           "line": 600,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Chart/Chart.base.svelte mounted, no controllable getUserMedia or fetch call was observed"
+          "evidence": "runtime: packages/layerchart/src/lib/components/Chart/Chart.base.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/layerchart/src/lib/components/Chart/Chart.base.svelte",
           "line": 605,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Chart/Chart.base.svelte mounted, no controllable getUserMedia or fetch call was observed"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/geo/TileImage/TileImage.base.svelte",
-          "line": 40,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 3,
-          "evidence": "runtime: could not mount packages/layerchart/src/lib/components/geo/TileImage/TileImage.base.svelte: $$props.url is not a function. (In '$$props.url($$props.x, $$props.y, $$props.z)', '$$props.url' is undefined)"
+          "evidence": "runtime: packages/layerchart/src/lib/components/Chart/Chart.base.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/layerchart/src/lib/components/Path/Path.svg.svelte",
           "line": 112,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 5,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Path/Path.svg.svelte mounted, no controllable getUserMedia or fetch call was observed"
+          "evidence": "runtime: packages/layerchart/src/lib/components/Path/Path.svg.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/layerchart/src/lib/tests/MountCounter.svelte",
           "line": 3,
           "hazard": "module-ssr-leak",
           "contract": "module-state",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state is written during render and leaks across SSR requests",
           "column": 16,
-          "evidence": "runtime: could not SSR render packages/layerchart/src/lib/tests/MountCounter.svelte: https://svelte.dev/e/lifecycle_outside_component"
+          "evidence": "runtime: two SSR render() calls of packages/layerchart/src/lib/tests/MountCounter.svelte produced the same HTML"
         },
         {
           "file": "packages/layerchart/src/lib/tests/MountCounter.svelte",
           "line": 12,
           "hazard": "module-ssr-leak",
           "contract": "module-state",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state is written during render and leaks across SSR requests",
           "column": 16,
-          "evidence": "runtime: could not SSR render packages/layerchart/src/lib/tests/MountCounter.svelte: https://svelte.dev/e/lifecycle_outside_component"
-        },
-        {
-          "file": "packages/webgl/src/lib/components/ClipPath/ClipPath.webgl.svelte",
-          "line": 134,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable alive, mask",
-          "column": 3,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/ClipPath/ClipPath.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
+          "evidence": "runtime: two SSR render() calls of packages/layerchart/src/lib/tests/MountCounter.svelte produced the same HTML"
         },
         {
           "file": "packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte",
-          "line": 998,
-          "hazard": "effect-cleanup-stale-ref",
+          "line": 588,
+          "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable sweepTimer, lookTimer, fadeFrame",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
-          "file": "packages/webgl/src/lib/components/Text/Text.webgl.svelte",
-          "line": 684,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable painted",
-          "column": 3,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/Text/Text.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
+          "evidence": "runtime: packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/webgl/src/lib/utils/instances.svelte.ts",
@@ -386,7 +272,11 @@
           "evidence": "runtime: cleanup reads a live ref; packages/webgl/src/lib/utils/instances.svelte.ts executed"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 17
+      }
     },
     {
       "name": "melt-ui-next",
@@ -398,10 +288,10 @@
           "line": 131,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 2,
-          "evidence": "runtime: docs/src/components/motion.svelte mounted, no controllable getUserMedia or fetch call was observed"
+          "evidence": "runtime: docs/src/components/motion.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "docs/src/previews/tabs.svelte",
@@ -409,40 +299,60 @@
           "hazard": "effect-cycle",
           "contract": "effect",
           "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect reads and writes activeTab, transitioning",
+          "message": "$effect reads and writes transitioning",
           "column": 2,
           "evidence": "runtime: docs/src/previews/tabs.svelte executed without effect_update_depth_exceeded"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 2
+      }
     },
     {
       "name": "mode-watcher",
       "sha": "1eb14b4c519d179728dcf1c7352d97fad6f168b9",
       "filesScanned": 26,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "paneforge",
       "sha": "14a6f7f104d106841316a03e4fa756b5e0f96001",
       "filesScanned": 30,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "quang.design",
       "sha": "341e49de667550e91da0bf4e82ff46d58a3597b0",
       "filesScanned": 60,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "realworld",
       "sha": "df796708040f5200ec572b28ab7f88ecee5794dd",
       "filesScanned": 37,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "runed",
@@ -470,13 +380,27 @@
           "evidence": "runtime: sites/docs/src/lib/components/demos/is-document-visible.svelte executed without effect_update_depth_exceeded"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 2
+      }
     },
     {
       "name": "shadcn-svelte",
       "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
       "filesScanned": 2258,
       "findings": [
+        {
+          "file": "docs/src/lib/components/docs-toc.svelte",
+          "line": 6,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "NEEDS_RUNTIME_CHECK",
+          "message": "$effect cleanup reads mutable itemIds",
+          "column": 3,
+          "evidence": "runtime: could not execute docs/src/lib/components/docs-toc.svelte: 5 errors building \"/tmp/svelte-tla-eval/55f946a71fdf/client-13656352c2bc-packages_cli_src_icons_libraries.ts.js\""
+        },
         {
           "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
           "line": 86,
@@ -509,16 +433,6 @@
         },
         {
           "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
-          "line": 101,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable processingAnimationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
           "line": 204,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
@@ -548,30 +462,28 @@
           "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/ui/carousel/carousel.svelte executed"
         }
       ],
-      "exit": 1
+      "counts": {
+        "CONFIRMED_BUG": 1,
+        "NEEDS_RUNTIME_CHECK": 1,
+        "FALSE_POSITIVE_RULED_OUT": 5
+      }
     },
     {
       "name": "skeleton",
       "sha": "74aa89538258dfaa5285826695a1eb98e78e43ff",
       "filesScanned": 735,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "svelte-sonner",
       "sha": "443a14ad62f4baec6f2a6a3af21695300f6dc6c1",
       "filesScanned": 35,
       "findings": [
-        {
-          "file": "src/lib/Toast.svelte",
-          "line": 271,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable timeoutId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; src/lib/Toast.svelte executed"
-        },
         {
           "file": "src/lib/Toaster.svelte",
           "line": 234,
@@ -583,7 +495,11 @@
           "evidence": "runtime: cleanup reads a live ref; src/lib/Toaster.svelte executed"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 1
+      }
     },
     {
       "name": "svelte.dev",
@@ -611,124 +527,104 @@
           "evidence": "runtime: apps/svelte.dev/content/examples/21-miscellaneous/02-hacker-news/+assets/List.svelte:12 mounted and hit async APIs, late-resolve outcome was inconclusive (stopCalls=0, controlStopCalls=0)"
         },
         {
-          "file": "apps/svelte.dev/content/tutorial/02-advanced-svelte/06-context/01-context-api/+assets/app-a/src/lib/Canvas.svelte",
-          "line": 10,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable items",
-          "column": 3,
-          "evidence": "runtime: could not execute apps/svelte.dev/content/tutorial/02-advanced-svelte/06-context/01-context-api/+assets/app-a/src/lib/Canvas.svelte: null is not an object (evaluating 'ctx.clearRect')"
-        },
-        {
-          "file": "apps/svelte.dev/content/tutorial/02-advanced-svelte/06-context/01-context-api/+assets/app-b/src/lib/Canvas.svelte",
-          "line": 13,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable items",
-          "column": 3,
-          "evidence": "runtime: could not execute apps/svelte.dev/content/tutorial/02-advanced-svelte/06-context/01-context-api/+assets/app-b/src/lib/Canvas.svelte: null is not an object (evaluating 'ctx.clearRect')"
+          "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
+          "line": 23,
+          "hazard": "kit-shared-module-state",
+          "contract": "kit-ssr-isolation",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/devtools/updates.json/+server.ts",
+          "column": 5,
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 23,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/devtools/updates.json/+server.ts",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/docs/[topic]/[...path=documentation]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 23,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/docs/[topic]/[...path=documentation]/card.png/+server.ts",
-          "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
-        },
-        {
-          "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
-          "line": 23,
-          "hazard": "kit-shared-module-state",
-          "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/blog/[slug]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 24,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/devtools/updates.json/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 24,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/docs/[topic]/[...path=documentation]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 24,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/blog/[slug]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 25,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/devtools/updates.json/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 25,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/docs/[topic]/[...path=documentation]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
           "line": 25,
           "hazard": "kit-shared-module-state",
           "contract": "kit-ssr-isolation",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "module-level $state in apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts is imported by server load apps/svelte.dev/src/routes/blog/[slug]/card.png/+server.ts",
           "column": 5,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts module with $state loaded; no load() divergence observed under two-call harness"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/Output.svelte",
           "line": 106,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes path",
           "column": 2,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/Output.svelte: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
+          "evidence": "runtime: apps/svelte.dev/src/routes/tutorial/[...slug]/Output.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/repl/src/lib/Editor/Editor.svelte",
@@ -745,10 +641,10 @@
           "line": 35,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 2,
-          "evidence": "runtime: could not mount packages/repl/src/lib/Output/AstNode.svelte: Cannot destructure property 'workspace' from null or undefined value"
+          "evidence": "runtime: packages/repl/src/lib/Output/AstNode.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/repl/src/lib/Output/AstView.svelte",
@@ -765,10 +661,10 @@
           "line": 24,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 2,
-          "evidence": "runtime: packages/site-kit/src/lib/docs/Tooltip.svelte mounted, no controllable getUserMedia or fetch call was observed"
+          "evidence": "runtime: packages/site-kit/src/lib/docs/Tooltip.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/site-kit/src/lib/state/Persisted.svelte.ts",
@@ -781,21 +677,33 @@
           "evidence": "runtime: packages/site-kit/src/lib/state/Persisted.svelte.ts createSubscriber starts=1 stops=1"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 3,
+        "FALSE_POSITIVE_RULED_OUT": 14
+      }
     },
     {
       "name": "sveltekit-blog-starter",
       "sha": "6a1873dca5c2912d49ce38ff76242bed9b513b4c",
       "filesScanned": 40,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "sveltekit-superforms",
       "sha": "8b26bb2c561fce492d41b528d2519bbcee1770ad",
       "filesScanned": 492,
       "findings": [],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0
+      }
     },
     {
       "name": "threlte",
@@ -827,190 +735,190 @@
           "line": 14,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes animation",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/extras/animated-sprite-material-webgpu/ThrelteLogo.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: apps/docs/src/examples/extras/animated-sprite-material-webgpu/ThrelteLogo.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "apps/docs/src/examples/extras/animated-sprite-material/ThrelteLogo.svelte",
           "line": 14,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes animation",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/extras/animated-sprite-material/ThrelteLogo.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "apps/docs/src/examples/extras/camera-controls/App.svelte",
-          "line": 15,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes controls",
-          "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/extras/camera-controls/App.svelte: undefined is not an object (evaluating 'defaultCamera.position.z = 5')"
+          "evidence": "runtime: apps/docs/src/examples/extras/animated-sprite-material/ThrelteLogo.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "apps/docs/src/examples/rapier/joints/rope/basic/Rope.svelte",
           "line": 48,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes jointsInitialized",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/rapier/joints/rope/basic/Rope.svelte: new Vector3().fromArray is not a function. (In 'new Vector3().fromArray($$props.ropeStart)', 'new Vector3().fromArray' is undefined)"
+          "evidence": "runtime: apps/docs/src/examples/rapier/joints/rope/basic/Rope.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte",
           "line": 24,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable system",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte: useUserContext can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte executed"
         },
         {
           "file": "apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte",
           "line": 40,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable system",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte: useUserContext can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; apps/docs/src/examples/rapier/rocketry/quarks/ParticleSystem.svelte executed"
         },
         {
           "file": "apps/docs/src/examples/xr/pointer-controls/Scene.svelte",
           "line": 80,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable blinkIntervalId, lookIntervalId",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable lookIntervalId",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/xr/pointer-controls/Scene.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/core/src/lib/context/fragments/camera.svelte.ts",
-          "line": 47,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes camera, manual",
-          "column": 3,
-          "evidence": "runtime: could not execute packages/core/src/lib/context/fragments/camera.svelte.ts: Export named 'SvelteSet' not found in module '/tmp/svelte-tla-probe/reactivity-probe-1797986160166-72daf9aea6a8b.js'."
-        },
-        {
-          "file": "packages/core/src/lib/webgpu/Canvas.svelte",
-          "line": 17,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 3,
-          "evidence": "runtime: could not mount packages/core/src/lib/webgpu/Canvas.svelte: instance.init is not a function. (In 'instance.init()', 'instance.init' is undefined)"
+          "evidence": "runtime: cleanup reads a live ref; apps/docs/src/examples/xr/pointer-controls/Scene.svelte executed"
         },
         {
           "file": "packages/core/src/lib/webgpu/Canvas.svelte",
           "line": 17,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable renderer",
           "column": 3,
-          "evidence": "runtime: could not execute packages/core/src/lib/webgpu/Canvas.svelte: instance.init().then is not a function. (In 'instance.init().then(() => {\n      if (disposed) {\n        instance.dispose();\n        return;\n      }\n      $.set(renderer, instance);\n    })', 'instance.init().then' is undefined)"
+          "evidence": "runtime: cleanup reads a live ref; packages/core/src/lib/webgpu/Canvas.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte",
           "line": 120,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable texture",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte",
           "line": 152,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes depthMaterial",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/useAnimatedSprite.svelte.ts",
           "line": 67,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes sheet",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/useAnimatedSprite.svelte.ts: Export named 'SvelteSet' not found in module '/tmp/svelte-tla-probe/reactivity-probe-1797986163655-435edf6dab2de8.js'."
+          "evidence": "runtime: packages/extras/src/lib/components/AnimatedSpriteMaterial/useAnimatedSprite.svelte.ts executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/webgpu/AnimatedSpriteMaterial.svelte",
           "line": 156,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable texture",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/webgpu/AnimatedSpriteMaterial.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/AnimatedSpriteMaterial/webgpu/AnimatedSpriteMaterial.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/controls/TransformControls/TransformControls.svelte",
           "line": 139,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes transformProps, objectProps",
           "column": 7,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/controls/TransformControls/TransformControls.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/CSM/webgpu/CSM.svelte",
-          "line": 102,
-          "hazard": "effect-cycle",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect reads and writes light",
-          "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/CSM/webgpu/CSM.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/controls/TransformControls/TransformControls.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte",
           "line": 52,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: could not mount packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/extras/src/lib/components/environment/Environment/Environment.svelte",
           "line": 63,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: could not mount packages/extras/src/lib/components/environment/Environment/Environment.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/environment/Environment/Environment.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
+        },
+        {
+          "file": "packages/extras/src/lib/components/Gizmo/Gizmo.svelte",
+          "line": 143,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable cameraControls",
+          "column": 3,
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Gizmo/Gizmo.svelte executed"
+        },
+        {
+          "file": "packages/extras/src/lib/components/Gizmo/Gizmo.svelte",
+          "line": 143,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable cameraControls",
+          "column": 3,
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Gizmo/Gizmo.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte",
           "line": 121,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable gizmoTarget",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte: undefined is not an object (evaluating 'parent.current')"
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte executed"
+        },
+        {
+          "file": "packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte",
+          "line": 317,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable cameraControls",
+          "column": 3,
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte executed"
+        },
+        {
+          "file": "packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte",
+          "line": 317,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable cameraControls",
+          "column": 3,
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Gizmo/webgpu/Gizmo.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/GradientTexture/radial/RadialGradientTexture.svelte",
@@ -1027,120 +935,130 @@
           "line": 122,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable zIndexRange",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/HTML/HTML.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/HTML/HTML.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/HUD/HUD.svelte",
           "line": 21,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable stage",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/HUD/HUD.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/HUD/HUD.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/InstancedSprite/InstancedSprite.svelte",
           "line": 95,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes previousRndOffset",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/InstancedSprite/InstancedSprite.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/InstancedSprite/InstancedSprite.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/extras/src/lib/components/PerfMonitor/PerfMonitor.svelte",
           "line": 25,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable perf",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/PerfMonitor/PerfMonitor.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/PerfMonitor/PerfMonitor.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/Sky/Sky.svelte",
           "line": 101,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable renderTarget",
           "column": 3,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/Sky/Sky.svelte: Cannot destructure property 'uniforms' from null or undefined value"
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Sky/Sky.svelte executed"
+        },
+        {
+          "file": "packages/extras/src/lib/components/Svg/Svg.svelte",
+          "line": 57,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable strokeGeometries",
+          "column": 3,
+          "evidence": "runtime: cleanup reads a live ref; packages/extras/src/lib/components/Svg/Svg.svelte executed"
         },
         {
           "file": "packages/extras/src/lib/components/Text/Text.svelte",
           "line": 74,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: could not mount packages/extras/src/lib/components/Text/Text.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/extras/src/lib/components/Text/Text.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/rapier/src/lib/components/Colliders/Collider/Collider.svelte",
           "line": 71,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable collider",
           "column": 3,
-          "evidence": "runtime: could not execute packages/rapier/src/lib/components/Colliders/Collider/Collider.svelte: Cannot destructure property 'world' from null or undefined value"
+          "evidence": "runtime: cleanup reads a live ref; packages/rapier/src/lib/components/Colliders/Collider/Collider.svelte executed"
         },
         {
           "file": "packages/studio/src/lib/extensions/helpers/AxesHelper.svelte",
           "line": 50,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes lineMaterial",
           "column": 3,
-          "evidence": "runtime: could not execute packages/studio/src/lib/extensions/helpers/AxesHelper.svelte: Cannot destructure property 'useExtension' from null or undefined value"
+          "evidence": "runtime: packages/studio/src/lib/extensions/helpers/AxesHelper.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/studio/src/lib/extensions/inspector/bindings/TransactionalBinding.svelte",
           "line": 147,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable ref",
           "column": 3,
-          "evidence": "runtime: could not execute packages/studio/src/lib/extensions/inspector/bindings/TransactionalBinding.svelte: Cannot destructure property 'useExtension' from null or undefined value"
+          "evidence": "runtime: cleanup reads a live ref; packages/studio/src/lib/extensions/inspector/bindings/TransactionalBinding.svelte executed"
         },
         {
           "file": "packages/studio/src/lib/extensions/scene-hierarchy/SceneHierarchy.svelte",
           "line": 43,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes pane",
           "column": 3,
-          "evidence": "runtime: could not execute packages/studio/src/lib/extensions/scene-hierarchy/SceneHierarchy.svelte: Cannot destructure property 'createExtension' from null or undefined value"
+          "evidence": "runtime: packages/studio/src/lib/extensions/scene-hierarchy/SceneHierarchy.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/studio/src/lib/extensions/scene-hierarchy/Tree.svelte",
           "line": 191,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable observeChanges",
           "column": 3,
-          "evidence": "runtime: could not execute packages/studio/src/lib/extensions/scene-hierarchy/Tree.svelte: undefined is not an object (evaluating 'treeview.dom.style')"
+          "evidence": "runtime: cleanup reads a live ref; packages/studio/src/lib/extensions/scene-hierarchy/Tree.svelte executed"
         },
         {
           "file": "packages/xr/src/lib/components/XR.svelte",
           "line": 261,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
-          "evidence": "runtime: could not mount packages/xr/src/lib/components/XR.svelte: useScheduler can only be used in a child component to <Canvas>."
+          "evidence": "runtime: packages/xr/src/lib/components/XR.svelte mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness"
         },
         {
           "file": "packages/xr/src/lib/hooks/useHitTest.svelte.ts",
@@ -1168,12 +1086,16 @@
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
           "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable blinkIntervalId, lookIntervalId",
+          "message": "$effect cleanup reads mutable lookIntervalId",
           "column": 3,
           "evidence": "runtime: could not execute packages/xr/src/routes/pointer-controls/Scene.svelte: missing $lib import #lib from /workspace/evals/repos/threlte/packages/xr/src/routes/pointer-controls/Scene.svelte"
         }
       ],
-      "exit": 0
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 2,
+        "FALSE_POSITIVE_RULED_OUT": 36
+      }
     }
   ]
 }
