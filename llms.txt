@@ -1,13 +1,13 @@
 # svelte-tla
 
-> svelte-tla 0.8.0: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and AST + runtime verify for Svelte 5 / SvelteKit. Includes lifecycle async-after-teardown (with helper hops) and stale async writes over concurrent edits. Not published to npm yet; install from this GitHub repo or a packed tarball. A pass is checked at the `.cfg` bounds, not a proof of every program.
+> svelte-tla 0.9.0: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and app-as-model verify for Svelte 5 / SvelteKit. Verify translates lifecycle async, stale writes, stale loads, and form half-apply into tla-ts models, then confirms traces on the pin. Not published to npm yet; install from this GitHub repo or a packed tarball. A pass is checked at the `.cfg` bounds, not a proof of every program.
 
 App and library authors: `svelte-tla verify --repo .`
 Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
 
 ## Two-layer audit
 
-1. `svelte-tla verify --repo . --json` — modeled lifecycle / reactivity / SSR / routing / `{@attach}` / `stale-async-write` hazards; report only `CONFIRMED_BUG`
+1. `svelte-tla verify --repo . --json` — app-as-model tla-ts checks plus remaining AST hazards; report only `CONFIRMED_BUG`
 2. Full-codebase intention models with [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -noTE`) — inventory every stateful surface, hardest first, no tautologies; reproduce survivors with a clean control; classify lifecycle vs app race
 
 ## Hazard classes (TLA+-derived)

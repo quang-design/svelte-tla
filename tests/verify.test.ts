@@ -21,6 +21,10 @@ function ofHazard(findings: HazardFinding[], hazard: HazardKind): HazardFinding[
   return findings.filter((finding) => finding.hazard === hazard);
 }
 
+function reported(findings: HazardFinding[], hazard: HazardKind): HazardFinding[] {
+  return ofHazard(findings, hazard).filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS');
+}
+
 describe('verifyRepo', () => {
   it('confirms async onMount cleanup from the AST line', async () => {
     const root = fixture({
@@ -180,11 +184,14 @@ describe('verifyRepo', () => {
     if (!existsSync(live)) return;
     const { findings } = await verifyRepo(repo);
     const hits = findings.filter(
-      (finding) => finding.file.endsWith('live-waveform.svelte') && finding.hazard === 'effect-async-no-cancel'
+      (finding) =>
+        finding.file.endsWith('live-waveform.svelte') &&
+        finding.hazard === 'effect-async-no-cancel' &&
+        finding.verdict !== 'VERIFIED_AT_BOUNDS'
     );
-    expect(hits).toHaveLength(1);
-    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
-    expect(hits[0]?.evidence).toContain('stopCalls=0');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.some((finding) => finding.evidence?.includes('stopCalls=0'))).toBe(true);
   }, 30000);
 
   it('does not flag async $effect work that cancels stale runs', async () => {
@@ -204,7 +211,7 @@ describe('verifyRepo', () => {
 </script>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'effect-async-no-cancel')).toHaveLength(0);
+    expect(reported(findings, 'effect-async-no-cancel')).toHaveLength(0);
   });
 
   it('flags {@attach} async work without a cancel guard', async () => {
@@ -260,7 +267,7 @@ describe('verifyRepo', () => {
 <div {@attach paint}></div>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
   });
 
   it('rules out {@attach} that clears timers on teardown', async () => {
@@ -276,7 +283,7 @@ describe('verifyRepo', () => {
 <div {@attach tick}></div>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
   });
 
   it('confirms {@attach} timer leak after unmount', async () => {
@@ -359,7 +366,7 @@ describe('verifyRepo', () => {
 <div {@attach autoplay}></div>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
   });
 
   it('confirms a late async write over an editable $state', async () => {
@@ -416,7 +423,7 @@ describe('verifyRepo', () => {
 <p>{text}</p>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'stale-async-write')).toHaveLength(0);
+    expect(reported(findings, 'stale-async-write')).toHaveLength(0);
   });
 
   it('does not confirm a carousel-like live-ref cleanup', async () => {
@@ -954,7 +961,7 @@ export async function load({ locals }) {
 `
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'kit-stale-load')).toHaveLength(0);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
   });
 
   it('does not flag $derived that writes the DOM through a local element alias', async () => {
@@ -1130,5 +1137,235 @@ export class Keyboard {
     });
     const { findings } = await verifyRepo(root);
     expect(ofHazard(findings, 'module-ssr-leak')).toHaveLength(0);
+  });
+
+  it('reports tla-ts engine and a non-empty trace for an attach async leak', async () => {
+    const root = fixture({
+      'src/LeakyAttachFetch.svelte': `<script>
+  let { onStreamReady } = \$props();
+  function paint(_node) {
+    fetch('/frame').then(() => {
+      onStreamReady?.({ getTracks: () => [] });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noLateAfterDestroy');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('reports tla-ts engine and a non-empty trace for a stale async write', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  const onTextChange = (next) => {
+    text = next;
+  };
+  const onWordClick = async () => {
+    const snap = text;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text = data.t ?? snap;
+  };
+</script>
+<button onclick={() => onWordClick()}>go</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noStaleOverwrite');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('flags a cross-file callback writer with no bind and no edit-style name', async () => {
+    const root = fixture({
+      'src/Child.svelte': `<script>
+  let { onDone } = \$props();
+  const go = async () => {
+    const res = await fetch('/done');
+    const data = await res.text();
+    onDone?.(data);
+  };
+</script>
+<button onclick={() => go()}>go</button>`,
+      'src/Parent.svelte': `<script>
+  import Child from './Child.svelte';
+  let text = \$state('hi');
+</script>
+<Child onDone={(next) => { text = next }} />
+<button onclick={() => { text = text + '!'; }}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits.some((finding) => finding.file === 'src/Parent.svelte')).toBe(true);
+  });
+
+  it('flags a stale write through a shared store', async () => {
+    const root = fixture({
+      'src/text.svelte.ts': `import { writable } from 'svelte/store';
+export const text = writable('hi');
+`,
+      'src/Page.svelte': `<script>
+  import { text } from './text.svelte.ts';
+  let value = \$state('hi');
+  text.subscribe((next) => {
+    value = next;
+  });
+  const edit = () => {
+    text.set(value + '!');
+  };
+  const load = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text.set(data.t ?? 'late');
+  };
+</script>
+<button onclick={() => load()}>go</button>
+<button onclick={() => edit()}>edit</button>
+<p>{value}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+  });
+
+  it('flags a stale write through context dataflow', async () => {
+    const root = fixture({
+      'src/Page.svelte': `<script>
+  import { setContext } from 'svelte';
+  import { writable } from 'svelte/store';
+  const bag = writable('hi');
+  setContext('bag', bag);
+  let value = \$state('hi');
+  bag.subscribe((next) => {
+    value = next;
+  });
+  const edit = () => {
+    bag.set(value + '!');
+  };
+  const load = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    bag.set(data.t ?? 'late');
+  };
+</script>
+<button onclick={() => load()}>go</button>
+<button onclick={() => edit()}>edit</button>
+<p>{value}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+  });
+
+  it('flags lifecycle async work started through a dynamic import', async () => {
+    const root = fixture({
+      'src/late.js': `export function apply(node) {
+  node.textContent = 'late';
+}
+`,
+      'src/Dyn.svelte': `<script>
+  function paint(node) {
+    import('./late.js').then((mod) => {
+      mod.apply(node);
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+  });
+
+  it('models an unknown external package call as opaque async', async () => {
+    const root = fixture({
+      'src/External.svelte': `<script>
+  import { work } from 'some-external-pkg';
+  let n = \$state(0);
+  \$effect(() => {
+    work().then(() => {
+      n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'effect-async-no-cancel');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.trace?.some((step) => step.action === 'unknownAsyncStart' || step.action === 'startAsync')).toBe(
+      true
+    );
+  });
+
+  it('does not report a last-write-wins opt-out', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  const onTextChange = (next) => {
+    text = next;
+  };
+  const onWordClick = async () => {
+    const snap = text;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    // svelte-tla-ignore: last-write-wins
+    text = data.t ?? snap;
+  };
+</script>
+<button onclick={() => onWordClick()}>go</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'stale-async-write')).toHaveLength(0);
+  });
+
+  it('flags a synthetic form half-apply', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      return;
+    }
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'form-half-apply');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noHalfAppliedForm');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
   });
 });

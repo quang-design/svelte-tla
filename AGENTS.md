@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in svelte-tla 0.8.0.
+Instructions for coding agents in svelte-tla 0.9.0.
 
 ## Runtime
 
@@ -38,7 +38,7 @@ Class vocabulary: [docs/reframe-async-classes.md](docs/reframe-async-classes.md)
 
 ## Architecture
 
-- `src/verify/` — discovery (scripts + template `{@attach}`), AST hazards (callee walk), runtime confirmation, report
+- `src/verify/` — discovery, AppModel IR, tla-ts emit/check, remaining AST hazards, runtime confirmation, report
 - `src/harness/` — compile, mount, fuzz, Kit/Svelte probes
 - `models/` — 20 TLA+ families, `.cfg` bounds, mutants
 - `src/cli.ts` — CLI boundary

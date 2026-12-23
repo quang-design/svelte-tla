@@ -10,9 +10,9 @@ Bounded **model checking** of Svelte 5 / SvelteKit runtime contracts: TLA+ / [ev
 
 Same shape as [kitten/react-tla](https://github.com/kitten/react-tla): a small machine for each API family, checked at `.cfg` bounds — not a proof of every program.
 
-### 2. Hybrid static + dynamic program verification (verify side)
+### 2. App-as-model verification (verify side)
 
-`svelte-tla verify` on arbitrary user repos: AST / dataflow **abstract interpretation** over runes and Kit control flow, then bounded concrete / SSR confirmation on a pinned runtime.
+`svelte-tla verify` on arbitrary user repos translates the app into an `AppModel` IR, emits bounded `.tla.ts` slices, and model-checks them with [tla-ts](https://github.com/aidenybai/tla-ts) (`tla` 0.0.24). Counterexample traces become findings (`engine: tla-ts`). Runtime confirmation on the pinned Svelte/Kit build still decides `CONFIRMED_BUG`. AST detectors remain for hazards outside the four translated invariants: lifecycle late-after-destroy, stale async write, stale Kit load apply, and form half-apply.
 
 ## Two audiences (do not collapse them)
 
@@ -56,7 +56,7 @@ Core maintainers need a **differential / regression oracle**: the 19 families st
 
 ## Rewritten goal
 
-For app authors, `svelte-tla` is a **soundy hybrid verifier** against a released pin. For Svelte core, it is a **seedable conformance / regression oracle**: run the 19 bounded models and fuzz traces against any local `packages/svelte` (and optionally Kit), print path + version, and fail with a minimal counterexample when the candidate runtime diverges.
+For app authors, `svelte-tla verify` is an **app-as-model checker**: extract flows, emit tla-ts models, map traces to findings, then confirm on the released pin. For Svelte core, it is a **seedable conformance / regression oracle**: run the 19 bounded models and fuzz traces against any local `packages/svelte` (and optionally Kit), print path + version, and fail with a minimal counterexample when the candidate runtime diverges.
 
 ## Objective done criteria
 

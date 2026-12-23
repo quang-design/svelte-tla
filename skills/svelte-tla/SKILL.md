@@ -9,15 +9,15 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this GitHub checkout or a packed `svelte-tla-0.8.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. Not published to npm yet.
+Install from this GitHub checkout or a packed `svelte-tla-0.9.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. Not published to npm yet.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.8.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.9.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ./node_modules/.bin/svelte-tla skill
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.8.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.9.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`.
 
 ## Two-layer exhaustive audit
 
@@ -35,7 +35,7 @@ Layer 2: inventory every stateful surface (.svelte, .svelte.ts, $state/$effect/{
 svelte-tla verify --repo . --json
 ```
 
-Catches modeled lifecycle / reactivity / SSR / routing / `{@attach}` / stale-async-write hazards with runtime confirmation. Exit `0` if no `CONFIRMED_BUG`, else `1`.
+Extracts an app model, checks bounded tla-ts slices for lifecycle async, stale writes, stale loads, and form half-apply, then confirms traces on the pin. Remaining hazards still use AST + runtime. Findings from the model checker carry `engine: tla-ts` and a trace. Exit `0` if no `CONFIRMED_BUG`, else `1`.
 
 ### Layer 2 — `tla-ts` intention models
 

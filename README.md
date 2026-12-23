@@ -1,6 +1,6 @@
 # svelte-tla
 
-Find bugs in Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against `svelte@5.59.2` and `@sveltejs/kit@2.70.4`, and a generic AST + runtime verifier.
+Find bugs in Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against `svelte@5.59.2` and `@sveltejs/kit@2.70.4`, and app-as-model `verify` (translate flows to tla-ts, then confirm on the pin).
 
 Two audiences (see [docs/reframe.md](docs/reframe.md)):
 
@@ -26,16 +26,16 @@ On exit 1, paste the counterexample (family, seed, observations) before changing
 
 ## Install
 
-This checkout documents `0.8.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
+This checkout documents `0.9.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.8.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.9.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.8.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.9.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
@@ -75,7 +75,7 @@ SVELTE_TLA_SVELTE_PATH=../svelte/packages/svelte svelte-tla conformance --seed 1
 
 Prints the resolved Svelte path + `package.json` version, runs the 20 model checks and seedable fuzz traces, and exits `1` with a minimal counterexample on a runtime regression. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH` binds Kit the same way. Default (no path) uses pinned `svelte@5.59.2`.
 
-`verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
+`verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It extracts an app model, checks bounded tla-ts slices, maps counterexample traces to findings, then confirms on the runtime. Reports include `engine` and a short trace for tla-ts hits.
 
 Verdicts: `CONFIRMED_BUG` (runtime-proven only), `NEEDS_RUNTIME_CHECK`, `FALSE_POSITIVE_RULED_OUT`, `VERIFIED_AT_BOUNDS`, `OUT_OF_SCOPE`.
 
