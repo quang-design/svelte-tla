@@ -54,12 +54,26 @@ function messageOf(slice: FlowSlice, invariant: string): string {
   if (slice.kind === 'stale-nav') {
     return `load can apply after a newer navigation (${invariant})`;
   }
-  return `async form writes ${slice.cells.join(', ')} without failure compensation (${invariant})`;
+  return `async form writes ${slice.watch.join(', ')} without failure compensation (${invariant})`;
 }
 
 async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
-  const source = emitTlaTs(slice);
   const invariant = invariantOf(slice);
+  let source = '';
+  try {
+    source = emitTlaTs(slice);
+  } catch (error) {
+    return {
+      file: slice.file,
+      line: slice.line,
+      hazard: hazardOf(slice),
+      contract: invariant,
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'extract failed',
+      evidence: error instanceof Error ? error.message : String(error),
+      engine: 'tla-ts'
+    };
+  }
   const result = await runTlaTs(source, `${slice.kind}.tla.ts`);
   const bounds = {
     maxGen: slice.bounds.maxGen,
@@ -95,7 +109,7 @@ async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
   }
   return {
     ...base,
-    message: `${messageOf(slice, invariant)}; tla-ts check failed`,
+    message: `tla-ts check failed: ${invariant}`,
     evidence: result.message ?? 'tla-ts error'
   };
 }
@@ -108,8 +122,23 @@ export async function verifyRepo(
   let files: ReturnType<typeof discoverRepo> = [];
   try {
     files = discoverRepo(root);
-  } catch {
-    files = [];
+  } catch (error) {
+    return {
+      findings: [
+        {
+          file: root,
+          line: 1,
+          hazard: 'effect-async-no-cancel',
+          contract: 'noLateAfterDestroy',
+          verdict: 'NEEDS_RUNTIME_CHECK',
+          message: 'extract failed',
+          evidence: error instanceof Error ? error.message : String(error),
+          engine: 'tla-ts'
+        }
+      ],
+      exit: 0,
+      filesScanned: 0
+    };
   }
   let detected: HazardFinding[] = [];
   try {
@@ -119,14 +148,37 @@ export async function verifyRepo(
   }
   try {
     const model = extractAppModel(files);
+    for (const error of model.errors) {
+      detected.push({
+        file: files[0]?.file ?? root,
+        line: 1,
+        hazard: 'effect-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'extract failed',
+        evidence: error,
+        engine: 'tla-ts'
+      });
+    }
     for (const slice of slicesOf(model)) {
       detected.push(await checkSlice(slice));
     }
-  } catch {
-    // keep AST findings if model extraction or checking fails
+  } catch (error) {
+    detected.push({
+      file: files[0]?.file ?? root,
+      line: 1,
+      hazard: 'effect-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'extract failed',
+      evidence: error instanceof Error ? error.message : String(error),
+      engine: 'tla-ts'
+    });
   }
-  const verified = detected.filter((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS');
-  const pending = detected.filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS');
+  const failed = (finding: HazardFinding): boolean =>
+    finding.message === 'extract failed' || finding.message.startsWith('tla-ts check failed');
+  const verified = detected.filter((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS' || failed(finding));
+  const pending = detected.filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS' && !failed(finding));
   let findings: HazardFinding[] = [];
   try {
     findings = sortFindings([...(await confirmFindings(root, files, pending)), ...verified]);

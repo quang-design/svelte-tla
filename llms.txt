@@ -1,6 +1,6 @@
 # svelte-tla
 
-> svelte-tla 0.9.0: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and app-as-model verify for Svelte 5 / SvelteKit. Verify translates lifecycle async, stale writes, stale loads, and form half-apply into tla-ts models, then confirms traces on the pin. Not published to npm yet; install from this GitHub repo or a packed tarball. A pass is checked at the `.cfg` bounds, not a proof of every program.
+> svelte-tla 0.10.0: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and app-as-model verify for Svelte 5 / SvelteKit. Verify translates the app's own state, actions, and written conditions into tla-ts models, then confirms traces on the pin. Checker docs: https://tla-ts.com/llms.txt. Not published to npm yet; install from this GitHub repo or a packed tarball. A pass is checked at the `.cfg` bounds, not a proof of every program.
 
 App and library authors: `svelte-tla verify --repo .`
 Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
@@ -12,11 +12,14 @@ Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
 
 ## Verify invariants (app → tla-ts)
 
-- `noLateAfterDestroy` — lifecycle async after teardown (`attach` / `$effect` / `onMount`)
+Verify prints source names and source conditions. It does not decide cancel, generation, or token guards in the AST. `await` / `.then` become start and resolve actions. Bounds: `maxGen`, `maxInflight`, `maxNav`. Extract or tla-ts check failure is a finding.
+
+- `noLateAfterDestroy` — lifecycle async after teardown (`attach` / `$effect` / `onMount`). See [Svelte attachments](https://svelte.dev/docs/svelte/@attach) and [`$effect`](https://svelte.dev/docs/svelte/$effect).
 - `noStaleOverwrite` — stale async write over a newer edit (cross-file, store, context)
-- `noStaleNavApply` — Kit load after navigate away
+- `noStaleNavApply` — Kit load after navigate away. See [Kit load](https://svelte.dev/docs/kit/load).
 - `noHalfAppliedForm` — form/request half-apply without failure compensation in code
 - Opt-out: `svelte-tla-ignore: last-write-wins`
+- Checker: [tla-ts llms.txt](https://tla-ts.com/llms.txt)
 
 ## Verdicts
 

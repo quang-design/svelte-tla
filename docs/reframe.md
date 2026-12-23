@@ -12,7 +12,7 @@ Same shape as [kitten/react-tla](https://github.com/kitten/react-tla): a small m
 
 ### 2. App-as-model verification (verify side)
 
-`svelte-tla verify` on arbitrary user repos translates the app into an `AppModel` IR, emits bounded `.tla.ts` slices, and model-checks them with [tla-ts](https://github.com/aidenybai/tla-ts) (`tla` 0.0.24). Counterexample traces become findings (`engine: tla-ts`). Runtime confirmation on the pinned Svelte/Kit build still decides `CONFIRMED_BUG`. AST detectors remain for hazards outside the four translated invariants: lifecycle late-after-destroy, stale async write, stale Kit load apply, and form half-apply.
+`svelte-tla verify` on arbitrary user repos translates the app into an `AppModel` IR of cells, actions, and written conditions, emits bounded `.tla.ts` slices, and model-checks them with [tla-ts](https://tla-ts.com/llms.txt) (`tla` 0.0.24). The emitter prints source names and source `if` conditions. `await` / `.then` split into start and resolve so teardown or an edit can interleave. Counterexample traces become findings (`engine: tla-ts`). Runtime confirmation on the pinned Svelte/Kit build still decides `CONFIRMED_BUG`. AST detectors remain for hazards outside the four translated invariants. Those four invariants are `noLateAfterDestroy`, `noStaleOverwrite`, `noStaleNavApply`, and `noHalfAppliedForm`. Extract or check failure is reported; there is no silent AST fallback.
 
 ## Two audiences (do not collapse them)
 

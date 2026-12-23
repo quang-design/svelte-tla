@@ -9,15 +9,15 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this GitHub checkout or a packed `svelte-tla-0.9.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. Not published to npm yet.
+Install from this GitHub checkout or a packed `svelte-tla-0.10.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. Not published to npm yet.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.9.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.10.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ./node_modules/.bin/svelte-tla skill
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.9.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.10.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`.
 
 ## Two-layer exhaustive audit
 
@@ -35,7 +35,7 @@ Layer 2: inventory every stateful surface (.svelte, .svelte.ts, $state/$effect/{
 svelte-tla verify --repo . --json
 ```
 
-Extracts an app model, checks bounded tla-ts slices for lifecycle async, stale writes, stale loads, and form half-apply, then confirms traces on the pin. Remaining hazards still use AST + runtime. Findings from the model checker carry `engine: tla-ts` and a trace. Exit `0` if no `CONFIRMED_BUG`, else `1`.
+Translates the app's `$state`, stores, context, handlers, `$effect`, `{@attach}`, `onMount`, async continuations, `load`, navigation, and forms into bounded tla-ts slices. Prints source action names and source conditions. Splits `await` / `.then` into start and resolve. Checks `noLateAfterDestroy`, `noStaleOverwrite`, `noStaleNavApply`, and `noHalfAppliedForm` at `maxGen` / `maxInflight` / `maxNav`. If extract or the tla-ts check fails, reports that failure. Then confirms traces on the pin. Remaining hazards still use AST + runtime. Findings from the model checker carry `engine: tla-ts` and a trace. Exit `0` if no `CONFIRMED_BUG`, else `1`. Checker docs: [tla-ts llms.txt](https://tla-ts.com/llms.txt).
 
 ### Layer 2 — `tla-ts` intention models
 
@@ -45,9 +45,9 @@ Use [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -no
 
 See [docs/reframe.md](../../docs/reframe.md) and [docs/reframe-async-classes.md](../../docs/reframe-async-classes.md).
 
-1. **No late work after teardown** — `{@attach}`, `$effect`, `onMount`, including helper hops and same-repo `import()`. Invariant `noLateAfterDestroy`.
+1. **No late work after teardown** — `{@attach}`, `$effect`, `onMount`, including helper hops and same-repo `import()`. Invariant `noLateAfterDestroy`. See [attachments](https://svelte.dev/docs/svelte/@attach) and [`$effect`](https://svelte.dev/docs/svelte/$effect).
 2. **No stale async overwrite of a newer write** — including cross-file prop callbacks, stores, and context. Invariant `noStaleOverwrite`. Opt out with `svelte-tla-ignore: last-write-wins`.
-3. **No stale load after navigate** — Kit load must not apply for a page the user left. Invariant `noStaleNavApply`.
+3. **No stale load after navigate** — Kit load must not apply for a page the user left. Invariant `noStaleNavApply`. See [Kit load](https://svelte.dev/docs/kit/load).
 4. **No half-applied form/request** — multi-cell writes after await without failure compensation visible in the code. Invariant `noHalfAppliedForm`.
 
 Findings that come from the checker set `engine: tla-ts` and include the counterexample `trace`. Promote `CONFIRMED_BUG` only when the pin runtime reproduces the break. A clean slice is `VERIFIED_AT_BOUNDS`.
@@ -108,4 +108,4 @@ Move `SYNC_COMMIT` forward only after models still describe `svelte@5.59.2` and 
 
 ## Out of scope
 
-Async runes, transitions, Remote Functions, full Kit adapter hosting, cross-file edit ownership with no local name hints, and async only inside opaque external packages.
+Async runes, transitions, Remote Functions, and full Kit adapter hosting. Opaque external `await` / `.then` is modeled as an unbound async step when the continuation writes local state.

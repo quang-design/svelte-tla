@@ -5,6 +5,8 @@ import { describe, expect, it } from 'bun:test';
 import { verifyRepo } from '../src/verify/index.ts';
 import { discoverRepo } from '../src/verify/discover.ts';
 import { confirmFindings } from '../src/verify/runtime.ts';
+import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
+import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
 
 function fixture(files: Record<string, string>): string {
@@ -393,7 +395,7 @@ describe('verifyRepo', () => {
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
-  it('rules out a late async write guarded by generation and editing', async () => {
+  it('flags a late async write when the editor skips the generation bump', async () => {
     const root = fixture({
       'src/ExpandSafe.svelte': `<script>
   let text = \$state('hi');
@@ -423,7 +425,10 @@ describe('verifyRepo', () => {
 <p>{text}</p>`
     });
     const { findings } = await verifyRepo(root);
-    expect(reported(findings, 'stale-async-write')).toHaveLength(0);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noStaleOverwrite');
   });
 
   it('does not confirm a carousel-like live-ref cleanup', async () => {
@@ -1314,9 +1319,7 @@ export const text = writable('hi');
     const hits = reported(findings, 'effect-async-no-cancel');
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]?.engine).toBe('tla-ts');
-    expect(hits[0]?.trace?.some((step) => step.action === 'unknownAsyncStart' || step.action === 'startAsync')).toBe(
-      true
-    );
+    expect(hits[0]?.trace?.some((step) => step.action === 'effect' || step.action === 'effectThen')).toBe(true);
   });
 
   it('does not report a last-write-wins opt-out', async () => {
@@ -1367,5 +1370,107 @@ export const text = writable('hi');
     expect(hits[0]?.engine).toBe('tla-ts');
     expect(hits[0]?.contract).toBe('noHalfAppliedForm');
     expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+  });
+
+  it('emits source names and source conditions from the keep fixture', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let keep = true;
+    fetch('/x').then(() => {
+      if (!keep) return;
+      node.textContent = 'late';
+    });
+    return () => { keep = false; };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root)))[0];
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('keep');
+    expect(source).toContain('if (!keep)');
+    expect(source).toContain('paint');
+    expect(source).toContain('paintCleanup');
+    expect(source).toContain('paintThen');
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
+    expect(ofHazard(findings, 'attach-async-no-cancel').some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(
+      true
+    );
+  });
+
+  it('flags the fake cancel fixture whose continuation never reads cancelled', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let cancelled = false;
+    fetch('/x').then(() => {
+      node.textContent = 'late';
+    });
+    return () => { cancelled = true; };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const thenBody = source.slice(source.indexOf('paintThen'));
+    expect(thenBody.includes('cancelled')).toBe(false);
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'attach-async-no-cancel');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noLateAfterDestroy');
+  });
+
+  it('flags a load that writes module state after await', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+export async function load({ fetch }) {
+  const res = await fetch('/data');
+  cache = await res.json();
+  return cache;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'kit-stale-load');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.contract).toBe('noStaleNavApply');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+  });
+
+  it('reports extract failure when a continuation cannot be printed', async () => {
+    const root = fixture({
+      'src/Search.svelte': `<script>
+  let hits = $state([]);
+  $effect(() => {
+    fetch('/search').then(() => {
+      for (const item of []) hits = item;
+    });
+  });
+</script>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.message === 'extract failed')).toBe(true);
+  });
+
+  it('reports tla-ts check failure when the emitted model cannot run', async () => {
+    const root = fixture({
+      'src/Search.svelte': `<script>
+  let hits = $state(0);
+  $effect(() => {
+    fetch('/search').then(() => {
+      if (mystery()) hits = 1;
+    });
+  });
+</script>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.message.startsWith('tla-ts check failed'))).toBe(true);
   });
 });

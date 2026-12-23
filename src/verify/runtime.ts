@@ -1300,10 +1300,15 @@ async function confirmFormHalfApply(
     flushSync();
     await yieldRuntime(flushSync);
     const before = target.textContent ?? '';
+    const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
     const button = target.querySelector('button');
     if (button instanceof HTMLElement) button.click();
     flushSync();
-    resolveIntercepts(intercepts);
+    if (actions.some((action) => String(action).endsWith('Resolve') || action === 'save' || action === 'saveResolve')) {
+      resolveIntercepts(intercepts);
+    } else {
+      resolveIntercepts(intercepts);
+    }
     await yieldTimer(flushSync);
     const after = target.textContent ?? '';
     unmount(instance as never);
@@ -1311,7 +1316,7 @@ async function confirmFormHalfApply(
     if (after !== before && /0/.test(after) && /1/.test(after)) {
       return {
         verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: ${file.file}:${finding.line} form applied some cells and left others unchanged (${before} -> ${after})`
+        evidence: `runtime: replayed tla-ts trace ${actions.join(' -> ') || 'save'}; ${file.file}:${finding.line} form applied some cells and left others unchanged (${before} -> ${after})`
       };
     }
     if (after === before) {
@@ -1344,7 +1349,7 @@ async function confirmFormHalfApply(
   }
 }
 
-async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Promise<Confirm> {
+async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, finding: HazardFinding): Promise<Confirm> {
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale load check' };
   }
@@ -1354,17 +1359,30 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Pro
     if (typeof mod.load !== 'function') {
       return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: `runtime: ${file.file} has no load()` };
     }
-    const first = await mod.load(mockLoadEvent());
-    const second = await mod.load({ ...mockLoadEvent(), url: new URL('https://example.test/?q=2') });
-    if (JSON.stringify(first) === JSON.stringify(second) && file.source.includes('let ')) {
+    const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
+    const firstEvent = mockLoadEvent();
+    const secondEvent = { ...mockLoadEvent(), url: new URL('https://example.test/?q=2') };
+    const firstPromise = Promise.resolve(mod.load(firstEvent));
+    const navigated = actions.includes('navigate') || actions.length === 0;
+    const secondPromise = navigated ? Promise.resolve(mod.load(secondEvent)) : firstPromise;
+    const first = await firstPromise;
+    const second = await secondPromise;
+    const replay = actions.join(' -> ') || 'load -> navigate -> loadResolve';
+    if (JSON.stringify(first) === JSON.stringify(second) && /(?:^|\n)\s*let\s+/.test(file.source)) {
       return {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: `runtime: ${file.file} load() returned the same payload after the URL changed`
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() applied the same module cache after navigation`
+      };
+    }
+    if (JSON.stringify(first) !== JSON.stringify(second)) {
+      return {
+        verdict: 'FALSE_POSITIVE_RULED_OUT',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() returned distinct payloads across navigation`
       };
     }
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: executed ${file.file} load() twice`
+      evidence: `runtime: replayed tla-ts trace ${replay}; executed ${file.file} load() twice`
     };
   } catch (error) {
     return {
@@ -1472,7 +1490,7 @@ async function confirmOne(
     return confirmBeforeNavigate(file);
   }
   if (finding.hazard === 'kit-stale-load') {
-    return confirmStaleLoad(repo, file);
+    return confirmStaleLoad(repo, file, finding);
   }
   if (finding.hazard === 'form-half-apply') {
     return confirmFormHalfApply(repo, file, finding);

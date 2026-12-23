@@ -1,6 +1,6 @@
 # svelte-tla
 
-Find bugs in Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against `svelte@5.59.2` and `@sveltejs/kit@2.70.4`, and app-as-model `verify` (translate flows to tla-ts, then confirm on the pin).
+Find bugs in Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against `svelte@5.59.2` and `@sveltejs/kit@2.70.4`, and app-as-model `verify` (translate the app's own state, actions, and written conditions to tla-ts, then confirm on the pin).
 
 Two audiences (see [docs/reframe.md](docs/reframe.md)):
 
@@ -26,16 +26,16 @@ On exit 1, paste the counterexample (family, seed, observations) before changing
 
 ## Install
 
-This checkout documents `0.9.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
+This checkout documents `0.10.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.9.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.10.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.9.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.10.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
@@ -75,7 +75,7 @@ SVELTE_TLA_SVELTE_PATH=../svelte/packages/svelte svelte-tla conformance --seed 1
 
 Prints the resolved Svelte path + `package.json` version, runs the 20 model checks and seedable fuzz traces, and exits `1` with a minimal counterexample on a runtime regression. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH` binds Kit the same way. Default (no path) uses pinned `svelte@5.59.2`.
 
-`verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It extracts an app model, checks bounded tla-ts slices, maps counterexample traces to findings, then confirms on the runtime. Reports include `engine` and a short trace for tla-ts hits.
+`verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It translates `$state`, stores, context, handlers, `$effect`, `{@attach}`, `onMount`, async continuations, `load`, navigation, and forms into bounded tla-ts models. Action names and `if` conditions come from the source. `await` / `.then` split into start and resolve so the checker can interleave teardown or an edit. Observer fields (`inflight`, `late`, `stale`, `halfApply`) exist only so the four invariants can read a bad event: `noLateAfterDestroy`, `noStaleOverwrite`, `noStaleNavApply`, `noHalfAppliedForm`. Bounds are `maxGen`, `maxInflight`, and `maxNav`. If extract or the tla-ts check fails, `verify` reports that failure. Runtime confirmation still decides `CONFIRMED_BUG`. Reports include `engine` and a short trace for tla-ts hits. Checker docs: [tla-ts llms.txt](https://tla-ts.com/llms.txt). Lifecycle APIs: [Svelte `{@attach}`](https://svelte.dev/docs/svelte/@attach), [Svelte `$effect`](https://svelte.dev/docs/svelte/$effect), [Svelte `onMount`](https://svelte.dev/docs/svelte/svelte#onMount), [Kit `load`](https://svelte.dev/docs/kit/load).
 
 Verdicts: `CONFIRMED_BUG` (runtime-proven only), `NEEDS_RUNTIME_CHECK`, `FALSE_POSITIVE_RULED_OUT`, `VERIFIED_AT_BOUNDS`, `OUT_OF_SCOPE`.
 
@@ -102,6 +102,9 @@ Reframe: [docs/reframe.md](docs/reframe.md). Public audit summary: [docs/audit.m
 
 - [kitten/react-tla](https://github.com/kitten/react-tla)
 - [aidenybai/tla-ts](https://github.com/aidenybai/tla-ts)
+- [tla-ts llms.txt](https://tla-ts.com/llms.txt)
 - [mattzcarey/everystate](https://github.com/mattzcarey/everystate)
 - [Svelte 5 docs](https://svelte.dev/docs/svelte), pinned to `svelte@5.59.2`
 - [SvelteKit docs](https://svelte.dev/docs/kit), pinned to `@sveltejs/kit@2.70.4`
+- [Svelte `{@attach}`](https://svelte.dev/docs/svelte/@attach)
+- [Kit `load`](https://svelte.dev/docs/kit/load)

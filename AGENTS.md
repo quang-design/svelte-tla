@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in svelte-tla 0.9.0.
+Instructions for coding agents in svelte-tla 0.10.0.
 
 ## Runtime
 

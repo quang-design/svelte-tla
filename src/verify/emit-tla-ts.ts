@@ -1,169 +1,209 @@
-import type { Bounds, FlowSlice } from './ir.ts';
+import type { Bounds, FlowSlice, ModelCell } from './ir.ts';
 
-function cap(name: string, bounds: Bounds): string {
-  if (name === 'gen') return String(bounds.maxGen);
-  if (name === 'inflight') return String(bounds.maxInflight);
-  if (name === 'nav') return String(bounds.maxNav);
-  return '2';
+function cap(bounds: Bounds, name: 'inflight' | 'nav' | 'gen'): number {
+  if (name === 'inflight') return bounds.maxInflight;
+  if (name === 'nav') return bounds.maxNav;
+  return bounds.maxGen;
+}
+
+function declared(cells: ModelCell[]): string[] {
+  return cells.map((cell) => `let ${cell.name} = ${cell.init};`);
+}
+
+function indentBody(lines: string[]): string[] {
+  return lines.flatMap((line) => line.split('\n')).filter((line) => line.length > 0);
+}
+
+function asState(lines: string[], cells: Set<string>): string[] {
+  return indentBody(lines).map((line) =>
+    line.replace(/^(\s*)const ([A-Za-z_$][\w$]*) = /, (match, pad: string, name: string) =>
+      cells.has(name) ? `${pad}${name} = ` : match
+    )
+  );
+}
+
+function snapshotWrites(writes: string[]): { before: string[]; changed: string } {
+  const names = writes.filter((name) => !name.includes('.'));
+  if (names.length === 0) return { before: [], changed: 'true' };
+  return {
+    before: names.map((name) => `  const before_${name} = ${name};`),
+    changed: names.map((name) => `${name} !== before_${name}`).join(' || ')
+  };
+}
+
+function writtenCells(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): Set<string> {
+  const names = new Set<string>();
+  for (const action of [slice.start, slice.cleanup, slice.resolve]) {
+    for (const line of action.body) {
+      const match = line.match(/^\s*([A-Za-z_$][\w$]*)\s*=/);
+      if (match?.[1]) names.add(match[1]);
+    }
+  }
+  return names;
 }
 
 function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): string {
-  const unknown = slice.asyncStarts.some((start) => start.kind === 'unknown-external');
-  const unmount = slice.cancelGate
-    ? `export const unmountStrong = () => {
-  if (!mounted) return;
-  mounted = false;
-  cancelled = true;
-};`
-    : `export const unmountWeak = () => {
-  if (!mounted) return;
-  mounted = false;
-};`;
-  const unknownActions = unknown
-    ? `
-export const unknownAsyncStart = () => {
-  if (!mounted) return;
-  if (inflight >= ${cap('inflight', slice.bounds)}) return;
-  inflight = inflight + 1;
-};
-
-export const unknownAsyncResolve = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  if (cancelled) return;
-  if (!mounted) late = 1;
-};
-`
-    : '';
-  return `let mounted = true;
-let cancelled = false;
-let inflight = 0;
-let late = 0;
-let value = 0;
-
-export const startAsync = () => {
-  if (!mounted) return;
-  if (inflight >= ${cap('inflight', slice.bounds)}) return;
-  inflight = inflight + 1;
-};
-
-${unmount}
-
-export const resolveAsync = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  if (cancelled) return;
-  value = 1;
-  if (!mounted) late = 1;
-};
-${unknownActions}
-export const noLateAfterDestroy = () => late === 0;
-`;
+  const names = new Set(slice.cells.map((cell) => cell.name));
+  const writes = snapshotWrites(slice.writes);
+  const written = writtenCells(slice);
+  const toggles = slice.cells
+    .filter((cell) => (cell.init === 'true' || cell.init === 'false') && !written.has(cell.name))
+    .map(
+      (cell) =>
+        `export const ${cell.name}On = () => {\n  ${cell.name} = true;\n};\n\nexport const ${cell.name}Off = () => {\n  ${cell.name} = false;\n};`
+    )
+    .join('\n\n');
+  const startBody = asState(slice.start.body, names);
+  const startExtras = [
+    '  if (!attached) return;',
+    `  if (inflight >= ${cap(slice.bounds, 'inflight')}) return;`,
+    ...slice.start.reinit
+      .filter((cell) => !startBody.some((line) => line.includes(`${cell.name} =`)))
+      .map((cell) => `  ${cell.name} = ${cell.init};`),
+    ...startBody,
+    '  inflight = inflight + 1;'
+  ];
+  const cleanupExtras = [
+    '  if (!attached) return;',
+    '  attached = false;',
+    ...asState(slice.cleanup.body, names)
+  ];
+  if (slice.cleanup.cancelInflight) cleanupExtras.push('  inflight = 0;');
+  const resolveExtras = [
+    '  if (inflight <= 0) return;',
+    '  inflight = inflight - 1;',
+    ...writes.before,
+    ...asState(slice.resolve.body, names),
+    `  if (!attached && (${writes.changed})) late = 1;`
+  ];
+  return [
+    'let attached = true;',
+    ...declared(slice.cells),
+    'let inflight = 0;',
+    'let late = 0;',
+    '',
+    `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
+    '',
+    `export const ${slice.cleanup.name} = () => {\n${cleanupExtras.join('\n')}\n};`,
+    '',
+    `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
+    '',
+    ...(toggles ? [toggles, ''] : []),
+    'export const noLateAfterDestroy = () => late === 0;',
+    ''
+  ].join('\n');
 }
 
-function emitStaleWrite(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
-  const resolve = slice.hasGenerationGuard
-    ? `export const resolveAsync = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  if (token !== gen || editing) return;
-  value = 2;
-};`
-    : `export const resolveAsync = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  value = 2;
-  if (editing) stale = 1;
-};`;
-  return `let gen = 0;
-let token = 0;
-let inflight = 0;
-let editing = false;
-let value = 0;
-let stale = 0;
-
-export const startAsync = () => {
-  if (inflight >= ${cap('inflight', slice.bounds)}) return;
-  inflight = inflight + 1;
-  token = gen;
-};
-
-export const userEdit = () => {
-  editing = true;
-  value = 1;
-  if (gen < ${cap('gen', slice.bounds)}) gen = gen + 1;
-};
-
-${resolve}
-
-export const noStaleOverwrite = () => stale === 0;
-`;
+function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
+  const names = new Set(slice.cells.map((cell) => cell.name));
+  const startExtras = [
+    `  if (inflight >= ${cap(slice.bounds, 'inflight')}) return;`,
+    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
+    ...asState(slice.start.body, names),
+    '  inflight = inflight + 1;'
+  ];
+  const editors = slice.editors
+    .map((editor) => {
+      const body = [...asState(editor.body, names), '  edited = true;'];
+      return `export const ${editor.name} = () => {\n${body.join('\n')}\n};`;
+    })
+    .join('\n\n');
+  const resolveExtras = [
+    '  if (inflight <= 0) return;',
+    '  inflight = inflight - 1;',
+    `  const before = ${slice.cellName};`,
+    ...asState(slice.resolve.body, names),
+    `  if (${slice.cellName} !== before && edited) stale = 1;`
+  ];
+  return [
+    ...declared(slice.cells),
+    'let inflight = 0;',
+    'let edited = false;',
+    'let stale = 0;',
+    '',
+    `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
+    '',
+    editors,
+    '',
+    `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
+    '',
+    'export const noStaleOverwrite = () => stale === 0;',
+    ''
+  ].join('\n');
 }
 
-function emitStaleNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
-  const resolve = slice.hasTokenGuard
-    ? `export const resolveLoad = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  if (loadToken !== navToken) return;
-  appliedToken = loadToken;
-};`
-    : `export const resolveLoad = () => {
-  if (inflight <= 0) return;
-  inflight = inflight - 1;
-  appliedToken = loadToken;
-  if (loadToken !== navToken) stale = 1;
-};`;
-  return `let navToken = 0;
-let appliedToken = 0;
-let loadToken = 0;
-let inflight = 0;
-let stale = 0;
-
-export const startLoad = () => {
-  if (inflight >= ${cap('inflight', slice.bounds)}) return;
-  inflight = inflight + 1;
-  loadToken = navToken;
-};
-
-export const navigate = () => {
-  if (navToken >= ${cap('nav', slice.bounds)}) return;
-  navToken = navToken + 1;
-};
-
-${resolve}
-
-export const noStaleNavApply = () => stale === 0;
-`;
+function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
+  const names = new Set(slice.cells.map((cell) => cell.name));
+  const startExtras = [
+    `  if (inflight >= ${cap(slice.bounds, 'inflight')}) return;`,
+    '  loadNav = nav;',
+    ...asState(slice.start.body, names),
+    '  inflight = inflight + 1;'
+  ];
+  const resolveExtras = [
+    '  if (inflight <= 0) return;',
+    '  inflight = inflight - 1;',
+    ...asState(slice.resolve.body, names),
+    '  if (loadNav !== nav) stale = 1;'
+  ];
+  return [
+    ...declared(slice.cells),
+    'let nav = 0;',
+    'let loadNav = 0;',
+    'let inflight = 0;',
+    'let stale = 0;',
+    '',
+    `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
+    '',
+    `export const ${slice.navigate.name} = () => {\n  if (nav >= ${cap(slice.bounds, 'nav')}) return;\n  nav = nav + 1;\n};`,
+    '',
+    `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
+    '',
+    'export const noStaleNavApply = () => stale === 0;',
+    ''
+  ].join('\n');
 }
 
 function emitForm(slice: Extract<FlowSlice, { kind: 'form-half-apply' }>): string {
-  void slice;
-  return `let formPhase = 0;
-
-export const formStart = () => {
-  if (formPhase !== 0) return;
-  formPhase = 1;
-};
-
-export const formFailMid = () => {
-  if (formPhase !== 1) return;
-  formPhase = 2;
-};
-
-export const formCommit = () => {
-  if (formPhase !== 1) return;
-  formPhase = 3;
-};
-
-export const noHalfAppliedForm = () => formPhase !== 2;
-`;
+  const names = new Set(slice.cells.map((cell) => cell.name));
+  const watch = slice.watch.filter((name) => names.has(name));
+  const startExtras = [
+    `  if (inflight >= ${cap(slice.bounds, 'inflight')}) return;`,
+    ...asState(slice.start.body, names),
+    '  inflight = inflight + 1;'
+  ];
+  const before = watch.map((name) => `  const before_${name} = ${name};`);
+  const changed = watch.map((name) => `(${name} !== before_${name})`);
+  const partial =
+    changed.length >= 2 ? `${changed[0]} !== ${changed[1]}` : changed[0] ? `${changed[0]} && false` : 'false';
+  const resolveInner = asState(slice.resolve.body, names).map((line) => `    ${line.trim()}`);
+  return [
+    ...declared(slice.cells),
+    'let inflight = 0;',
+    'let halfApply = 0;',
+    '',
+    `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
+    '',
+    `export const ${slice.resolve.name} = () => {`,
+    '  if (inflight <= 0) return;',
+    '  inflight = inflight - 1;',
+    ...before,
+    '  const apply = () => {',
+    ...resolveInner,
+    '  };',
+    '  apply();',
+    `  if (${partial}) halfApply = 1;`,
+    '};',
+    '',
+    'export const noHalfAppliedForm = () => halfApply === 0;',
+    ''
+  ].join('\n');
 }
 
 export function emitTlaTs(slice: FlowSlice): string {
   if (slice.kind === 'lifecycle-async') return emitLifecycle(slice);
-  if (slice.kind === 'stale-write') return emitStaleWrite(slice);
-  if (slice.kind === 'stale-nav') return emitStaleNav(slice);
+  if (slice.kind === 'stale-write') return emitStale(slice);
+  if (slice.kind === 'stale-nav') return emitNav(slice);
   return emitForm(slice);
 }
 
@@ -171,5 +211,5 @@ export function invariantOf(slice: FlowSlice): string {
   if (slice.kind === 'lifecycle-async') return 'noLateAfterDestroy';
   if (slice.kind === 'stale-write') return 'noStaleOverwrite';
   if (slice.kind === 'stale-nav') return 'noStaleNavApply';
-  return 'noHalfAppliedForm';
+  return     'noHalfAppliedForm';
 }
