@@ -25,7 +25,7 @@ On exit 1, paste the counterexample (family, seed, observations) before changing
 
 ## Install
 
-This checkout documents `0.6.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
+This checkout documents `0.6.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
 
 ```sh
 # Bun
@@ -95,7 +95,7 @@ bun run ci
 
 Java, TLC, and `tla2tools` are rejected. Primary checker: [everystate](https://github.com/mattzcarey/everystate). Tests cross-check with [tla](https://www.npmjs.com/package/tla).
 
-Evidence: [docs/core-readiness-evidence.md](docs/core-readiness-evidence.md). Reframe: [docs/reframe.md](docs/reframe.md). Audit triage: [docs/audit-triage.md](docs/audit-triage.md).
+Reframe: [docs/reframe.md](docs/reframe.md). Public audit summary: [docs/audit.md](docs/audit.md).
 
 ## Sources
 

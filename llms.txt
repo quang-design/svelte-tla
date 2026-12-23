@@ -1,6 +1,6 @@
 # svelte-tla
 
-> Private 0.6.0 tool: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and AST + runtime verify for Svelte 5 / SvelteKit. Not published to npm. A pass is checked at the `.cfg` bounds, not a proof of every program.
+> svelte-tla 0.6.0: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and AST + runtime verify for Svelte 5 / SvelteKit. Not published to npm yet; install from this GitHub repo or a packed tarball. A pass is checked at the `.cfg` bounds, not a proof of every program.
 
 App and library authors: `svelte-tla verify --repo .`
 Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
@@ -21,6 +21,7 @@ Exit codes: `0` = no `CONFIRMED_BUG` / conformance pass. `1` = confirmed bug or 
 
 - [README](README.md) — install, commands, audiences
 - [Reframe](docs/reframe.md) — two problems, two audiences
+- [Audit](docs/audit.md) — public verify sweep summary
 - [SKILL.md](skills/svelte-tla/SKILL.md) — agent mid-task workflow
 - [AGENTS.md](AGENTS.md) — build, test, invariants for coding agents
 

@@ -17,7 +17,7 @@ function fixture(files: Record<string, string>): string {
 }
 
 describe('executeRepo', () => {
-  it('mounts a named quang.design-style file from a local checkout', async () => {
+  it('mounts named fixture-site files from a local checkout', async () => {
     const root = mkdtempSync(join(tmpdir(), 'svelte-tla-exec-'));
     mkdirSync(join(root, 'src/routes/engineer/telescopic'), { recursive: true });
     writeFileSync(
@@ -27,7 +27,7 @@ describe('executeRepo', () => {
       </script>
       <p>{text}</p>`
     );
-    const namedRoot = join(root, 'quang.design');
+    const namedRoot = join(root, 'fixture-site');
     mkdirSync(join(namedRoot, 'src/routes/engineer/minesweeper'), { recursive: true });
     mkdirSync(join(namedRoot, 'src/lib/components/markdown'), { recursive: true });
     mkdirSync(join(namedRoot, 'src/lib/components/shared'), { recursive: true });
