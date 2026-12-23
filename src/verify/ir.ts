@@ -1329,8 +1329,10 @@ function expandBindings(
       out.push({ kind: 'opaque' });
       continue;
     }
-    seen.add(name);
-    const chain = functionChain(program, fn);
+    const owner = enclosingFunction(program, item.node) ?? fn;
+    const nextSeen = new Set(seen);
+    nextSeen.add(name);
+    const chain = functionChain(program, owner);
     let next: NameBinding[] = [];
     for (let i = chain.length - 1; i >= 0; i--) {
       next = lookupNamesInFunction(chain[i]!, name, item.node);
@@ -1343,7 +1345,7 @@ function expandBindings(
       else if (topObj) next = [{ kind: 'object', node: topObj }];
       else next = [{ kind: 'opaque' }];
     }
-    out.push(...expandBindings(program, fn, next, seen));
+    out.push(...expandBindings(program, owner, next, nextSeen));
   }
   return out;
 }
@@ -1460,7 +1462,8 @@ function methodsInObject(object: AstNode | undefined, method: string, program: A
     if (identName(asNode(prop.key)) !== method) continue;
     const value = asNode(prop.value);
     if (value && FUNCTION_TYPES.has(value.type)) return [value];
-    return resolveFns(program, fn, value);
+    const owner = object ? enclosingFunction(program, object) ?? fn : fn;
+    return resolveFns(program, owner, value);
   }
   return [];
 }

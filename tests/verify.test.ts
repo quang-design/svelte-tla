@@ -2680,4 +2680,72 @@ export async function load(event) {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
   });
+
+  it('flags a load whose later alias can still reach a var writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+function inert() {}
+function write(data) {
+  cached = data;
+}
+export async function load(event) {
+  var target = inert;
+  var apply = target;
+  if (event.flag) {
+    var target = write;
+    var apply = target;
+  }
+  const data = await fetch('/x');
+  apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose nested caller shadows an alias target', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+function write(data) {
+  cached = data;
+}
+export async function load() {
+  var apply = write;
+  const helper = () => {
+    var write = () => {};
+    apply(data);
+  };
+  const data = await fetch('/x');
+  helper();
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose nested caller shadows a method alias target', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+function write(data) {
+  cached = data;
+}
+export async function load() {
+  const api = { apply: write };
+  const helper = () => {
+    var write = () => {};
+    api.apply(data);
+  };
+  const data = await fetch('/x');
+  helper();
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });
