@@ -102,7 +102,7 @@ svelte-tla check --only attach
 | kit-forms | enhance / applyAction | `forms.js` |
 | kit-control-flow | redirect / error | `exports/index.js` |
 
-SYNC_COMMIT: 9e38b83dfb6bfa7fda22b2eec1220404a9cb5045
+SYNC_COMMIT: f92e7a650fde7e9e7db892b436424dded76283a6
 
 Move `SYNC_COMMIT` forward only after models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4`.
 
