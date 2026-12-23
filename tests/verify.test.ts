@@ -767,6 +767,39 @@ export async function load({ locals }) {
     expect(hits[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
   });
 
+  it('does not crash verify when a createSubscriber callback closes over a private field', async () => {
+    const root = fixture({
+      'src/Persisted.svelte.ts': `import { createSubscriber } from 'svelte/reactivity';
+
+export class Persisted {
+  #key = 'k';
+  subscribe = createSubscriber((update) => {
+    if (this.#key) update();
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'create-subscriber-lifecycle');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    expect(hits[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
+  });
+
+  it('skips an unreadable or unparsable file instead of crashing verify', async () => {
+    const root = fixture({
+      'src/Ok.svelte': `<script>
+  let n = $state(0);
+</script>
+<p>{n}</p>`,
+      'src/Broken.svelte': `<script>
+  let n = $state(0);
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(findings.every((finding) => finding.file !== 'src/Broken.svelte')).toBe(true);
+  });
+
   it('does not flag module $state in a .svelte.ts module that is only written from methods', async () => {
     const root = fixture({
       'src/keyboard.svelte.ts': `let isUsingKeyboard = $state(false);

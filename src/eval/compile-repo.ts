@@ -9,6 +9,7 @@ import { repoRoot } from '../models.ts';
 import {
   APP_ENV,
   APP_NAVIGATION,
+  APP_SERVER,
   APP_STATE,
   CLSX,
   DATES,
@@ -21,7 +22,6 @@ import {
   LZ_STRING,
   MODE,
   PATHS,
-  RUNED,
   SONNER,
   TABBABLE,
   TOOLBELT,
@@ -30,7 +30,9 @@ import {
   bitsModule,
   lucideModule,
   namedStubModule,
-  svecodocsModule
+  runedStubModule,
+  svecodocsModule,
+  threeStubModule
 } from './stubs.ts';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build']);
@@ -196,6 +198,7 @@ export function createCompiler(checkout: string): CompileRepo {
   const packages = new Map<string, string>();
   walkPackages(checkout, packages);
   const aliasCache = new Map<string, AliasRule[]>();
+  const proxyHrefs = new Set<string>();
 
   function installedHref(specifier: string): string | undefined {
     try {
@@ -257,6 +260,7 @@ export function createCompiler(checkout: string): CompileRepo {
     if (specifier === '$app/navigation') return writeOut('app-navigation.js', APP_NAVIGATION);
     if (specifier === '$app/env' || specifier === '$app/environment') return writeOut('app-env.js', APP_ENV);
     if (specifier === '$app/state' || specifier === '$app/stores') return writeOut('app-state.js', APP_STATE);
+    if (specifier === '$app/server') return writeOut('app-server.js', APP_SERVER);
     if (specifier.startsWith('$app/')) return writeOut('app-state.js', APP_STATE);
     if (specifier.includes('$types') || specifier.startsWith('@atproto/')) return writeOut('empty.js', 'export default {};\n');
     if (specifier === 'shiki' || specifier.startsWith('shiki/')) {
@@ -277,7 +281,15 @@ export function createCompiler(checkout: string): CompileRepo {
     }
     if (specifier === 'esm-env' || specifier.startsWith('esm-env/')) return writeOut('esm-env.js', ESM_ENV);
     if (specifier === 'runed' || specifier.startsWith('runed/')) {
-      return emitVirtual('runed.svelte.js', RUNED, 'module');
+      const names = importNames(statement);
+      return emitVirtual(`runed-${hash(names.join(','))}.svelte.js`, runedStubModule(names), 'module');
+    }
+    if (specifier === 'three' || specifier.startsWith('three/')) {
+      const empty = emitVirtual('empty.svelte', EMPTY_SVELTE, 'svelte');
+      const names = importNames(statement);
+      const href = writeOut(`three-${hash(specifier + ':' + names.join(','))}.js`, threeStubModule(empty, names));
+      proxyHrefs.add(href);
+      return href;
     }
     if (specifier === '@floating-ui/dom' || specifier === '@floating-ui/core') return writeOut('floating.js', FLOATING);
     if (specifier === 'tabbable') return writeOut('tabbable.js', TABBABLE);
@@ -287,7 +299,36 @@ export function createCompiler(checkout: string): CompileRepo {
     if (specifier.endsWith('.css')) return writeOut('empty-css.js', 'export default {};\n');
     const empty = emitVirtual('empty.svelte', EMPTY_SVELTE, 'svelte');
     const names = importNames(statement);
-    return writeOut(`stub-${hash(specifier + ':' + names.join(','))}.js`, namedStubModule(empty, names));
+    const href = writeOut(`stub-${hash(specifier + ':' + names.join(','))}.js`, namedStubModule(empty, names));
+    proxyHrefs.add(href);
+    return href;
+  }
+
+  function rewriteProxyImport(statement: string, href: string): string | undefined {
+    const trimmed = statement.trim();
+    if (trimmed.startsWith('export')) return undefined;
+    const local = `__stub_${hash(href)}`;
+    const namespace = /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from/.exec(statement);
+    if (namespace?.[1]) return `import ${namespace[1]} from '${href}';`;
+    if (/^import\s+['"]/.test(trimmed) || /^import\s*\(/.test(trimmed)) return undefined;
+    const lines = [`import ${local} from '${href}';`];
+    const defaultMatch = /^import\s+([A-Za-z_$][\w$]*)\s*(?:,|\s+from)/.exec(trimmed);
+    if (defaultMatch?.[1] && defaultMatch[1] !== 'type') {
+      lines.push(`const ${defaultMatch[1]} = ${local};`);
+    }
+    const named = /\{([^}]+)\}/.exec(statement);
+    if (named?.[1]) {
+      for (const part of named[1].split(',')) {
+        const cleaned = part.replace(/^\s*type\s+/, '').trim();
+        if (!cleaned) continue;
+        const bits = cleaned.split(/\s+as\s+/);
+        const imported = (bits[0] ?? '').trim();
+        const binding = (bits[1] ?? bits[0] ?? '').trim();
+        if (!imported || !binding || !/^[A-Za-z_$][\w$]*$/.test(binding)) continue;
+        lines.push(`const ${binding} = ${local}[${JSON.stringify(imported)}];`);
+      }
+    }
+    return lines.length > 1 ? lines.join('\n') : undefined;
   }
 
   function findLibDir(fromFile: string): string | undefined {
@@ -527,6 +568,10 @@ export function createCompiler(checkout: string): CompileRepo {
       const spec = a ?? b;
       if (!spec || spec.startsWith('file:') || spec.startsWith('/')) return full;
       const next = resolveSpecifier(fromFile, spec, generate, full);
+      if (proxyHrefs.has(next)) {
+        const rewritten = rewriteProxyImport(full, next);
+        if (rewritten) return rewritten;
+      }
       return full.replace(`'${spec}'`, `'${next}'`).replace(`"${spec}"`, `"${next}"`);
     });
   }

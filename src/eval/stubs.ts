@@ -92,6 +92,43 @@ export const APP_ENV = `export const browser = typeof document !== 'undefined';
 export const building = false;
 export const dev = false;
 export const version = 'eval';
+export const prerendering = false;
+`;
+
+export const APP_SERVER = `function remote(fn) {
+  const run = async (arg) => (typeof fn === 'function' ? fn(arg) : undefined);
+  run.refresh = async () => {};
+  run.set = () => {};
+  run.withOverride = () => () => {};
+  return run;
+}
+function pickFn(a, b) {
+  return typeof a === 'function' ? a : b;
+}
+export function prerender(a, b) { return remote(pickFn(a, b)); }
+export function query(a, b) { return remote(pickFn(a, b)); }
+query.batch = (a, b) => remote(pickFn(a, b));
+query.live = (a, b) => remote(pickFn(a, b));
+export function command(a, b) { return remote(pickFn(a, b)); }
+export function form(a, b) { return remote(pickFn(a, b)); }
+export function getRequestEvent() {
+  return {
+    params: {},
+    url: new URL('https://example.test/'),
+    route: { id: '/' },
+    fetch: async () => new Response('{}'),
+    locals: {},
+    request: new Request('https://example.test/')
+  };
+}
+export function read() { return new Response(''); }
+export function requested() {
+  const entries = [];
+  entries.refreshAll = async () => {};
+  entries.ignoreAll = async () => {};
+  entries.reconnectAll = async () => {};
+  return entries;
+}
 `;
 
 export const APP_NAVIGATION = `export function beforeNavigate() {}
@@ -457,6 +494,31 @@ export function watch(source, effect, options) {
 watch.pre = function watchPre(source, effect, options) {
   runWatcher(source, effect, 'pre', options);
 };
+
+export function useEventListener() {}
+
+export class Debounced {
+  #getter;
+  constructor(getter) {
+    this.#getter = getter;
+  }
+  get current() {
+    return typeof this.#getter === 'function' ? this.#getter() : this.#getter;
+  }
+}
+
+export class AnimationFrames {
+  constructor() {}
+  get current() { return 0; }
+}
+
+export class StateHistory {
+  log = [];
+  current;
+  constructor(getter) {
+    this.current = typeof getter === 'function' ? getter() : getter;
+  }
+}
 `;
 
 export const FLOATING = `export async function computePosition() {
@@ -617,19 +679,100 @@ export default { ${parts.join(', ')} };
 `;
 }
 
+const STUB_RUNTIME = `function noop() {}
+function stubValue(name, special) {
+  if (special && Object.prototype.hasOwnProperty.call(special, name)) return special[name];
+  if (name === 'then' || name === '__esModule') return undefined;
+  if (/^[A-Z]/.test(name)) {
+    const ctor = class {};
+    return new Proxy(ctor, {
+      construct(target, args) { return Reflect.construct(target, args); },
+      apply() { return Empty; },
+      get(target, prop, recv) {
+        if (prop in target || typeof prop === 'symbol') return Reflect.get(target, prop, recv);
+        return stubValue(String(prop), special);
+      }
+    });
+  }
+  const fn = function () {};
+  return new Proxy(fn, {
+    construct() { return {}; },
+    apply() { return undefined; },
+    get(target, prop, recv) {
+      if (prop in target || typeof prop === 'symbol') return Reflect.get(target, prop, recv);
+      return stubValue(String(prop), special);
+    }
+  });
+}
+function stubProxy(special) {
+  return new Proxy(Empty, {
+    get(_target, prop) {
+      if (prop === 'default') return Empty;
+      if (typeof prop === 'symbol') return undefined;
+      return stubValue(String(prop), special);
+    },
+    apply() { return Empty; },
+    construct() { return {}; }
+  });
+}
+`;
+
+function uniqueExportNames(names: string[]): string[] {
+  return [...new Set(names)].filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default');
+}
+
 export function namedStubModule(emptyHref: string, names: string[]): string {
-  const unique = [...new Set(names)].filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default');
+  const unique = uniqueExportNames(names);
   const lines = [
     `import Empty from '${emptyHref}';`,
-    `function noop() {}`,
-    `function stub(name) {`,
-    `  if (/^[A-Z]/.test(name)) return Empty;`,
-    `  return noop;`,
-    `}`,
-    `export default Empty;`
+    STUB_RUNTIME,
+    `const special = {};`,
+    `const proxy = stubProxy(special);`,
+    `export default proxy;`
   ];
   for (const name of unique) {
-    lines.push(`export const ${name} = stub(${JSON.stringify(name)});`);
+    lines.push(`export const ${name} = stubValue(${JSON.stringify(name)}, special);`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function threeStubModule(emptyHref: string, names: string[]): string {
+  const unique = uniqueExportNames(names).filter((name) => name !== 'REVISION');
+  const lines = [
+    `import Empty from '${emptyHref}';`,
+    STUB_RUNTIME,
+    `const special = { REVISION: '180' };`,
+    `const proxy = stubProxy(special);`,
+    `export default proxy;`,
+    `export const REVISION = '180';`
+  ];
+  for (const name of unique) {
+    lines.push(`export const ${name} = stubValue(${JSON.stringify(name)}, special);`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+const RUNED_EXPORTS = new Set([
+  'Context',
+  'PersistedState',
+  'ElementSize',
+  'Previous',
+  'IsMounted',
+  'useDebounce',
+  'watch',
+  'useEventListener',
+  'Debounced',
+  'AnimationFrames',
+  'StateHistory'
+]);
+
+export function runedStubModule(names: string[]): string {
+  const extra = uniqueExportNames(names).filter((name) => !RUNED_EXPORTS.has(name));
+  if (extra.length === 0) return RUNED;
+  const lines = [RUNED, 'function noop() {}'];
+  for (const name of extra) {
+    if (/^[A-Z]/.test(name)) lines.push(`export class ${name} { constructor() {} }`);
+    else lines.push(`export function ${name}() {}`);
   }
   return lines.join('\n') + '\n';
 }

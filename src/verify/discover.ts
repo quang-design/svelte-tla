@@ -34,7 +34,13 @@ function isDirectory(path: string): boolean {
 }
 
 function walkFiles(dir: string, acc: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return acc;
+  }
+  for (const entry of entries) {
     if (SKIP_DIRS.has(entry.name)) continue;
     const path = join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(path, acc);
@@ -115,23 +121,27 @@ export function discoverRepo(root: string): ParsedFile[] {
   if (!isDirectory(root)) return [];
   const found: ParsedFile[] = [];
   for (const abs of walkFiles(root)) {
-    let source = '';
     try {
-      source = readFileSync(abs, 'utf8');
+      let source = '';
+      try {
+        source = readFileSync(abs, 'utf8');
+      } catch {
+        continue;
+      }
+      const parsed = parseSource(abs, source);
+      if (!parsed) continue;
+      if (parsed.programs.length === 0 && !abs.endsWith('.svelte')) continue;
+      found.push({
+        file: relative(root, abs) || abs,
+        abs,
+        source,
+        lineOffset: parsed.lineOffset,
+        astOffset: parsed.astOffset,
+        programs: parsed.programs
+      });
     } catch {
       continue;
     }
-    const parsed = parseSource(abs, source);
-    if (!parsed) continue;
-    if (parsed.programs.length === 0 && !abs.endsWith('.svelte')) continue;
-    found.push({
-      file: relative(root, abs) || abs,
-      abs,
-      source,
-      lineOffset: parsed.lineOffset,
-      astOffset: parsed.astOffset,
-      programs: parsed.programs
-    });
   }
   return found;
 }

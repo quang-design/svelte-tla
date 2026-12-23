@@ -465,38 +465,62 @@ async function mountComponent(repo: string, file: ParsedFile): Promise<IsolatedR
   }
 }
 
+const CONFIRM_TIMEOUT_MS = 10_000;
+const isolatedMounts = new Map<string, IsolatedResult>();
+const userFileRuns = new Map<string, IsolatedResult>();
+
 async function runUserFile(repo: string, file: ParsedFile): Promise<IsolatedResult> {
-  if (file.abs.endsWith('.svelte')) return mountComponent(repo, file);
-  if (file.abs.endsWith('.svelte.ts') || file.abs.endsWith('.svelte.js')) return executeModule(repo, file);
-  return { ok: false, error: 'not a component or svelte module' };
+  const cacheKey = `${repo}:${file.abs}`;
+  const cached = userFileRuns.get(cacheKey);
+  if (cached) return cached;
+  let result: IsolatedResult;
+  if (file.abs.endsWith('.svelte')) result = await mountComponent(repo, file);
+  else if (file.abs.endsWith('.svelte.ts') || file.abs.endsWith('.svelte.js')) result = await executeModule(repo, file);
+  else result = { ok: false, error: 'not a component or svelte module' };
+  userFileRuns.set(cacheKey, result);
+  return result;
 }
 
 function mountUserFileIsolated(repo: string, file: ParsedFile): IsolatedResult {
+  const cacheKey = `${repo}:${file.abs}`;
+  const cached = isolatedMounts.get(cacheKey);
+  if (cached) return cached;
   const helper = join(repoRoot(), 'src/verify/mount-isolated.ts');
   const result = spawnSync(process.execPath, ['--conditions=browser', helper, repo, file.abs], {
     encoding: 'utf8',
-    cwd: repoRoot()
+    cwd: repoRoot(),
+    timeout: CONFIRM_TIMEOUT_MS,
+    killSignal: 'SIGKILL'
   });
+  if (result.error && (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
+    const timedOut = { ok: false, error: `timed out after ${CONFIRM_TIMEOUT_MS}ms` };
+    isolatedMounts.set(cacheKey, timedOut);
+    return timedOut;
+  }
   const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  let parsed: IsolatedResult;
   if (combined.includes('effect_update_depth_exceeded')) {
-    return { ok: false, error: 'effect_update_depth_exceeded' };
+    parsed = { ok: false, error: 'effect_update_depth_exceeded' };
+  } else if (combined.includes('state_unsafe_mutation')) {
+    parsed = { ok: false, error: 'state_unsafe_mutation' };
+  } else {
+    const line = (result.stdout ?? '')
+      .split('\n')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .at(-1);
+    if (!line) {
+      parsed = { ok: false, error: result.stderr?.trim() || 'isolated mount produced no output' };
+    } else {
+      try {
+        parsed = JSON.parse(line) as IsolatedResult;
+      } catch {
+        parsed = { ok: false, error: `isolated mount returned non-JSON: ${line}` };
+      }
+    }
   }
-  if (combined.includes('state_unsafe_mutation')) {
-    return { ok: false, error: 'state_unsafe_mutation' };
-  }
-  const line = (result.stdout ?? '')
-    .split('\n')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .at(-1);
-  if (!line) {
-    return { ok: false, error: result.stderr?.trim() || 'isolated mount produced no output' };
-  }
-  try {
-    return JSON.parse(line) as IsolatedResult;
-  } catch {
-    return { ok: false, error: `isolated mount returned non-JSON: ${line}` };
-  }
+  isolatedMounts.set(cacheKey, parsed);
+  return parsed;
 }
 
 function findCall(file: ParsedFile, match: (node: AstNode) => boolean): AstNode | undefined {
@@ -654,8 +678,9 @@ async function confirmExtractedSubscriber(file: ParsedFile, callback: string): P
   await ensureDom();
   await loadSvelte();
   const { compileClientModule } = await import('../harness/compile.ts');
-  const href = compileClientModule(
-    `
+  try {
+    const href = compileClientModule(
+      `
     import { flushSync } from 'svelte';
     import { createSubscriber } from 'svelte/reactivity';
     export async function start() {
@@ -686,9 +711,8 @@ async function confirmExtractedSubscriber(file: ParsedFile, callback: string): P
       return { starts, stops, target, update };
     }
     `,
-    'verify-file-subscriber'
-  );
-  try {
+      'verify-file-subscriber'
+    );
     const mod = (await import(href)) as { start: () => Promise<{ starts: number; stops: number }> };
     const result = await mod.start();
     if (result.starts >= 1 && result.stops === 0) {
@@ -1023,6 +1047,75 @@ async function confirmSsrLeak(repo: string, file: ParsedFile | undefined): Promi
   }
 }
 
+async function confirmOne(
+  repo: string,
+  file: ParsedFile | undefined,
+  finding: HazardFinding
+): Promise<Confirm | undefined> {
+  if (finding.hazard === 'async-onmount-cleanup') {
+    return confirmAsyncOnMount(repo, file);
+  }
+  if (finding.hazard === 'create-subscriber-lifecycle') {
+    return confirmCreateSubscriber(repo, file);
+  }
+  if (finding.hazard === 'effect-cycle') {
+    return (
+      (await confirmUserCycle(repo, file)) ?? {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: 'runtime: cycle check needs an executable component or module'
+      }
+    );
+  }
+  if (finding.hazard === 'derived-side-effect') {
+    return (
+      (await confirmUserDerived(repo, file)) ?? {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: 'runtime: derived check needs an executable component or module'
+      }
+    );
+  }
+  if (finding.hazard === 'effect-async-no-cancel') {
+    return confirmEffectAsync(repo, file, finding);
+  }
+  if (finding.hazard === 'effect-cleanup-stale-ref') {
+    return confirmCleanup(repo, file, finding);
+  }
+  if (finding.hazard === 'kit-redirect-swallowed') {
+    return confirmKitRedirect(repo, file);
+  }
+  if (finding.hazard === 'kit-shared-module-state') {
+    return confirmSharedState(repo, file);
+  }
+  if (finding.hazard === 'kit-async-beforenavigate') {
+    return confirmBeforeNavigate(file);
+  }
+  if (finding.hazard === 'kit-stale-load') {
+    return confirmStaleLoad(repo, file);
+  }
+  if (finding.hazard === 'module-ssr-leak') {
+    return confirmSsrLeak(repo, file);
+  }
+  return undefined;
+}
+
+async function withConfirmTimeout(work: Promise<Confirm | undefined>, file: string): Promise<Confirm | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<Confirm>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: confirmer timed out after ${CONFIRM_TIMEOUT_MS}ms for ${file}`
+      });
+    }, CONFIRM_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    void work.catch(() => {});
+  }
+}
+
 export async function confirmFindings(
   repo: string,
   files: ParsedFile[],
@@ -1030,40 +1123,21 @@ export async function confirmFindings(
 ): Promise<HazardFinding[]> {
   if (findings.length === 0) return findings;
   if (!(await runtimeReady())) return findings;
+  isolatedMounts.clear();
+  userFileRuns.clear();
   const byFile = new Map(files.map((file) => [file.file, file]));
   const confirmed: HazardFinding[] = [];
 
   for (const finding of findings) {
     const file = byFile.get(finding.file);
     let result: Confirm | undefined;
-    if (finding.hazard === 'async-onmount-cleanup') {
-      result = await confirmAsyncOnMount(repo, file);
-    } else if (finding.hazard === 'create-subscriber-lifecycle') {
-      result = await confirmCreateSubscriber(repo, file);
-    } else if (finding.hazard === 'effect-cycle') {
-      result = (await confirmUserCycle(repo, file)) ?? {
+    try {
+      result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
+    } catch (error) {
+      result = {
         verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: 'runtime: cycle check needs an executable component or module'
+        evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
       };
-    } else if (finding.hazard === 'derived-side-effect') {
-      result = (await confirmUserDerived(repo, file)) ?? {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: 'runtime: derived check needs an executable component or module'
-      };
-    } else if (finding.hazard === 'effect-async-no-cancel') {
-      result = await confirmEffectAsync(repo, file, finding);
-    } else if (finding.hazard === 'effect-cleanup-stale-ref') {
-      result = await confirmCleanup(repo, file, finding);
-    } else if (finding.hazard === 'kit-redirect-swallowed') {
-      result = await confirmKitRedirect(repo, file);
-    } else if (finding.hazard === 'kit-shared-module-state') {
-      result = await confirmSharedState(repo, file);
-    } else if (finding.hazard === 'kit-async-beforenavigate') {
-      result = await confirmBeforeNavigate(file);
-    } else if (finding.hazard === 'kit-stale-load') {
-      result = await confirmStaleLoad(repo, file);
-    } else if (finding.hazard === 'module-ssr-leak') {
-      result = await confirmSsrLeak(repo, file);
     }
     if (!result) {
       confirmed.push(finding);

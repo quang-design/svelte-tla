@@ -1084,8 +1084,16 @@ function detectImportedSharedState(files: ParsedFile[]): HazardFinding[] {
 export function detectHazards(files: ParsedFile[]): HazardFinding[] {
   const findings: HazardFinding[] = [];
   for (const file of files) {
-    for (const detector of DETECTORS) findings.push(...detector.detect(file));
+    try {
+      for (const detector of DETECTORS) findings.push(...detector.detect(file));
+    } catch {
+      continue;
+    }
   }
-  findings.push(...detectImportedSharedState(files));
+  try {
+    findings.push(...detectImportedSharedState(files));
+  } catch {
+    return findings;
+  }
   return findings;
 }

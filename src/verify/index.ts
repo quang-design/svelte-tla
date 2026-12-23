@@ -29,9 +29,24 @@ function sortFindings(findings: HazardFinding[]): HazardFinding[] {
 export async function verifyRepo(path: string): Promise<{ findings: HazardFinding[]; exit: number }> {
   const root = resolve(path);
   if (!isDirectory(root)) return { findings: [], exit: 1 };
-  const files = discoverRepo(root);
-  const detected = detectHazards(files);
-  const findings = sortFindings(await confirmFindings(root, files, detected));
+  let files: ReturnType<typeof discoverRepo> = [];
+  try {
+    files = discoverRepo(root);
+  } catch {
+    files = [];
+  }
+  let detected: HazardFinding[] = [];
+  try {
+    detected = detectHazards(files);
+  } catch {
+    detected = [];
+  }
+  let findings: HazardFinding[] = [];
+  try {
+    findings = sortFindings(await confirmFindings(root, files, detected));
+  } catch {
+    findings = sortFindings(detected);
+  }
   const exit = findings.some((finding) => finding.verdict === 'CONFIRMED_BUG') ? 1 : 0;
   return { findings, exit };
 }

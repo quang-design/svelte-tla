@@ -112,6 +112,48 @@ describe('executeRepo', () => {
     target.remove();
   });
 
+  it('stubs $app/server prerender and $app/environment flags', async () => {
+    const root = fixture({
+      'src/remote.ts': `import { prerender } from '$app/server';
+import { browser, building, dev, version } from '$app/environment';
+export const load = prerender(async () => ({ browser, building, dev, version }));
+`
+    });
+    const href = createCompiler(root).emit(join(root, 'src/remote.ts'));
+    const mod = (await import(href)) as { load: () => Promise<{ version: string }> };
+    const value = await mod.load();
+    expect(value.version).toBe('eval');
+  });
+
+  it('stubs unknown package named exports as callable noops and constructible classes', async () => {
+    const root = fixture({
+      'src/use.ts': `import { useEventListener, Debounced } from 'missing-runed';
+export function start() { useEventListener(); }
+export const delayed = new Debounced();
+`
+    });
+    const href = createCompiler(root).emit(join(root, 'src/use.ts'));
+    const mod = (await import(href)) as { start: () => void; delayed: object };
+    expect(() => mod.start()).not.toThrow();
+    expect(mod.delayed).toBeDefined();
+  });
+
+  it('stubs three REVISION as a string', async () => {
+    const root = fixture({
+      'src/revision.ts': `import { REVISION } from 'three';
+export const normalized = REVISION.replace('dev', '');
+`,
+      'src/ns.ts': `import * as THREE from 'three';
+export const normalized = THREE.REVISION.replace('dev', '');
+`
+    });
+    const compiler = createCompiler(root);
+    const named = (await import(compiler.emit(join(root, 'src/revision.ts')))) as { normalized: string };
+    const ns = (await import(compiler.emit(join(root, 'src/ns.ts')))) as { normalized: string };
+    expect(named.normalized).toBe('180');
+    expect(ns.normalized).toBe('180');
+  });
+
   it('stubs svelte-toolbelt box with readable and writable current', async () => {
     const root = fixture({
       'src/state.svelte.ts': `import { box } from 'svelte-toolbelt';
