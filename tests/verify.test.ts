@@ -2182,4 +2182,124 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
   });
+
+  it('still flags a form when a helper writes after the catch', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    const extra = () => { first = 1; };
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    extra();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when a forEach writes after the catch', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    [1].forEach(() => { first = 1; });
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('does not flag a form whose forEach writes are rolled back', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    [1].forEach(() => { first = 1; });
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
+
+  it('flags a load that writes the module cache through a shadowed object method', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `function decoy() {
+  const api = { apply() {} };
+  void api;
+}
+const api = {
+  apply(data) {
+    cached = data;
+  }
+};
+let cached;
+export async function load() {
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load that writes the module cache through this.method', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+const api = {
+  apply(data) {
+    this.write(data);
+  },
+  write(data) {
+    cached = data;
+  }
+};
+export async function load() {
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });
