@@ -2302,4 +2302,108 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('still flags a form when this.extra writes after the catch', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    const api = {
+      extra() { first = 1; },
+      run() { this.extra(); }
+    };
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    api.run();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when a wrapper calls the writer after the catch', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    const extra = () => { first = 1; };
+    const wrap = () => { extra(); };
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    wrap();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when a script-level helper writes after the catch', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const extra = () => { first = 1; };
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    extra();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose nested helper writes the cache through an enclosing object', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  const api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  const helper = (data) => {
+    api.apply(data);
+  };
+  const data = await fetch('/x');
+  helper(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });

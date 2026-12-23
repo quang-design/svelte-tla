@@ -1205,10 +1205,41 @@ function topLevelObject(program: AstNode, name: string): AstNode | undefined {
   return undefined;
 }
 
+function functionChain(program: AstNode, target: AstNode): AstNode[] {
+  let found: AstNode[] | undefined;
+  const walk = (node: AstNode, stack: AstNode[]): void => {
+    if (found) return;
+    const next = FUNCTION_TYPES.has(node.type) ? [...stack, node] : stack;
+    if (node === target) {
+      found = next;
+      return;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child, next);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child, next);
+      }
+    }
+  };
+  walk(program, []);
+  return found ?? (FUNCTION_TYPES.has(target.type) ? [target] : []);
+}
+
 function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
   const name = identName(arg);
   if (!name) return undefined;
-  return objectInFunction(fn, name) ?? topLevelObject(program, name);
+  const chain = functionChain(program, fn);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const found = objectInFunction(chain[i]!, name);
+    if (found) return found;
+  }
+  return topLevelObject(program, name);
 }
 
 function methodInObject(object: AstNode | undefined, method: string, program: AstNode, fn: AstNode): AstNode | undefined {
@@ -1600,22 +1631,80 @@ function catchWrites(body: AstNode, names: Set<string>): Set<string> {
   return rolled;
 }
 
-function callsHelper(program: AstNode, root: AstNode, call: AstNode, helper: AstNode): boolean {
-  if (resolveCall(program, root, asNode(call.callee)) === helper) return true;
+function callsHelper(
+  program: AstNode,
+  root: AstNode,
+  call: AstNode,
+  helper: AstNode,
+  self?: AstNode
+): boolean {
+  if (resolveCall(program, root, asNode(call.callee), self) === helper) return true;
   const args = Array.isArray(call.arguments) ? call.arguments : [];
   return args.some((item) => resolveFn(program, root, asNode(item)) === helper);
 }
 
-function helperCalledAfter(fn: AstNode, helper: AstNode, program: AstNode, after: number): boolean {
-  for (const root of loadReachable(fn, program)) {
+function invokedCallees(
+  program: AstNode,
+  root: AstNode,
+  call: AstNode,
+  self: AstNode | undefined,
+  deferred: boolean
+): AstNode[] {
+  const found: AstNode[] = [];
+  const callee = asNode(call.callee);
+  if (deferred || !deferredCall(callee)) {
+    const resolved = resolveCall(program, root, callee, self);
+    if (resolved) found.push(resolved);
+  }
+  const args = Array.isArray(call.arguments) ? call.arguments : [];
+  for (const item of args) {
+    const arg = resolveFn(program, root, asNode(item));
+    if (arg) found.push(arg);
+  }
+  return found;
+}
+
+function helperInvokedAfter(
+  fn: AstNode,
+  helper: AstNode,
+  program: AstNode,
+  after: number,
+  deferred: boolean
+): boolean {
+  const seen = new Set<AstNode>();
+  const selfOf = new Map<AstNode, AstNode>();
+  const queue: Array<{ node: AstNode; gated: boolean }> = [{ node: fn, gated: true }];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (!current.gated && seen.has(current.node)) continue;
+    if (!current.gated) seen.add(current.node);
     let hit = false;
-    walkInvoked(root, (part) => {
-      if (hit || part.type !== 'CallExpression' || part.start < after) return;
-      if (callsHelper(program, root, part, helper)) hit = true;
+    walkInvoked(current.node, (part) => {
+      if (hit || (part.type !== 'CallExpression' && part.type !== 'NewExpression')) return;
+      if (current.gated && part.start < after) return;
+      if (part.type === 'CallExpression' && callsHelper(program, current.node, part, helper, selfOf.get(current.node))) {
+        hit = true;
+        return;
+      }
+      const callee = asNode(part.callee);
+      const object = asNode(callee?.object);
+      const self =
+        object?.type === 'ThisExpression'
+          ? selfOf.get(current.node)
+          : objectFromArg(program, current.node, object);
+      for (const next of invokedCallees(program, current.node, part, selfOf.get(current.node), deferred)) {
+        if (next === helper) hit = true;
+        if (self) selfOf.set(next, self);
+        queue.push({ node: next, gated: false });
+      }
     });
     if (hit) return true;
   }
   return false;
+}
+
+function helperCalledAfter(fn: AstNode, helper: AstNode, program: AstNode, after: number): boolean {
+  return helperInvokedAfter(fn, helper, program, after, true);
 }
 
 function cellWriteNodes(fn: AstNode, names: Set<string>, program: AstNode): AstNode[] {
@@ -1644,16 +1733,15 @@ function cellWriteNodes(fn: AstNode, names: Set<string>, program: AstNode): AstN
   return writes;
 }
 
-function invokedBefore(owner: AstNode, helper: AstNode, program: AstNode, end: number): boolean {
-  for (const root of syncReachable(owner, program)) {
-    let late = false;
-    walkInvoked(root, (part) => {
-      if (late || part.type !== 'CallExpression') return;
-      if (callsHelper(program, root, part, helper) && part.start >= end) late = true;
-    });
-    if (late) return false;
+function ownerOfWrite(fn: AstNode, write: AstNode, program: AstNode): AstNode {
+  for (const root of loadReachable(fn, program)) {
+    if (containsNode(root, write)) return ownerFunction(root, write);
   }
-  return true;
+  return ownerFunction(fn, write);
+}
+
+function invokedBefore(owner: AstNode, helper: AstNode, program: AstNode, end: number): boolean {
+  return !helperInvokedAfter(owner, helper, program, end, false);
 }
 
 function hasCompensation(fn: AstNode, cells: string[], program: AstNode): boolean {
@@ -1669,12 +1757,12 @@ function hasCompensation(fn: AstNode, cells: string[], program: AstNode): boolea
     if (!body) return;
     const owner = ownerFunction(fn, node);
     const sync = new Set(syncReachable(owner, program));
-    if (!writes.every((write) => sync.has(ownerFunction(fn, write)))) return;
+    if (!writes.every((write) => sync.has(ownerOfWrite(fn, write, program)))) return;
     const rolled = catchWrites(body, names);
     if (!cells.every((name) => rolled.has(name))) return;
     if (
       !writes.every((write) => {
-        const writeOwner = ownerFunction(fn, write);
+        const writeOwner = ownerOfWrite(fn, write, program);
         if (writeOwner === owner) return write.start < node.end;
         return invokedBefore(owner, writeOwner, program, node.end);
       })
