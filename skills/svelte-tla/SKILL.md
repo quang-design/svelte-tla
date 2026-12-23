@@ -97,7 +97,7 @@ Static hits start as `NEEDS_RUNTIME_CHECK`. Promote `CONFIRMED_BUG` only when th
 | kit-forms | enhance / applyAction | `forms.js`, `client.js:2595` |
 | kit-control-flow | redirect / error / isRedirect | `exports/index.js:75/90/112/129` |
 
-SYNC_COMMIT: a038f6824986c5affd8708a8b6c3f336ea75131d
+SYNC_COMMIT: f110b9841f92d7e34c8720a97fe45e41a85daf31
 
 Move `SYNC_COMMIT` forward only after models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4`.
 
