@@ -128,7 +128,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | kit-forms | enhance / applyAction | `forms.js`, `client.js:2595` |
 | kit-control-flow | redirect / error / isRedirect | `exports/index.js:75/90/112/129` |
 
-SYNC_COMMIT: bc9b084e4b57cf6c8127ae33b48f7b2c445020f7
+SYNC_COMMIT: b76a2575dcaaa3ed9e7a39fbb546ad2ce9cd2d3e
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4` at that commit. Local `sveltejs/svelte` `packages/svelte@5.63.0` at `27792bd0186a7e0ba05f4e0eb0159ca0e145fa60` also passes `conformance` seeds `1,2,3,7,11`.
 
