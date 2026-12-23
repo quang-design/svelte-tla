@@ -1606,4 +1606,131 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'effect-async-no-cancel').length).toBeGreaterThan(0);
   });
+
+  it('still flags a module cache when a nested local reuses the same name', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+
+export async function load() {
+  const data = await fetch('/x');
+  {
+    const cached = data;
+    void cached;
+  }
+  cached = data;
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('does not flag a load that writes the cache only when the token matches', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export async function load() {
+  const mine = ++seq;
+  const data = await fetch('/x');
+  if (mine === seq) cached = data;
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not treat a nested factory return as the attach body', async () => {
+    const root = fixture({
+      'src/Factory.svelte': `<script>
+  function makeAttach() {
+    const unused = () => {
+      return (node) => {
+        fetch('/frame').then(() => {
+          node.textContent = 'late';
+        });
+      };
+    };
+    void unused;
+    return (node) => {
+      node.textContent = 'ok';
+    };
+  }
+</script>
+<div {@attach makeAttach()}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('does not flag a then load that returns when the token mismatches', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export function load() {
+  const mine = ++seq;
+  return fetch('/x').then((data) => {
+    if (mine !== seq) return cached;
+    cached = data;
+    return cached;
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not flag a store form whose try writes are restored with set', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  import { writable } from 'svelte/store';
+  const first = writable(0);
+  const second = writable(0);
+  const save = async () => {
+    await fetch('/save');
+    try {
+      first.set(1);
+      second.set(1);
+      throw new Error('mid');
+    } catch {
+      first.set(0);
+      second.set(0);
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{$first}{$second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
+
+  it('does not flag a form whose catch rolls back writes made before the try', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
 });

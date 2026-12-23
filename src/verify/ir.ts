@@ -339,10 +339,23 @@ function collectReturns(fn: AstNode): AstNode[] {
   if (!body) return [];
   if (fn.type === 'ArrowFunctionExpression' && fn.expression) return [body];
   const returns: AstNode[] = [];
-  walkAst(body, (node) => {
+  const visit = (node: AstNode): void => {
     if (node !== body && FUNCTION_TYPES.has(node.type)) return;
     if (node.type === 'ReturnStatement' && asNode(node.argument)) returns.push(asNode(node.argument)!);
-  });
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) visit(child);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) visit(child);
+      }
+    }
+  };
+  visit(body);
   return returns;
 }
 
@@ -1030,43 +1043,79 @@ function moduleMutableNames(program: AstNode): Set<string> {
   return names;
 }
 
-function loadBoundNames(fn: AstNode): Set<string> {
-  const names = new Set<string>();
-  const params = Array.isArray(fn.params) ? fn.params : [];
-  for (const param of params) {
-    for (const name of patternNames(asNode(param))) names.add(name);
+function scopeBindings(node: AstNode): string[] {
+  const names: string[] = [];
+  if (FUNCTION_TYPES.has(node.type)) {
+    const params = Array.isArray(node.params) ? node.params : [];
+    for (const param of params) names.push(...patternNames(asNode(param)));
   }
-  walkAst(fn, (node) => {
-    if (node.type === 'VariableDeclarator') {
-      for (const name of patternNames(asNode(node.id))) names.add(name);
+  if (node.type === 'CatchClause') names.push(...patternNames(asNode(node.param)));
+  if (node.type === 'ForOfStatement' || node.type === 'ForInStatement' || node.type === 'ForStatement') {
+    const left = asNode(node.type === 'ForStatement' ? node.init : node.left);
+    if (left?.type === 'VariableDeclaration') {
+      const declarations = Array.isArray(left.declarations) ? left.declarations : [];
+      for (const entry of declarations) names.push(...patternNames(asNode(asNode(entry)?.id)));
     }
-    if (node !== fn && FUNCTION_TYPES.has(node.type)) {
-      const nested = Array.isArray(node.params) ? node.params : [];
-      for (const param of nested) {
-        for (const name of patternNames(asNode(param))) names.add(name);
+  }
+  if (node.type === 'BlockStatement' || node.type === 'Program') {
+    const body = Array.isArray(node.body) ? node.body : [];
+    for (const stmt of body) {
+      const item = asNode(stmt);
+      if (!item) continue;
+      const declaration =
+        item.type === 'VariableDeclaration'
+          ? item
+          : item.type === 'FunctionDeclaration'
+            ? item
+            : undefined;
+      if (!declaration) continue;
+      if (declaration.type === 'FunctionDeclaration') {
+        const name = identName(asNode(declaration.id));
+        if (name) names.push(name);
+        continue;
       }
+      const declarations = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+      for (const entry of declarations) names.push(...patternNames(asNode(asNode(entry)?.id)));
     }
-  });
+  }
   return names;
+}
+
+function shadowed(scopes: Set<string>[], name: string): boolean {
+  return scopes.some((scope) => scope.has(name));
 }
 
 function loadUsesModuleCache(fn: AstNode, names: Set<string>): boolean {
   if (names.size === 0) return false;
-  const locals = loadBoundNames(fn);
   let found = false;
-  walkParents(fn, (node, parent) => {
-    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name) && !locals.has(node.name)) {
-      if (parent?.type === 'MemberExpression' && asNode(parent.property) === node && !parent.computed) return;
-      if (parent?.type === 'Property' && asNode(parent.key) === node && !parent.computed) return;
-      if (parent?.type === 'VariableDeclarator' && asNode(parent.id) === node) return;
-      found = true;
+  const visit = (node: AstNode, parent: AstNode | undefined, scopes: Set<string>[]): void => {
+    const next = [...scopes, new Set(scopeBindings(node))];
+    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name) && !shadowed(next, node.name)) {
+      const skip =
+        (parent?.type === 'MemberExpression' && asNode(parent.property) === node && !parent.computed) ||
+        (parent?.type === 'Property' && asNode(parent.key) === node && !parent.computed) ||
+        (parent?.type === 'VariableDeclarator' && asNode(parent.id) === node);
+      if (!skip) found = true;
     }
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       const root = identName(target) ?? memberRoot(target);
-      if (root && names.has(root) && !locals.has(root)) found = true;
+      if (root && names.has(root) && !shadowed(next, root)) found = true;
     }
-  });
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) visit(child, node, next);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) visit(child, node, next);
+      }
+    }
+  };
+  visit(fn, undefined, []);
   return found;
 }
 
@@ -1075,8 +1124,27 @@ function awaitCompletions(fn: AstNode): number[] {
   walkAst(fn, (node) => {
     if (node.type === 'AwaitExpression') ends.push(node.end);
     if (node.type === 'ForOfStatement' && node.await) ends.push(node.end);
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node.callee);
+      if (callee?.type === 'MemberExpression' && identName(asNode(callee.property)) === 'then') {
+        const args = Array.isArray(node.arguments) ? node.arguments : [];
+        const cb = asNode(args[0]);
+        if (cb) ends.push(cb.start);
+      }
+    }
   });
   return ends;
+}
+
+function compareNames(node: AstNode): { left: string | undefined; right: string | undefined; op: string } | undefined {
+  if (node.type !== 'BinaryExpression') return undefined;
+  const op = String(node.operator ?? '');
+  if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return undefined;
+  return {
+    left: identName(asNode(node.left)) ?? memberRoot(asNode(node.left)),
+    right: identName(asNode(node.right)) ?? memberRoot(asNode(node.right)),
+    op
+  };
 }
 
 function tokenCompare(node: AstNode | undefined): boolean {
@@ -1085,12 +1153,38 @@ function tokenCompare(node: AstNode | undefined): boolean {
   if (node.type === 'LogicalExpression') {
     return tokenCompare(asNode(node.left)) || tokenCompare(asNode(node.right));
   }
-  if (node.type !== 'BinaryExpression') return false;
-  const op = String(node.operator ?? '');
-  if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return false;
-  const left = identName(asNode(node.left)) ?? memberRoot(asNode(node.left));
-  const right = identName(asNode(node.right)) ?? memberRoot(asNode(node.right));
-  return Boolean((left && TOKEN_NAME.test(left)) || (right && TOKEN_NAME.test(right)));
+  const names = compareNames(node);
+  if (!names) return false;
+  return Boolean((names.left && TOKEN_NAME.test(names.left)) || (names.right && TOKEN_NAME.test(names.right)));
+}
+
+function ownershipCompare(node: AstNode | undefined): boolean {
+  if (!node) return false;
+  if (node.type === 'UnaryExpression' && node.operator === '!') return ownershipCompare(asNode(node.argument));
+  if (node.type === 'LogicalExpression') {
+    return ownershipCompare(asNode(node.left)) || ownershipCompare(asNode(node.right));
+  }
+  const names = compareNames(node);
+  if (!names?.left || !names.right) return false;
+  return TOKEN_NAME.test(names.left) || TOKEN_NAME.test(names.right);
+}
+
+function matchSide(node: AstNode | undefined): 'consequent' | 'alternate' | undefined {
+  if (!node) return undefined;
+  if (node.type === 'UnaryExpression' && node.operator === '!') {
+    const inner = matchSide(asNode(node.argument));
+    if (inner === 'consequent') return 'alternate';
+    if (inner === 'alternate') return 'consequent';
+    return undefined;
+  }
+  if (node.type === 'LogicalExpression' && node.operator === '&&') {
+    return matchSide(asNode(node.left)) ?? matchSide(asNode(node.right));
+  }
+  const names = compareNames(node);
+  if (!names?.left || !names.right) return undefined;
+  if (!(TOKEN_NAME.test(names.left) || TOKEN_NAME.test(names.right))) return undefined;
+  if (names.op === '===' || names.op === '==') return 'consequent';
+  return 'alternate';
 }
 
 function branchExits(node: AstNode | undefined): boolean {
@@ -1102,17 +1196,50 @@ function branchExits(node: AstNode | undefined): boolean {
   return hit;
 }
 
-function hasLoadTokenGuard(fn: AstNode): boolean {
+function nodeContains(parent: AstNode, child: AstNode): boolean {
+  if (parent === child) return true;
+  let found = false;
+  walkAst(parent, (node) => {
+    if (node === child) found = true;
+  });
+  return found;
+}
+
+function cacheWritesAfter(fn: AstNode, names: Set<string>, after: number): AstNode[] {
+  const writes: AstNode[] = [];
+  walkAst(fn, (node) => {
+    if (node.start < after) return;
+    if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+      const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
+      const root = identName(target) ?? memberRoot(target);
+      if (root && names.has(root)) writes.push(node);
+    }
+  });
+  return writes;
+}
+
+function hasLoadTokenGuard(fn: AstNode, names: Set<string>): boolean {
   const ends = awaitCompletions(fn);
   if (ends.length === 0) return false;
   const after = Math.min(...ends);
-  let guarded = false;
+  const guards: AstNode[] = [];
   walkAst(fn, (node) => {
-    if (guarded || node.start < after) return;
-    if (node.type !== 'IfStatement' || !tokenCompare(asNode(node.test))) return;
-    if (branchExits(asNode(node.consequent)) || branchExits(asNode(node.alternate))) guarded = true;
+    if (node.start < after) return;
+    if (node.type === 'IfStatement' && tokenCompare(asNode(node.test))) guards.push(node);
   });
-  return guarded;
+  if (guards.some((guard) => branchExits(asNode(guard.consequent)) || branchExits(asNode(guard.alternate)))) {
+    return true;
+  }
+  const writes = cacheWritesAfter(fn, names, after);
+  if (writes.length === 0) return false;
+  return writes.every((write) =>
+    guards.some((guard) => {
+      if (!ownershipCompare(asNode(guard.test))) return false;
+      const side = matchSide(asNode(guard.test));
+      const branch = side ? asNode(guard[side]) : undefined;
+      return branch !== undefined && nodeContains(branch, write);
+    })
+  );
 }
 
 function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: number }> {
@@ -1163,13 +1290,22 @@ function catchWrites(body: AstNode, names: Set<string>): Set<string> {
   return rolled;
 }
 
-function blockWritesCells(block: AstNode, names: Set<string>): boolean {
+function writesCellsBefore(fn: AstNode, names: Set<string>, before: number): boolean {
   let found = false;
-  walkAst(block, (part) => {
+  walkAst(fn, (part) => {
+    if (part.start >= before) return;
     if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
       const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
       const root = identName(target) ?? memberRoot(target);
       if (root && names.has(root.replace(/^\$/, ''))) found = true;
+    }
+    if (part.type === 'CallExpression') {
+      const callee = asNode(part.callee);
+      if (callee?.type === 'MemberExpression' && !callee.computed) {
+        const object = identName(asNode(callee.object));
+        const method = identName(asNode(callee.property));
+        if (object && names.has(object) && (method === 'set' || method === 'update')) found = true;
+      }
     }
   });
   return found;
@@ -1181,11 +1317,12 @@ function hasCompensation(fn: AstNode, cells: string[]): boolean {
   let found = false;
   walkAst(fn, (node) => {
     if (found || node.type !== 'TryStatement') return;
-    const block = asNode(node.block);
     const handler = asNode(node.handler);
     const body = asNode(handler?.body);
-    if (!block || !body) return;
-    if (!blockWritesCells(block, names)) return;
+    if (!body) return;
+    if (!writesCellsBefore(fn, names, node.start) && !writesCellsBefore(asNode(node.block) ?? node, names, body.start)) {
+      return;
+    }
     const rolled = catchWrites(body, names);
     if (cells.every((name) => rolled.has(name))) found = true;
   });
@@ -1581,7 +1718,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           line: lineOf(file, fn),
           loadSite: { file: file.file, line: lineOf(file, fn) },
           navigateSites: sites,
-          hasTokenGuard: hasLoadTokenGuard(fn)
+          hasTokenGuard: hasLoadTokenGuard(fn, mutable)
         });
       }
     }
