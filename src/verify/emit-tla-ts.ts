@@ -39,8 +39,10 @@ function snapshotWrites(writes: string[]): { before: string[]; changed: string }
 function writtenPaths(lines: string[]): string[] {
   const names: string[] = [];
   for (const line of lines) {
-    const match = line.match(/^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*)\s*=/);
-    if (match?.[1]) names.push(match[1]);
+    for (const part of line.split('\n')) {
+      const match = part.match(/^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])*)\s*=/);
+      if (match?.[1]) names.push(match[1]);
+    }
   }
   return names;
 }
@@ -49,8 +51,10 @@ function writtenCells(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): S
   const names = new Set<string>();
   for (const action of [slice.start, slice.cleanup, slice.resolve, ...slice.steps]) {
     for (const line of action.body) {
-      const match = line.match(/^\s*([A-Za-z_$][\w$]*)\s*=/);
-      if (match?.[1]) names.add(match[1]);
+      for (const part of line.split('\n')) {
+        const match = part.match(/^\s*([A-Za-z_$][\w$]*)\s*=/);
+        if (match?.[1]) names.add(match[1]);
+      }
     }
   }
   return names;
@@ -196,7 +200,7 @@ function abortReset(cells: ModelCell[]): string[] {
 function bumpedWriteCells(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string[] {
   const locals = new Set(slice.start.reinit.map((cell) => cell.name));
   const found = new Set<string>();
-  const lines = [...slice.start.body, ...slice.editors.flatMap((editor) => editor.body)];
+  const lines = [...slice.start.body, ...slice.editors.flatMap((editor) => editor.body), ...slice.cells.map((cell) => cell.init)];
   for (const line of lines) {
     for (const part of line.split('\n')) {
       const bump = part.match(/if \(([A-Za-z_$][\w$]*) < \d+\) \1 = \1 \+ /);
@@ -244,9 +248,9 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
       `  ${live} = false;`,
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
-      ...snapshotWrites(writtenPaths(slice.resolve.body).length > 0 ? writtenPaths(slice.resolve.body) : [slice.cellName]).before,
+      ...snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).before,
       ...wrapApply(asState(slice.resolve.body, names), names),
-      `  if (${snapshotWrites(writtenPaths(slice.resolve.body).length > 0 ? writtenPaths(slice.resolve.body) : [slice.cellName]).changed} && ${edited}) ${stale} = 1;`
+      `  if ((${snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).changed}) && ${edited}) ${stale} = 1;`
     ];
     return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
   }).join('\n\n');

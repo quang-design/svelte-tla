@@ -12,7 +12,7 @@ Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
 
 ## Verify invariants (app → tla-ts)
 
-Verify prints source names and source conditions. It does not decide cancel, generation, or token guards in the AST. `await` / `.then` become start and resolve actions. Bounds: `maxGen`, `maxInflight`, `maxNav`. A `for-of` model unrolls the first two items. An async `$effect`, `{@attach}`, or `onMount` callback does not run the cleanup function it returns. Extract or tla-ts check failure is a finding.
+Verify prints source names and source conditions. It does not decide cancel, generation, or token guards in the AST. `await` / `.then` become start and resolve actions. A callback the parent only passes to a child is edited through that child's handler. Bounds: `maxGen`, `maxInflight`, `maxNav`. A `for-of` model unrolls the first two items. An async `$effect`, `{@attach}`, or `onMount` callback does not run the cleanup function it returns. Extract or tla-ts check failure is a finding.
 
 - `noLateAfterDestroy` — lifecycle async after teardown (`attach` / `$effect` / `onMount`). See [Svelte attachments](https://svelte.dev/docs/svelte/@attach) and [`$effect`](https://svelte.dev/docs/svelte/$effect).
 - `noStaleOverwrite` — stale async write over a newer edit (cross-file, store, context)

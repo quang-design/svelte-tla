@@ -154,6 +154,7 @@ function markBoolHosts(node: AstNode | undefined, ctx: PrintCtx): void {
   });
   walkAst(node, (part) => {
     if (part.type !== 'MemberExpression' || part.computed || !isHostNode(part) || compared.has(part)) return;
+    if (asNode(part.object)?.type === 'CallExpression') return;
     const prop = identName(asNode(part.property));
     if (prop) hostCell(prop, ctx, true);
   });
@@ -209,7 +210,8 @@ function opaqueHost(node: AstNode | undefined, ctx: PrintCtx): string {
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
     const name = calleeName(asNode(node.callee));
     if (name === 'matchMedia' || name?.endsWith('.matchMedia')) return `({ matches: ${hostCell('matches', ctx)} })`;
-    if (name === 'querySelector' || name?.endsWith('.querySelector') || name === 'querySelectorAll' || name?.endsWith('.querySelectorAll')) {
+    if (name === 'querySelectorAll' || name?.endsWith('.querySelectorAll')) return '[{}]';
+    if (name === 'querySelector' || name?.endsWith('.querySelector')) {
       return hostCell('querySelector', ctx, true);
     }
   }
@@ -245,6 +247,10 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     let name = String(node.name);
     if (name.startsWith('$') && ctx.stores.has(name.slice(1))) name = name.slice(1);
     if (ctx.bindings?.has(name) || ctx.stores.has(name)) return name;
+    if (name === 'host_response_ok' && ctx.hostCells) {
+      if (!ctx.hostCells.has(name)) ctx.hostCells.set(name, 'true');
+      return name;
+    }
     if (ctx.imports?.has(name)) {
       const known = ctx.imports.get(name);
       if (known && known !== '0') return known;
@@ -274,7 +280,8 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
       const prop = member ? identName(asNode(member.property)) : undefined;
       if (prop && literal && typeof literal.value === 'string' && ctx.hostCells) {
         const name = hostCell(prop, ctx);
-        ctx.hostCells.set(name, JSON.stringify(literal.value));
+        const same = node.operator === '===' || node.operator === '==';
+        ctx.hostCells.set(name, same ? JSON.stringify(literal.value) : '""');
       }
     }
     return `(${printExpr(left, ctx)} ${node.operator} ${printExpr(right, ctx)})`;
@@ -288,7 +295,7 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     if (target.type !== 'MemberExpression') return printExpr(target, ctx);
     const nodeCell = nodePathCell(target, ctx);
     if (nodeCell) return nodeCell;
-    if (isHostNode(target)) {
+    if (isHostNode(target) && asNode(target.object)?.type !== 'CallExpression') {
       const prop = identName(asNode(target.property));
       if (prop && ctx.hostCells) return hostCell(prop, ctx);
       return opaqueHost(target, ctx);
@@ -703,8 +710,8 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
   }
   if (stmt.type === 'SwitchStatement') {
     const discriminant = printExpr(asNode(stmt.discriminant), ctx);
-    const switchCtx = { ...ctx, inSwitch: true };
-    const lines = [`${pad}{`];
+    const switchCtx = { ...ctx, inSwitch: true, inLoop: false };
+    const lines = [`${pad}{`, `${pad}  let switchTaken = false;`];
     for (const item of Array.isArray(stmt.cases) ? stmt.cases : []) {
       const branch = asNode(item);
       if (!branch) continue;
@@ -714,8 +721,16 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         .map((child) => printStmt(child, indent + 2, switchCtx))
         .filter(Boolean)
         .join('\n');
-      if (branch.test) lines.push(`${pad}  if (${discriminant} === ${printExpr(asNode(branch.test), ctx)}) {`, body, `${pad}  }`);
-      else lines.push(`${pad}  {`, body, `${pad}  }`);
+      if (branch.test) {
+        lines.push(
+          `${pad}  if (!switchTaken && ${discriminant} === ${printExpr(asNode(branch.test), ctx)}) {`,
+          `${pad}    switchTaken = true;`,
+          body,
+          `${pad}  }`
+        );
+      } else {
+        lines.push(`${pad}  if (!switchTaken) {`, `${pad}    switchTaken = true;`, body, `${pad}  }`);
+      }
     }
     lines.push(`${pad}}`);
     return lines.join('\n');

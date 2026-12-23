@@ -3296,5 +3296,127 @@ export async function load({ fetch }) {
 <div {@attach paint}></div>`
     });
     expect(reported((await verifyRepo(emptyCatch)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const listed = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      const nodes = document.querySelectorAll('div');
+      if (nodes.length) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(listed)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const unequal = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (document.title !== 'never') node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(unequal)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const laterThen = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => { return; }).then(() => { node.textContent = 'late'; });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(laterThen)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const switchLoop = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      for (const item of [1, 2]) {
+        switch (item) { case 1: break; }
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    expect(reported((await verifyRepo(switchLoop)).findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const matchedDefault = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      switch (1) {
+        case 1: break;
+        default: node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const defaultSlice = slicesOf(extractAppModel(discoverRepo(matchedDefault))).find((item) => item.kind === 'lifecycle-async');
+    expect((await runTlaTs(emitTlaTs(defaultSlice!))).status).toBe('ok');
+
+    const gated = fixture({
+      'src/Edit.svelte': `<script>
+  let { text, onTextChange, onEditingChange, onWordClick } = $props();
+  let isEditing = $state(false);
+  function handleClick() {
+    if (!isEditing) {
+      onEditingChange(true);
+      isEditing = true;
+      return;
+    }
+    isEditing = false;
+    onEditingChange(false);
+    onTextChange(text);
+  }
+</script>
+<button onclick={handleClick}>{isEditing ? 'Done' : 'Edit'}</button>
+<button onclick={() => onWordClick()}>go</button>
+<p>{text}</p>`,
+      'src/Page.svelte': `<script>
+  import Edit from './Edit.svelte';
+  let text = $state('hi');
+  let editing = false;
+  let expandGen = 0;
+  const onTextChange = (next) => { text = next; };
+  const onEditingChange = (next) => {
+    editing = next;
+    if (!next) return;
+    expandGen += 1;
+  };
+  const onWordClick = async () => {
+    if (editing) return;
+    const token = ++expandGen;
+    const snap = text;
+    const res = await fetch('/expand');
+    if (token !== expandGen || editing) return;
+    const data = await res.json();
+    if (token !== expandGen || editing) return;
+    text = data.t ?? snap;
+  };
+</script>
+<Edit {text} {onTextChange} {onEditingChange} {onWordClick} />`
+    });
+    const gatedSlice = slicesOf(extractAppModel(discoverRepo(gated))).find(
+      (item) => item.kind === 'stale-write' && item.cellName === 'text' && item.start.name === 'onWordClick'
+    );
+    const gatedModel = emitTlaTs(gatedSlice!);
+    expect(gatedModel).toContain('editing');
+    expect(gatedModel).toContain('onEditingChange(true)');
+    expect((await runTlaTs(gatedModel)).status).toBe('ok');
+    expect(reported((await verifyRepo(gated)).findings, 'stale-async-write')).toHaveLength(0);
   });
 });
