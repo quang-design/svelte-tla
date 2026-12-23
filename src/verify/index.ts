@@ -149,14 +149,15 @@ export async function verifyRepo(
   try {
     const model = extractAppModel(files);
     for (const error of model.errors) {
+      const match = /^(.+):(\d+):\s*(.*)$/.exec(error);
       detected.push({
-        file: files[0]?.file ?? root,
-        line: 1,
+        file: match?.[1] ?? files[0]?.file ?? root,
+        line: match ? Number(match[2]) : 1,
         hazard: 'effect-async-no-cancel',
         contract: 'noLateAfterDestroy',
         verdict: 'NEEDS_RUNTIME_CHECK',
         message: 'extract failed',
-        evidence: error,
+        evidence: match?.[3] ?? error,
         engine: 'tla-ts'
       });
     }

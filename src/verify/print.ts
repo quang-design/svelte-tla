@@ -8,6 +8,7 @@ export type PrintCtx = {
   editValue: string;
   maxGen: number;
   stores: Set<string>;
+  abortFlag?: string;
 };
 
 function asNode(value: unknown): AstNode | undefined {
@@ -66,6 +67,7 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     const object = asNode(target.object);
     const prop = target.computed ? printExpr(asNode(target.property), ctx) : (identName(asNode(target.property)) ?? printExpr(asNode(target.property), ctx));
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && !target.computed) return String(prop);
+    if (ctx.abortFlag && !target.computed && prop === 'aborted') return ctx.abortFlag;
     if (target.computed) return `${printExpr(object, ctx)}[${prop}]`;
     return `${printExpr(object, ctx)}.${prop}`;
   }
@@ -134,6 +136,11 @@ export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
   throw new Error(`unsupported assignment target ${node.type}`);
 }
 
+function printBump(target: string, op: '+' | '-', rhs: string, ctx: PrintCtx, pad: string): string {
+  if (op === '-') return `${pad}if (${target} > 0) ${target} = ${target} - ${rhs};`;
+  return `${pad}if (${target} < ${ctx.maxGen}) ${target} = ${target} + ${rhs};`;
+}
+
 function storeSet(node: AstNode, ctx: PrintCtx): string | undefined {
   if (node.type !== 'CallExpression') return undefined;
   const callee = asNode(node.callee);
@@ -141,7 +148,7 @@ function storeSet(node: AstNode, ctx: PrintCtx): string | undefined {
   const object = identName(asNode(callee.object));
   const method = identName(asNode(callee.property));
   if (!object || (method !== 'set' && method !== 'update')) return undefined;
-  if (!ctx.stores.has(object) && method !== 'set') return undefined;
+  if (!ctx.stores.has(object)) return undefined;
   const args = Array.isArray(node.arguments) ? node.arguments : [];
   const value = asNode(args[0]);
   if (method === 'set') return `${object} = ${printExpr(value, ctx)};`;
@@ -187,8 +194,7 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         const init = asNode(decl.init);
         if (init?.type === 'UpdateExpression') {
           const target = printTarget(asNode(init.argument), ctx);
-          const op = init.operator === '--' ? '-' : '+';
-          return `${pad}if (${target} < ${ctx.maxGen}) ${target} = ${target} ${op} 1;\n${pad}const ${name} = ${target};`;
+          return `${printBump(target, init.operator === '--' ? '-' : '+', '1', ctx, pad)}\n${pad}const ${name} = ${target};`;
         }
         if (init?.type === 'CallExpression') {
           const call = calleeName(asNode(init.callee));
@@ -210,19 +216,21 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
       const target = printTarget(asNode(expr.left), ctx);
       if (expr.operator === '+=' || expr.operator === '-=') {
         const op = expr.operator === '-=' ? '-' : '+';
-        return `${pad}if (${target} < ${ctx.maxGen}) ${target} = ${target} ${op} 1;`;
+        const rhs = right?.type === 'Literal' && typeof right.value === 'number' ? String(right.value) : '1';
+        return printBump(target, op, rhs, ctx, pad);
       }
       const value = right?.type === 'AwaitExpression' ? ctx.awaitValue : printExpr(right, ctx);
       return `${pad}${target} = ${value};`;
     }
     if (expr.type === 'UpdateExpression') {
       const target = printTarget(asNode(expr.argument), ctx);
-      const op = expr.operator === '--' ? '-' : '+';
-      return `${pad}if (${target} < ${ctx.maxGen}) ${target} = ${target} ${op} 1;`;
+      return printBump(target, expr.operator === '--' ? '-' : '+', '1', ctx, pad);
     }
     const stored = storeSet(expr, ctx);
     if (stored) return `${pad}${stored}`;
     if (expr.type === 'CallExpression') {
+      const name = calleeName(asNode(expr.callee));
+      if (ctx.abortFlag && (name === 'abort' || name?.endsWith('.abort'))) return `${pad}${ctx.abortFlag} = true;`;
       return '';
     }
     if (expr.type === 'TSAsExpression' || expr.type === 'ParenthesizedExpression') {
