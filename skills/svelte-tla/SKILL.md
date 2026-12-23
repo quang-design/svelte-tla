@@ -100,7 +100,7 @@ svelte-tla check --only attach
 | kit-forms | enhance / applyAction | `forms.js` |
 | kit-control-flow | redirect / error | `exports/index.js` |
 
-SYNC_COMMIT: REPLACE_ON_SHIP
+SYNC_COMMIT: 67a2a39368d87389ff817dcc8c3fafdc060e29ad
 
 Move `SYNC_COMMIT` forward only after models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4`.
 
