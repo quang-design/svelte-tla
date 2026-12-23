@@ -62,8 +62,13 @@ describe('cli', () => {
       cwd: process.cwd()
     });
     expect(json.status).toBe(1);
-    const parsed = JSON.parse(json.stdout) as { findings: Array<{ hazard: string }>; exit: number };
+    const parsed = JSON.parse(json.stdout) as {
+      findings: Array<{ hazard: string }>;
+      exit: number;
+      filesScanned: number;
+    };
     expect(parsed.exit).toBe(1);
+    expect(parsed.filesScanned).toBeGreaterThan(0);
     expect(parsed.findings.some((finding) => finding.hazard === 'effect-cycle')).toBe(true);
   });
 

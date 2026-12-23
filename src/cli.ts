@@ -202,10 +202,6 @@ export async function main(argv: string[]): Promise<number> {
     printReport(report, json);
     return report.exit;
   }
-  if (command === 'skill' || command === '--skill-path') {
-    console.log(skillPath());
-    return 0;
-  }
   console.error(`unknown command ${command}`);
   printHelp();
   return 1;

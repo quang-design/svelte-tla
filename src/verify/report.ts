@@ -3,6 +3,7 @@ import type { HazardFinding } from '../types.ts';
 export type VerifyReport = {
   findings: HazardFinding[];
   exit: number;
+  filesScanned?: number;
 };
 
 export function formatFinding(finding: HazardFinding): string {

@@ -606,6 +606,23 @@ export function load() {
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
+  it('rules out async beforeNavigate that never calls cancel', async () => {
+    const root = fixture({
+      'src/routes/+page.svelte': `<script>
+  import { beforeNavigate } from '$app/navigation';
+  beforeNavigate(async ({ to }) => {
+    await Promise.resolve();
+    if (to?.url) location.href = to.url.href;
+  });
+</script>
+<p>page</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'kit-async-beforenavigate');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+  });
+
   it('flags a load that caches data in module state', async () => {
     const root = fixture({
       'src/routes/+page.ts': `let cached;
