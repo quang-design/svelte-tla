@@ -1,8 +1,8 @@
-# Reframe: what svelte-tla is
+# Reframe: what svelte-tla is (two audiences)
 
-`svelte-tla` looks like one tool, but it solves two different problems that share one pin (`svelte@5.59.2`, `@sveltejs/kit@2.70.4`) and one CLI.
+`svelte-tla` solves two different problems that share one model suite and one CLI. Do not collapse them — and do not collapse the two **audiences** that use them.
 
-## Two problems (do not collapse them)
+## Two problems
 
 ### 1. Formal specification & trace conformance (model side)
 
@@ -12,52 +12,56 @@ Same shape as [kitten/react-tla](https://github.com/kitten/react-tla): a small m
 
 ### 2. Hybrid static + dynamic program verification (verify side)
 
-`svelte-tla verify` on arbitrary user repos: AST / dataflow **abstract interpretation** over runes and Kit control flow, then bounded concrete / SSR confirmation on the real pinned runtime.
+`svelte-tla verify` on arbitrary user repos: AST / dataflow **abstract interpretation** over runes and Kit control flow, then bounded concrete / SSR confirmation on a pinned runtime.
 
-Verdicts:
+## Two audiences (do not collapse them)
 
-| Verdict | Meaning |
-| --- | --- |
-| `CONFIRMED_BUG` | Real runtime reproduced the contract break on the user file. **Must stay at 0 false confirms.** |
-| `FALSE_POSITIVE_RULED_OUT` | Static hit; runtime proved the contract did not break. |
-| `NEEDS_RUNTIME_CHECK` | Static hit; confirmer could not decide (mount/import failure or undecidable without full app). |
-| `VERIFIED_AT_BOUNDS` / `OUT_OF_SCOPE` | Model-side only. |
+| Audience | Primary command | Runtime under test | Success signal |
+| --- | --- | --- | --- |
+| **App / library authors** | `svelte-tla verify --repo .` | Released pin (`svelte@5.59.2`, `@sveltejs/kit@2.70.4`) | Userland hazards → `CONFIRMED_BUG` / FP / NEEDS |
+| **Svelte / Kit core maintainers** | `svelte-tla conformance --svelte-path <packages/svelte>` | **Unreleased** local checkout / PR branch | Models + fuzz traces refine the **candidate** runtime; exit `1` + minimal counterexample on regression |
 
-## Expert vocabulary (ranked by how much they change the build)
+Core maintainers need a **differential / regression oracle**: the 19 families stay fixed; the implementation under test swaps. That is **conformance testing** of a candidate build against the model, not app bugfinding.
 
-1. **Model checking** — Exhaustively explore a finite model against invariants. Names the 19 families + `check` / mutants. [Model checking](https://en.wikipedia.org/wiki/Model_checking). Ask: “Which invariant failed at these `.cfg` bounds?”
-2. **Refinement / conformance** — Implementations must only take steps the model allows. Names `conform` + fuzz traces. Ask: “Does this JSONL trace refine the family?”
-3. **Abstract interpretation** — Sound over-approx of program behavior without full execution. Names static hazard detectors. [Abstract interpretation](https://en.wikipedia.org/wiki/Abstract_interpretation). Ask: “What over-approx caused this static hit?”
-4. **Soundiness** — Practical analyzers that are mostly sound, with known holes. Names why `NEEDS_RUNTIME_CHECK` exists. Ask: “Is this hole preventable or undecidable?”
-5. **Runtime confirmation** — Concrete execution that promotes or demotes a static hit. Names `src/verify/runtime.ts`. Ask: “What evidence upgrades this to CONFIRMED_BUG?”
-6. **False positive / false confirm** — FP = static hit, runtime safe. False confirm = CONFIRMED_BUG without a real break (**forbidden**).
-7. **Mutation testing** — Named mutants must kill invariants. Names `models/*/*.mutants.json`. Ask: “Does every invariant have a killing mutant?”
-8. **Bounded checking** — Finite constants in `.cfg`; not universal proof. Ask: “What did we not explore past these bounds?”
-9. **SSR request isolation** — Kit server modules must not leak `$state` across requests. Names `kit-ssr-isolation` / `kit-shared-module-state`. Ask: “Do two SSR renders share module state?”
-10. **Effect lifecycle contract** — `$effect` teardown / cancel / depth rules from Svelte client runtime. Names cycle, async-cancel, cleanup hazards. Docs: [$effect](https://svelte.dev/docs/svelte/$effect). Citations: `svelte/src/internal/client/reactivity/sources.js:149`, `svelte/src/index-client.js:101`.
+## Expert vocabulary (ranked by build impact for core adoption)
+
+1. **Conformance testing** — Check that an implementation only takes steps the spec allows. Names `conformance` + fuzz traces vs models. [Conformance testing](https://en.wikipedia.org/wiki/Conformance_testing). Ask: “Does this `packages/svelte` refine family `effect` at seed 7?”
+2. **Regression oracle** — A fixed checker that fails when a PR breaks prior contracts. Names non-zero exit + counterexample on `--svelte-path`. [Regression testing](https://en.wikipedia.org/wiki/Regression_testing). Ask: “Fail CI if this PR breaks `on-mount` cleanup.”
+3. **Test oracle** — The authority that labels a run pass/fail. Here: everystate/`tla` models + seedable traces, not “looks right in the playground.” [Oracle (software testing)](https://en.wikipedia.org/wiki/Oracle_(software_testing)). Ask: “What oracle decided this flush order is illegal?”
+4. **Differential testing** — Compare two implementations (pin vs PR) against the same oracle. Names optional dual runs. [Differential testing](https://en.wikipedia.org/wiki/Differential_testing). Ask: “Does pin 5.59.2 pass seed 3 while this PR fails?”
+5. **Model checking** — Exhaustive search of a finite model. Names `check` / mutants (implementation-independent). [Model checking](https://en.wikipedia.org/wiki/Model_checking). Ask: “Which invariant failed at these `.cfg` bounds?”
+6. **Refinement** — Implementation traces must be allowed by the model. Names `conform` / fuzz. Ask: “Which observation differed?”
+7. **Counterexample** — Shortest failing trace (action + state). Names CLI JSON / human output on exit `1`. Ask: “Print the minimal failing seed + observation.”
+8. **Seedable reproduction** — Same seed → same fuzz schedule. Names `--seed`. Ask: “Re-run seed 11 only.”
+9. **Abstract interpretation** — Over-approx for `verify` (app audience). [Abstract interpretation](https://en.wikipedia.org/wiki/Abstract_interpretation). Ask: “What over-approx caused this static hit?”
+10. **Soundiness** — Mostly-sound analyze with known holes (`NEEDS_RUNTIME_CHECK`). Ask: “Is this hole preventable?”
+11. **Pin / version mismatch reporting** — Print resolved path + `package.json` version so core never confuses pin vs checkout. Ask: “Which Svelte path and version did this run bind?”
+12. **Out-of-scope boundary** — Honest skip for experimental Async Svelte / Remote Functions until modeled. Ask: “Is this family claiming coverage it does not have?”
 
 ## Neighboring fields
 
 | Field | Carries over | Breaks |
 | --- | --- | --- |
-| TLA+ / industrial model checking ([Lamport](https://lamport.azurewebsites.net/tla/tla.html)) | Invariants, bounded exploration, counterexamples | We model library contracts, not distributed protocols |
-| React formal harnesses ([react-tla](https://github.com/kitten/react-tla)) | Family models + consumer verify CLI | Different runtime (hooks vs runes / Kit) |
-| Static analysis / abstract interpretation | Over-approx → confirm pipeline | Svelte runes / SSR need concrete confirmation |
+| Spec conformance suites (language / browser) | Fixed suite, swap implementation, fail with counterexample | We check library runtime contracts, not a language grammar |
+| React formal harnesses ([react-tla](https://github.com/kitten/react-tla)) | Family models + consumer CLI | Hooks ≠ runes / Kit; we add `--svelte-path` for core |
+| Differential testing of compilers | Same tests, two builds | Our “compiler under test” is the Svelte runtime package |
 
-## What operators often skip
+## What core maintainers care about (often skipped)
 
-- Separating model CI (families/mutants/fuzz) from verify precision (NEEDS/FP/CONFIRMED).
-- Treating every `NEEDS_RUNTIME_CHECK` as a product bug — many are confirmer mount holes.
-- Allowing a single false `CONFIRMED_BUG` to poison trust.
+- Deterministic `--seed` reproduction without `bun test`.
+- Fast CLI exit `1` with a **minimal** counterexample (family, seed, observation), not a wall of harness noise.
+- Clear print of resolved `--svelte-path` / `SVELTE_TLA_SVELTE_PATH` and version vs the default pin.
+- Optional `--kit-path` for Kit families without forcing a Kit checkout for Svelte-only PRs.
+- An explicit **out of scope** line for Async Svelte and Remote Functions so a red suite is never misread as “models cover those.”
 
 ## Rewritten goal
 
-`svelte-tla` is a **bounded model checker** for Svelte 5 / SvelteKit contracts **and** a **soundy hybrid verifier** that turns AST hazards into runtime-proven bugs or ruled-out false alarms. Hill-climbing means: keep model parity green, drive preventable `NEEDS_RUNTIME_CHECK` toward zero, and keep **false confirms at exactly zero**.
+For app authors, `svelte-tla` is a **soundy hybrid verifier** against a released pin. For Svelte core, it is a **seedable conformance / regression oracle**: run the 19 bounded models and fuzz traces against any local `packages/svelte` (and optionally Kit), print path + version, and fail with a minimal counterexample when the candidate runtime diverges.
 
-## Objective done criteria (0.4.0 hill-climb)
+## Objective done criteria (0.5.0)
 
-1. **NEEDS ≤ 10** across the 18-repo / 8600-file corpus, down from 72 — every remainder documents a non-trivial undecidability (real Canvas/WebGPU parent, missing binary `?url` asset content needed for behavior, or async work with no interceptable API).
-2. **Zero preventable mount/import/heuristic failures** among NEEDS (no missing `?url`/`?raw` stubs, no missing `getContext` fallback, no `Set.add` stub holes, no “all lets are mutable” cleanup false alarms that never execute).
-3. **False `CONFIRMED_BUG` count = 0**; every confirm has runtime evidence + manual source double-check.
-4. **kit-shared-module-state** and **module-ssr-leak** hits reach a real verdict (CONFIRMED or FP) when the module can load — not stuck on import/SSR harness gaps.
-5. **`bun run ci` green** (typecheck, tests, 19 families, mutants, everystate/`tla` parity, fuzz) + Bun 1.5.0 and Node ≥22 tarball smokes + GitHub Actions `check` green on `main` at `0.4.0`.
+1. `svelte-tla conformance [--svelte-path] [--kit-path] [--only] [--seed] [--json]` works on Bun 1.5.0 and Node ≥22 without requiring `bun test`.
+2. Default (no path) still uses pinned `svelte@5.59.2`; with `--svelte-path` prints resolved root + version and binds fuzz/runtime imports to that tree.
+3. End-to-end: shallow `evals/repos/svelte` (gitignored) passes; a synthetic broken copy fails exit `1` with a counterexample.
+4. README / SKILL / package version agree; `SYNC_COMMIT` updated; no foreign source under `evals/` committed.
+5. `bun run ci` green + Bun/Node tarball smokes (including `conformance`) + GitHub Actions `ci` green on `main` at `0.5.0`.

@@ -2,6 +2,11 @@
 
 Find bugs in Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against `svelte@5.59.2` and `@sveltejs/kit@2.70.4`, and a generic AST + runtime verifier.
 
+Two audiences (see [docs/reframe.md](docs/reframe.md)):
+
+1. **App / library authors** — `svelte-tla verify --repo .` against the released pin.
+2. **Svelte / Kit core maintainers** — `svelte-tla conformance --svelte-path <packages/svelte>` as a regression oracle against an unreleased local checkout.
+
 Tell your agent:
 
 ```
@@ -10,16 +15,16 @@ Read skills/svelte-tla/SKILL.md and check this Svelte 5 / SvelteKit repo.
 
 ## Install
 
-This checkout is `0.3.1`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
+This checkout is `0.5.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.3.1.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.5.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.3.1.tgz svelte@5.59.2
+npm install ./svelte-tla-0.5.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
@@ -38,11 +43,24 @@ svelte-tla explain beforeNavigate
 svelte-tla check
 svelte-tla check --only kit-control-flow
 svelte-tla conform state --trace run.jsonl
-svelte-tla verify --repo .
-svelte-tla verify --repo . --json
+svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]
+svelte-tla verify --repo . [--svelte-path <dir>] [--json]
 ```
 
 A pass is **checked at bounds** in each `.cfg`. It is not a proof of every Svelte program.
+
+### Core maintainer workflow
+
+```sh
+# Against an unreleased packages/svelte checkout (Bun 1.5 or Node >=22)
+svelte-tla conformance --svelte-path ../svelte/packages/svelte
+svelte-tla conformance --svelte-path ../svelte/packages/svelte --only effect --seed 7 --json
+
+# Or via env
+SVELTE_TLA_SVELTE_PATH=../svelte/packages/svelte svelte-tla conformance --seed 1
+```
+
+Prints the resolved Svelte path + `package.json` version, runs the 19 model checks and seedable fuzz traces, and exits `1` with a minimal counterexample on a runtime regression. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH` binds Kit the same way. Default (no path) uses pinned `svelte@5.59.2`.
 
 `verify --repo` walks `.svelte`, `.svelte.ts`, `.svelte.js`, Kit route modules (`+page.ts`, `+page.server.ts`, layouts, hooks), and rune-bearing scripts. It parses with `svelte/compiler` and reports `file:line hazard contract verdict message`.
 
@@ -52,7 +70,7 @@ Verdicts: `CONFIRMED_BUG` (runtime-proven only), `NEEDS_RUNTIME_CHECK`, `FALSE_P
 
 19 model families: six core reactivity families, eight additional Svelte 5 families (`state-raw`, `props`, `on-destroy`, `context`, `attach`, `reactive-builtins`, `module-state`, `ssr`), and five SvelteKit families (`kit-load`, `kit-ssr-isolation`, `kit-navigate`, `kit-forms`, `kit-control-flow`).
 
-Out of scope: async runes, attachments beyond `{@attach}` lifecycle, transitions, Remote Functions, and full Kit adapter hosting.
+Out of scope: async runes / experimental Async Svelte, attachments beyond `{@attach}` lifecycle, transitions, Remote Functions, and full Kit adapter hosting.
 
 ## Develop
 
@@ -61,11 +79,11 @@ bun install
 bun run ci
 ```
 
-`bun test` needs `--conditions=browser`. The `test` script passes that flag.
+`bun test` needs `--conditions=browser`. The `test` script passes that flag. `bun run ci` stays self-contained on the pinned runtime; core maintainers use the `conformance` CLI against a local path without requiring `bun test`.
 
 Java, TLC, and `tla2tools` are rejected. Primary checker: [everystate](https://github.com/mattzcarey/everystate). Tests cross-check with [tla](https://www.npmjs.com/package/tla).
 
-Evidence: [docs/core-readiness-evidence.md](docs/core-readiness-evidence.md). Audit triage: [docs/audit-triage.md](docs/audit-triage.md).
+Evidence: [docs/core-readiness-evidence.md](docs/core-readiness-evidence.md). Reframe: [docs/reframe.md](docs/reframe.md). Audit triage: [docs/audit-triage.md](docs/audit-triage.md).
 
 ## Sources
 

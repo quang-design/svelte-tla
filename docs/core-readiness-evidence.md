@@ -1,12 +1,57 @@
-# svelte-tla 0.4.0 core-readiness evidence
+# svelte-tla 0.5.0 core-readiness evidence
 
-Goal: reframe the two-problem product, then cut preventable `NEEDS_RUNTIME_CHECK` across the 18-repo / 8600-file corpus toward `< 10`, keeping zero false `CONFIRMED_BUG`. Private package. Not published to npm.
+Goal: reframe for **Svelte core maintainers**, ship `svelte-tla conformance --svelte-path`, prove against a real `sveltejs/svelte` checkout, keep private (no npm publish).
 
 Pins: `svelte@5.59.2`, `@sveltejs/kit@2.70.4` (`svelte.version`, `kit.version`).
 
 Reframe: [reframe.md](reframe.md).
 
-## 0.3.1 → 0.4.0
+## 0.5.0 — local Svelte conformance oracle
+
+| Audience | Command | Runtime |
+| --- | --- | --- |
+| App / library authors | `verify --repo .` | pin `5.59.2` |
+| Svelte core | `conformance --svelte-path <packages/svelte>` | unreleased checkout |
+
+### CLI
+
+```text
+svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]
+```
+
+Env: `SVELTE_TLA_SVELTE_PATH`, `SVELTE_TLA_KIT_PATH`. Also accepted on `verify`.
+
+Resolved path + `package.json` version are printed. Failures exit `1` with a minimal counterexample trace.
+
+### Proof against `sveltejs/svelte` (gitignored)
+
+Shallow clone: `evals/repos/svelte` (`--depth 1`, never committed).
+
+| Field | Value |
+| --- | --- |
+| SHA | `27792bd0186a7e0ba05f4e0eb0159ca0e145fa60` |
+| `packages/svelte` version | `5.63.0` |
+| Command | `svelte-tla conformance --svelte-path evals/repos/svelte/packages/svelte` |
+| Result | models `19/19`, fuzz `95/95` (seeds `1,2,3,7,11`) — **ok** |
+
+Citation check on local tree (DOM init required for mount families): side-effect `import 'svelte/internal/init-operations'` rewritten to the override file URL so `init_operations` runs (`packages/svelte/src/internal/client/dom/operations.js:44`, `errors.js:357` `invalid_bundler_config`).
+
+### Synthetic regression (must fail)
+
+Copied `packages/svelte` → `/tmp/svelte-broken`, replaced `flushSync` in `src/internal/client/reactivity/batch.js` with a callback-only no-op (no batch drain).
+
+```text
+svelte-tla conformance --svelte-path /tmp/svelte-broken --only state --seed 1
+→ exit 1
+counterexample: fuzz family=state seed=1 status=mismatch
+message=Flush can happen here, but it does not produce the observed values.
+```
+
+### Default pin still green
+
+`svelte-tla conformance --only state --seed 1` → `svelte: 5.59.2 (pin)` ok.
+
+## 0.3.1 → 0.4.0 (verify corpus)
 
 | Metric | 0.3.1 | 0.4.0 |
 | --- | ---: | ---: |
@@ -36,7 +81,7 @@ Hazard `effect-async-no-cancel`. Runtime: unmount before `getUserMedia` resolve 
 
 No additional `CONFIRMED_BUG` this pass. File-level `effect_update_depth_exceeded` on layerchart geo demos was reviewed and **not** promoted (idempotent `selectedPreset = null` clears; throw came from unrelated Chart/transform feedback under stubs).
 
-## Root-cause fixes
+## Root-cause fixes (0.4.0)
 
 | Gap | Fix | Citation / note |
 | --- | --- | --- |
@@ -56,7 +101,7 @@ No additional `CONFIRMED_BUG` this pass. File-level `effect_update_depth_exceede
 
 Documented in [audit-triage.md](audit-triage.md): incomplete toc/icon/codemirror/#lib/parent-texture harnesses and one inconclusive fetch late-resolve. Not preventable mount/import holes of the `?url` / Canvas / Set.add class.
 
-## Families (unchanged)
+## Families
 
 19 model families, 115+ mutants, everystate/`tla` distinct counts match, fuzz seeds `1,2,3,7,11`.
 
@@ -67,10 +112,8 @@ Documented in [audit-triage.md](audit-triage.md): incomplete toc/icon/codemirror
 ```text
 bun 1.5.0
 svelte-tla help
-svelte-tla list
-svelte-tla find [query]
-families 19
-effect: ok (exit 0)
+svelte-tla conformance --only state --seed 1
+svelte-tla conformance --svelte-path <path> --only state --seed 1
 ```
 
 ### Node >=22
@@ -78,10 +121,8 @@ effect: ok (exit 0)
 ```text
 node v22.24.0
 svelte-tla help
-svelte-tla list
-svelte-tla find [query]
-families 19
-on-mount: ok (exit 0)
+svelte-tla conformance --only state --seed 1
+svelte-tla conformance --svelte-path <path> --only state --seed 1
 ```
 
 ## Hygiene

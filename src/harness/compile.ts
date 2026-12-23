@@ -3,22 +3,27 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compile, compileModule } from 'svelte/compiler';
 import { repoRoot } from '../models.ts';
+import { rewriteRuntimeImports } from '../svelte-target.ts';
 
 let seq = 0;
 
-export function compileClientModule(source: string, name: string): string {
+function writeCompiled(code: string, name: string, mode: 'client' | 'server'): string {
   const dir = join(repoRoot(), '.cache', 'compiled');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
+  seq += 1;
+  const file = join(dir, `${name}-${seq}.js`);
+  writeFileSync(file, rewriteRuntimeImports(code, mode));
+  return pathToFileURL(file).href;
+}
+
+export function compileClientModule(source: string, name: string): string {
   const result = compileModule(source, {
     filename: `${name}.svelte.js`,
     generate: 'client',
     dev: false
   });
-  seq += 1;
-  const file = join(dir, `${name}-${seq}.js`);
-  writeFileSync(file, result.js.code);
-  return pathToFileURL(file).href;
+  return writeCompiled(result.js.code, name, 'client');
 }
 
 export async function loadClientModule<T>(source: string, name: string): Promise<T> {
@@ -27,18 +32,12 @@ export async function loadClientModule<T>(source: string, name: string): Promise
 }
 
 export function compileClientComponent(source: string, name: string): string {
-  const dir = join(repoRoot(), '.cache', 'compiled');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const result = compile(source, {
     filename: `${name}.svelte`,
     generate: 'client',
     dev: false
   });
-  seq += 1;
-  const file = join(dir, `${name}-${seq}.js`);
-  writeFileSync(file, result.js.code);
-  return pathToFileURL(file).href;
+  return writeCompiled(result.js.code, name, 'client');
 }
 
 export async function loadClientComponent<T>(source: string, name: string): Promise<T> {
@@ -47,31 +46,19 @@ export async function loadClientComponent<T>(source: string, name: string): Prom
 }
 
 export function compileServerModule(source: string, name: string): string {
-  const dir = join(repoRoot(), '.cache', 'compiled');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const result = compileModule(source, {
     filename: `${name}.svelte.js`,
     generate: 'server',
     dev: false
   });
-  seq += 1;
-  const file = join(dir, `${name}-${seq}.js`);
-  writeFileSync(file, result.js.code);
-  return pathToFileURL(file).href;
+  return writeCompiled(result.js.code, name, 'server');
 }
 
 export function compileServerComponent(source: string, name: string): string {
-  const dir = join(repoRoot(), '.cache', 'compiled');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const result = compile(source, {
     filename: `${name}.svelte`,
     generate: 'server',
     dev: false
   });
-  seq += 1;
-  const file = join(dir, `${name}-${seq}.js`);
-  writeFileSync(file, result.js.code);
-  return pathToFileURL(file).href;
+  return writeCompiled(result.js.code, name, 'server');
 }

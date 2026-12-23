@@ -1,6 +1,12 @@
-import { error, isHttpError, isRedirect, redirect } from '@sveltejs/kit';
 import type { TraceObservation, TraceValue } from '../types.ts';
 import { loadClientModule } from './compile.ts';
+
+async function loadKit() {
+  const { getKitTarget, resolveExportHref } = await import('../svelte-target.ts');
+  const target = getKitTarget();
+  if (target.source === 'pin') return import('@sveltejs/kit');
+  return import(resolveExportHref(target, '.', 'server'));
+}
 
 function rng(seed: number): () => number {
   let t = seed >>> 0;
@@ -341,6 +347,7 @@ export async function fuzzKitForms(seed: number, steps: number): Promise<TraceOb
 }
 
 export async function fuzzKitControlFlow(seed: number, steps: number): Promise<TraceObservation[]> {
+  const { error, isHttpError, isRedirect, redirect } = await loadKit();
   const rand = rng(seed);
   let thrown = 0;
   let caught = false;

@@ -7,6 +7,20 @@ import type { ModelFamily } from './types.ts';
 const requireFromHere = createRequire(import.meta.url);
 
 export function resolvePackageRoot(name: string): string {
+  if (name === 'svelte') {
+    const path = process.env.SVELTE_TLA_SVELTE_PATH?.trim();
+    if (path) {
+      const abs = path.startsWith('/') ? path : join(process.cwd(), path);
+      if (existsSync(join(abs, 'package.json'))) return abs;
+    }
+  }
+  if (name === '@sveltejs/kit') {
+    const path = process.env.SVELTE_TLA_KIT_PATH?.trim();
+    if (path) {
+      const abs = path.startsWith('/') ? path : join(process.cwd(), path);
+      if (existsSync(join(abs, 'package.json'))) return abs;
+    }
+  }
   const nested = join(repoRoot(), 'node_modules', name);
   if (existsSync(join(nested, 'package.json'))) return nested;
   try {
