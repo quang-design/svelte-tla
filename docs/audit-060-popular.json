@@ -1,0 +1,132 @@
+{
+  "generatedAt": "2026-12-23T04:11:54.522Z",
+  "command": "bun --conditions=browser scripts/audit-060-sweep.mjs flowbite-svelte svelte-dnd-action svelte-ux lucide open-webui",
+  "regressionCommand": "bun --conditions=browser src/cli.ts verify --repo evals/repos/shadcn-svelte --json",
+  "crashes": [],
+  "toolFixes": [],
+  "repos": [
+    {
+      "repo": "flowbite-svelte",
+      "url": "https://github.com/themesberg/flowbite-svelte.git",
+      "sha": "85f20a048ec51598e2be099bd57b5f555fe7a5b4",
+      "verifyPath": ".",
+      "filesScanned": 1348,
+      "exit": 0,
+      "crash": false,
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 11,
+        "FALSE_POSITIVE_RULED_OUT": 6,
+        "VERIFIED_AT_BOUNDS": 0,
+        "OUT_OF_SCOPE": 0
+      },
+      "confirmed": []
+    },
+    {
+      "repo": "svelte-dnd-action",
+      "url": "https://github.com/isaacHagoel/svelte-dnd-action.git",
+      "sha": "6a67e9c9afacb183ff79155955108252ac7a9a6a",
+      "verifyPath": ".",
+      "filesScanned": 4,
+      "exit": 0,
+      "crash": false,
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0,
+        "VERIFIED_AT_BOUNDS": 0,
+        "OUT_OF_SCOPE": 0
+      },
+      "confirmed": []
+    },
+    {
+      "repo": "svelte-ux",
+      "url": "https://github.com/techniq/svelte-ux.git",
+      "sha": "7172294e25f587700608e44e6555f4a4b8879ea9",
+      "verifyPath": ".",
+      "filesScanned": 290,
+      "exit": 0,
+      "crash": false,
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0,
+        "VERIFIED_AT_BOUNDS": 0,
+        "OUT_OF_SCOPE": 0
+      },
+      "confirmed": []
+    },
+    {
+      "repo": "lucide",
+      "url": "https://github.com/lucide-icons/lucide.git",
+      "sha": "92e9f3192b35c5ef10375626234e68bf29afde52",
+      "verifyPath": "packages/svelte",
+      "filesScanned": 6,
+      "exit": 0,
+      "crash": false,
+      "counts": {
+        "CONFIRMED_BUG": 0,
+        "NEEDS_RUNTIME_CHECK": 0,
+        "FALSE_POSITIVE_RULED_OUT": 0,
+        "VERIFIED_AT_BOUNDS": 0,
+        "OUT_OF_SCOPE": 0
+      },
+      "confirmed": []
+    },
+    {
+      "repo": "open-webui",
+      "url": "https://github.com/open-webui/open-webui.git",
+      "sha": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4",
+      "verifyPath": ".",
+      "filesScanned": 1005,
+      "exit": 1,
+      "crash": false,
+      "counts": {
+        "CONFIRMED_BUG": 1,
+        "NEEDS_RUNTIME_CHECK": 9,
+        "FALSE_POSITIVE_RULED_OUT": 0,
+        "VERIFIED_AT_BOUNDS": 0,
+        "OUT_OF_SCOPE": 0
+      },
+      "confirmed": [
+        {
+          "file": "src/routes/+layout.svelte",
+          "line": 109,
+          "hazard": "kit-async-beforenavigate",
+          "contract": "kit-navigate",
+          "verdict": "CONFIRMED_BUG",
+          "message": "async beforeNavigate cannot cancel after await because Kit does not wait for the callback",
+          "column": 2,
+          "evidence": "runtime: src/routes/+layout.svelte async beforeNavigate did not cancel before Kit's synchronous forEach returned"
+        }
+      ]
+    }
+  ],
+  "regression": {
+    "repo": "shadcn-svelte",
+    "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
+    "filesScanned": 2258,
+    "exit": 1,
+    "crash": false,
+    "counts": {
+      "CONFIRMED_BUG": 1,
+      "NEEDS_RUNTIME_CHECK": 1,
+      "FALSE_POSITIVE_RULED_OUT": 5,
+      "VERIFIED_AT_BOUNDS": 0,
+      "OUT_OF_SCOPE": 0
+    },
+    "liveWaveformConfirmedBug": true,
+    "confirmed": [
+      {
+        "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
+        "line": 204,
+        "hazard": "effect-async-no-cancel",
+        "contract": "effect",
+        "verdict": "CONFIRMED_BUG",
+        "message": "$effect starts async work without a stale-run cancel or token guard",
+        "column": 2,
+        "evidence": "runtime: docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204 async $effect continued after unmount (stopCalls=0, streamDelivered=true, callbacksAfterUnmount=2, controlStopCalls=1)"
+      }
+    ]
+  }
+}
