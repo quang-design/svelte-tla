@@ -412,6 +412,7 @@ function hasPromiseAsync(fn: AstNode, program: AstNode): boolean {
   let found = Boolean(fn.async);
   walkWithCallees(fn, program, (node) => {
     if (node.type === 'AwaitExpression' || node.type === 'ImportExpression') found = true;
+    if (node.type === 'ForOfStatement' && node.await) found = true;
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
       if (name === 'fetch' || name === 'Promise' || name === 'then' || name?.endsWith('.then') || name?.endsWith('.getUserMedia')) {
@@ -501,35 +502,37 @@ function hasCancelGuard(fn: AstNode, program: AstNode): boolean {
   return cleanupFunctions(fn, program).some((cleanup) => callsTimerCancel(cleanup));
 }
 
-function attachmentBody(file: ParsedFile, expr: AstNode | undefined): AstNode | undefined {
-  if (!expr) return undefined;
-  if (expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression') return expr;
+function attachmentBodies(file: ParsedFile, expr: AstNode | undefined): AstNode[] {
+  if (!expr) return [];
+  if (expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression') return [expr];
   if (expr.type === 'Identifier') {
     const name = identName(expr);
-    return name ? functionNamedInFile(file, name) : undefined;
+    const found = name ? functionNamedInFile(file, name) : undefined;
+    return found ? [found] : [];
   }
-  if (expr.type === 'LogicalExpression' || expr.type === 'ConditionalExpression') {
-    return (
-      attachmentBody(file, asNode(expr.right) ?? asNode(expr.consequent)) ??
-      attachmentBody(file, asNode(expr.alternate)) ??
-      attachmentBody(file, asNode(expr.left))
-    );
+  if (expr.type === 'LogicalExpression') {
+    return [...attachmentBodies(file, asNode(expr.left)), ...attachmentBodies(file, asNode(expr.right))];
+  }
+  if (expr.type === 'ConditionalExpression') {
+    return [...attachmentBodies(file, asNode(expr.consequent)), ...attachmentBodies(file, asNode(expr.alternate))];
   }
   if (expr.type === 'CallExpression') {
     const factoryName = calleeName(asNode(expr.callee));
-    if (!factoryName) return undefined;
+    if (!factoryName) return [];
     const factory = functionNamedInFile(file, factoryName);
-    if (!factory) return undefined;
+    if (!factory) return [];
+    const found: AstNode[] = [];
     for (const value of collectReturns(factory)) {
-      if (FUNCTION_TYPES.has(value.type)) return value;
+      if (FUNCTION_TYPES.has(value.type)) found.push(value);
       if (value.type === 'Identifier') {
         const named = identName(value);
         const resolved = named ? functionNamedInFile(file, named) : undefined;
-        if (resolved) return resolved;
+        if (resolved) found.push(resolved);
       }
     }
+    return found;
   }
-  return undefined;
+  return [];
 }
 
 function walkParents(
@@ -557,6 +560,7 @@ function usedAsPromise(node: AstNode, parent: AstNode | undefined, grand: AstNod
   const subject = parent?.type === 'ChainExpression' ? parent : node;
   const up = parent?.type === 'ChainExpression' ? grand : parent;
   if (up?.type === 'AwaitExpression' && asNode(up.argument) === subject) return true;
+  if (up?.type === 'ForOfStatement' && up.await && asNode(up.right) === subject) return true;
   if (up?.type === 'MemberExpression') {
     const object = asNode(up.object);
     const prop = identName(asNode(up.property));
@@ -598,6 +602,7 @@ function awaitStarts(fn: AstNode): number[] {
   const starts: number[] = [];
   walkAst(fn, (node) => {
     if (node.type === 'AwaitExpression' || node.type === 'ImportExpression') starts.push(node.start);
+    if (node.type === 'ForOfStatement' && node.await) starts.push(node.start);
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') starts.push(node.start);
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
@@ -784,6 +789,7 @@ function collectAsyncStarts(
     let hit = false;
     walkAst(node, (part) => {
       if (part.type === 'AwaitExpression' || part.type === 'ImportExpression') hit = true;
+      if (part.type === 'ForOfStatement' && part.await) hit = true;
       if (part.type === 'CallExpression') {
         const name = calleeName(asNode(part.callee));
         if (
@@ -888,7 +894,11 @@ function collectAsyncStarts(
 
   walkParents(fn, (node, parent, grand) => {
     if (node.type === 'Identifier' && typeof node.name === 'string' && promiseLocals.has(node.name)) {
-      if (usedAsPromise(node, parent, grand) || parent?.type === 'AwaitExpression') {
+      if (
+        usedAsPromise(node, parent, grand) ||
+        parent?.type === 'AwaitExpression' ||
+        (parent?.type === 'ForOfStatement' && parent.await)
+      ) {
         const start = promiseLocals.get(node.name);
         if (start) pendingExternal.push({ node: start.node, name: start.name, used: true });
       }
@@ -1020,33 +1030,87 @@ function moduleMutableNames(program: AstNode): Set<string> {
   return names;
 }
 
+function loadBoundNames(fn: AstNode): Set<string> {
+  const names = new Set<string>();
+  const params = Array.isArray(fn.params) ? fn.params : [];
+  for (const param of params) {
+    for (const name of patternNames(asNode(param))) names.add(name);
+  }
+  walkAst(fn, (node) => {
+    if (node.type === 'VariableDeclarator') {
+      for (const name of patternNames(asNode(node.id))) names.add(name);
+    }
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) {
+      const nested = Array.isArray(node.params) ? node.params : [];
+      for (const param of nested) {
+        for (const name of patternNames(asNode(param))) names.add(name);
+      }
+    }
+  });
+  return names;
+}
+
 function loadUsesModuleCache(fn: AstNode, names: Set<string>): boolean {
   if (names.size === 0) return false;
+  const locals = loadBoundNames(fn);
   let found = false;
-  walkAst(fn, (node) => {
-    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name)) found = true;
+  walkParents(fn, (node, parent) => {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name) && !locals.has(node.name)) {
+      if (parent?.type === 'MemberExpression' && asNode(parent.property) === node && !parent.computed) return;
+      if (parent?.type === 'Property' && asNode(parent.key) === node && !parent.computed) return;
+      if (parent?.type === 'VariableDeclarator' && asNode(parent.id) === node) return;
+      found = true;
+    }
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       const root = identName(target) ?? memberRoot(target);
-      if (root && names.has(root)) found = true;
+      if (root && names.has(root) && !locals.has(root)) found = true;
     }
   });
   return found;
 }
 
+function awaitCompletions(fn: AstNode): number[] {
+  const ends: number[] = [];
+  walkAst(fn, (node) => {
+    if (node.type === 'AwaitExpression') ends.push(node.end);
+    if (node.type === 'ForOfStatement' && node.await) ends.push(node.end);
+  });
+  return ends;
+}
+
+function tokenCompare(node: AstNode | undefined): boolean {
+  if (!node) return false;
+  if (node.type === 'UnaryExpression' && node.operator === '!') return tokenCompare(asNode(node.argument));
+  if (node.type === 'LogicalExpression') {
+    return tokenCompare(asNode(node.left)) || tokenCompare(asNode(node.right));
+  }
+  if (node.type !== 'BinaryExpression') return false;
+  const op = String(node.operator ?? '');
+  if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return false;
+  const left = identName(asNode(node.left)) ?? memberRoot(asNode(node.left));
+  const right = identName(asNode(node.right)) ?? memberRoot(asNode(node.right));
+  return Boolean((left && TOKEN_NAME.test(left)) || (right && TOKEN_NAME.test(right)));
+}
+
+function branchExits(node: AstNode | undefined): boolean {
+  if (!node) return false;
+  let hit = false;
+  walkAst(node, (part) => {
+    if (part.type === 'ReturnStatement' || part.type === 'ThrowStatement') hit = true;
+  });
+  return hit;
+}
+
 function hasLoadTokenGuard(fn: AstNode): boolean {
-  const awaits = awaitStarts(fn);
-  if (awaits.length === 0 && !fn.async) return false;
-  const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
+  const ends = awaitCompletions(fn);
+  if (ends.length === 0) return false;
+  const after = Math.min(...ends);
   let guarded = false;
   walkAst(fn, (node) => {
     if (guarded || node.start < after) return;
-    if (node.type !== 'BinaryExpression') return;
-    const op = String(node.operator ?? '');
-    if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return;
-    const left = identName(asNode(node.left)) ?? memberRoot(asNode(node.left));
-    const right = identName(asNode(node.right)) ?? memberRoot(asNode(node.right));
-    if ((left && TOKEN_NAME.test(left)) || (right && TOKEN_NAME.test(right))) guarded = true;
+    if (node.type !== 'IfStatement' || !tokenCompare(asNode(node.test))) return;
+    if (branchExits(asNode(node.consequent)) || branchExits(asNode(node.alternate))) guarded = true;
   });
   return guarded;
 }
@@ -1079,31 +1143,53 @@ function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: num
   return sites;
 }
 
+function catchWrites(body: AstNode, names: Set<string>): Set<string> {
+  const rolled = new Set<string>();
+  walkAst(body, (part) => {
+    if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
+      const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
+      const root = identName(target) ?? memberRoot(target);
+      if (root && names.has(root.replace(/^\$/, ''))) rolled.add(root.replace(/^\$/, ''));
+    }
+    if (part.type === 'CallExpression') {
+      const callee = asNode(part.callee);
+      if (callee?.type === 'MemberExpression' && !callee.computed) {
+        const object = identName(asNode(callee.object));
+        const method = identName(asNode(callee.property));
+        if (object && names.has(object) && (method === 'set' || method === 'update')) rolled.add(object);
+      }
+    }
+  });
+  return rolled;
+}
+
+function blockWritesCells(block: AstNode, names: Set<string>): boolean {
+  let found = false;
+  walkAst(block, (part) => {
+    if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
+      const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
+      const root = identName(target) ?? memberRoot(target);
+      if (root && names.has(root.replace(/^\$/, ''))) found = true;
+    }
+  });
+  return found;
+}
+
 function hasCompensation(fn: AstNode, cells: string[]): boolean {
   if (cells.length === 0) return false;
   const names = new Set(cells);
-  const rolled = new Set<string>();
+  let found = false;
   walkAst(fn, (node) => {
-    if (node.type !== 'CatchClause') return;
-    const body = asNode(node.body);
-    if (!body) return;
-    walkAst(body, (part) => {
-      if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
-        const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
-        const root = identName(target) ?? memberRoot(target);
-        if (root && names.has(root.replace(/^\$/, ''))) rolled.add(root.replace(/^\$/, ''));
-      }
-      if (part.type === 'CallExpression') {
-        const callee = asNode(part.callee);
-        if (callee?.type === 'MemberExpression' && !callee.computed) {
-          const object = identName(asNode(callee.object));
-          const method = identName(asNode(callee.property));
-          if (object && names.has(object) && (method === 'set' || method === 'update')) rolled.add(object);
-        }
-      }
-    });
+    if (found || node.type !== 'TryStatement') return;
+    const block = asNode(node.block);
+    const handler = asNode(node.handler);
+    const body = asNode(handler?.body);
+    if (!block || !body) return;
+    if (!blockWritesCells(block, names)) return;
+    const rolled = catchWrites(body, names);
+    if (cells.every((name) => rolled.has(name))) found = true;
   });
-  return cells.every((name) => rolled.has(name));
+  return found;
 }
 
 function writtenCellsAfterAwait(fn: AstNode, names: Set<string>): string[] {
@@ -1306,7 +1392,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       walkAst(file.template, (node) => {
         if (node.type !== 'AttachTag') return;
         const expr = asNode(node.expression);
-        considerLifecycle('attach', expr ?? node, attachmentBody(file, expr), program);
+        for (const body of attachmentBodies(file, expr)) {
+          considerLifecycle('attach', expr ?? node, body, program);
+        }
       });
     }
 

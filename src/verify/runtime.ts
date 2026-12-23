@@ -1280,7 +1280,7 @@ function stateLiteral(source: string, name: string): string | undefined {
 }
 
 function assignedLiteral(source: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*([^;\\n]+)`, 'g');
+  const re = new RegExp(`\\b${name}\\s*(?<![!<>=])=(?!=)\\s*([^;\\n]+)`, 'g');
   let match: RegExpExecArray | null;
   while ((match = re.exec(source))) {
     const raw = match[1]?.trim();
@@ -1291,6 +1291,15 @@ function assignedLiteral(source: string, name: string): string | undefined {
   return undefined;
 }
 
+function mixedRenders(inits: string[], writes: string[]): string[] {
+  const out: string[] = [];
+  const last = (1 << inits.length) - 1;
+  for (let mask = 1; mask < last; mask++) {
+    out.push(inits.map((init, index) => ((mask & (1 << index)) !== 0 ? writes[index] : init) ?? '').join(''));
+  }
+  return out;
+}
+
 function observedHalfApply(file: ParsedFile, finding: HazardFinding, before: string, after: string): boolean {
   if (after === before) return false;
   const cells = formCellNames(finding);
@@ -1298,17 +1307,22 @@ function observedHalfApply(file: ParsedFile, finding: HazardFinding, before: str
   const inits = cells.map((name) => stateLiteral(file.source, name));
   const writes = cells.map((name) => assignedLiteral(file.source, name));
   if (inits.some((value) => value === undefined) || writes.some((value) => value === undefined)) return false;
-  const initText = inits.join('');
-  const fullText = writes.join('');
-  if (after === fullText || after === initText) return false;
-  const keptInit = inits.some((value, index) => value !== writes[index] && after.includes(value ?? ''));
-  const tookWrite = writes.some((value, index) => value !== inits[index] && after.includes(value ?? ''));
-  return keptInit && tookWrite;
+  const initValues = inits as string[];
+  const writeValues = writes as string[];
+  const initText = initValues.join('');
+  const mixed = mixedRenders(initValues, writeValues);
+  if (mixed.includes(after)) return true;
+  if (!before.endsWith(initText)) return false;
+  const prefix = before.slice(0, before.length - initText.length);
+  return after.startsWith(prefix) && mixed.includes(after.slice(prefix.length));
 }
 
 function invokeFormHandlers(target: HTMLElement): void {
   for (const node of target.querySelectorAll('button, input[type="submit"], input[type="button"]')) {
-    if (node instanceof HTMLElement) node.click();
+    if (!(node instanceof HTMLElement)) continue;
+    const type = node instanceof HTMLButtonElement || node instanceof HTMLInputElement ? node.type : '';
+    if ((type === 'submit' || type === '') && node.closest('form')) continue;
+    node.click();
   }
   for (const node of target.querySelectorAll('form')) {
     if (node instanceof HTMLFormElement) node.requestSubmit();

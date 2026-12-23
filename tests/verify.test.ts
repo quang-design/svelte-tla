@@ -1494,4 +1494,116 @@ export async function load() {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
   });
+
+  it('flags an async attach on the unused side of ||', async () => {
+    const root = fixture({
+      'src/OrAttach.svelte': `<script>
+  let on = true;
+  function safe(node) {
+    node.textContent = 'ok';
+    return () => {};
+  }
+  function paint(node) {
+    fetch('/frame').then(() => {
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach safe || paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel').length).toBeGreaterThan(0);
+  });
+
+  it('does not treat a load parameter named like the module cache as a cache read', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached = { n: 1 };
+
+export function load({ cached }) {
+  return { n: cached };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not treat a token comparison inside await as a stale-load guard', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let token = 0;
+
+export async function load() {
+  const data = await fetch('/x?ok=' + (token === 0));
+  cached = data;
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('does not treat a bare token equality as a stale-load guard', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export async function load() {
+  const data = await fetch('/x');
+  if (seq === 0) cached = data;
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when rollback is split across unrelated catches', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    try {
+      console.log('prep');
+    } catch {
+      first = 0;
+    }
+    await fetch('/save');
+    first = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      second = 0;
+      return;
+    }
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('flags lifecycle async work consumed by for-await', async () => {
+    const root = fixture({
+      'src/Stream.svelte': `<script>
+  import { work } from 'some-external-pkg';
+  let n = \$state(0);
+  \$effect(() => {
+    (async () => {
+      for await (const _ of work()) n = 1;
+    })();
+  });
+</script>
+<p>{n}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'effect-async-no-cancel').length).toBeGreaterThan(0);
+  });
 });
