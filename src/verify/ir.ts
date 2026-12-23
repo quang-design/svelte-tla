@@ -106,7 +106,8 @@ const OWNERSHIP_NAME =
   /^(editing|isEditing|edit|token|gen|generation|seq|expandGen|requestId|version|alive|disposed|cancelled|canceled|stale|aborted)$/i;
 const EDIT_HANDLER = /^(on)?(text)?(change|input|edit|editingchange)$/i;
 const LAST_WRITE_WINS = /svelte-tla-ignore:\s*last-write-wins/;
-const TOKEN_GUARD = /\b(nav_token|loadTok|loadToken|requestId|generation|depends)\b/;
+const TOKEN_NAME = /^(nav_token|loadTok|loadToken|requestId|generation|gen|seq|token)$/i;
+const PROMISE_METHODS = new Set(['then', 'catch', 'finally']);
 
 function asNode(value: unknown): AstNode | undefined {
   return value && typeof value === 'object' && typeof (value as AstNode).type === 'string' ? (value as AstNode) : undefined;
@@ -507,8 +508,15 @@ function attachmentBody(file: ParsedFile, expr: AstNode | undefined): AstNode | 
     const name = identName(expr);
     return name ? functionNamedInFile(file, name) : undefined;
   }
+  if (expr.type === 'LogicalExpression' || expr.type === 'ConditionalExpression') {
+    return (
+      attachmentBody(file, asNode(expr.right) ?? asNode(expr.consequent)) ??
+      attachmentBody(file, asNode(expr.alternate)) ??
+      attachmentBody(file, asNode(expr.left))
+    );
+  }
   if (expr.type === 'CallExpression') {
-    const factoryName = identName(asNode(expr.callee));
+    const factoryName = calleeName(asNode(expr.callee));
     if (!factoryName) return undefined;
     const factory = functionNamedInFile(file, factoryName);
     if (!factory) return undefined;
@@ -522,6 +530,39 @@ function attachmentBody(file: ParsedFile, expr: AstNode | undefined): AstNode | 
     }
   }
   return undefined;
+}
+
+function walkParents(
+  node: AstNode,
+  visit: (node: AstNode, parent: AstNode | undefined, grand: AstNode | undefined) => void,
+  parent?: AstNode,
+  grand?: AstNode
+): void {
+  visit(node, parent, grand);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const child = asNode(item);
+        if (child) walkParents(child, visit, node, parent);
+      }
+    } else {
+      const child = asNode(value);
+      if (child) walkParents(child, visit, node, parent);
+    }
+  }
+}
+
+function usedAsPromise(node: AstNode, parent: AstNode | undefined, grand: AstNode | undefined): boolean {
+  const subject = parent?.type === 'ChainExpression' ? parent : node;
+  const up = parent?.type === 'ChainExpression' ? grand : parent;
+  if (up?.type === 'AwaitExpression' && asNode(up.argument) === subject) return true;
+  if (up?.type === 'MemberExpression') {
+    const object = asNode(up.object);
+    const prop = identName(asNode(up.property));
+    if ((object === subject || object === node) && prop && PROMISE_METHODS.has(prop)) return true;
+  }
+  return false;
 }
 
 function effectCallee(node: AstNode): boolean {
@@ -574,10 +615,6 @@ function hasOwnershipGuardAfter(fn: AstNode, after: number): boolean {
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'aborted') hit = true;
   });
   return hit;
-}
-
-function sourceSlice(file: ParsedFile, start: number, end: number): string {
-  return file.source.slice(Math.max(0, start - file.astOffset), Math.max(0, end - file.astOffset));
 }
 
 function nearbyOptOut(file: ParsedFile, node: AstNode): boolean {
@@ -770,7 +807,28 @@ function collectAsyncStarts(
     push({ kind: 'direct', file: file.file, line: lineOf(file, fn) });
   }
 
-  walkAst(fn, (node) => {
+  const promiseLocals = new Map<string, { node: AstNode; name: string }>();
+  const pendingExternal: Array<{ node: AstNode; name: string; used: boolean }> = [];
+
+  const externalCallName = (node: AstNode): string | undefined => {
+    if (node.type !== 'CallExpression') return undefined;
+    const callee = asNode(node.callee);
+    const name = identName(callee);
+    if (name) {
+      const binding = imports.find((item) => item.local === name);
+      if (binding && isExternalSource(binding.source)) return name;
+    }
+    if (callee?.type === 'MemberExpression') {
+      const object = identName(asNode(callee.object));
+      const binding = object ? imports.find((item) => item.local === object) : undefined;
+      if (binding && isExternalSource(binding.source)) {
+        return `${object}.${identName(asNode(callee.property)) ?? ''}`;
+      }
+    }
+    return undefined;
+  };
+
+  walkParents(fn, (node, parent, grand) => {
     if (node.type === 'CallExpression') {
       const callee = asNode(node.callee);
       const name = identName(callee);
@@ -780,9 +838,6 @@ function collectAsyncStarts(
           push({ kind: 'helper-hop', file: file.file, line: lineOf(file, node), name });
         }
         const binding = imports.find((item) => item.local === name);
-        if (binding && isExternalSource(binding.source)) {
-          push({ kind: 'unknown-external', file: file.file, line: lineOf(file, node), name });
-        }
         if (binding && !isExternalSource(binding.source)) {
           const target = resolveLocalFile(file.abs, binding.source, files);
           if (target) {
@@ -793,16 +848,20 @@ function collectAsyncStarts(
           }
         }
       }
-      if (callee?.type === 'MemberExpression') {
-        const object = identName(asNode(callee.object));
-        const binding = object ? imports.find((item) => item.local === object) : undefined;
-        if (binding && isExternalSource(binding.source)) {
-          push({
-            kind: 'unknown-external',
-            file: file.file,
-            line: lineOf(file, node),
-            name: `${object}.${identName(asNode(callee.property)) ?? ''}`
-          });
+      const external = externalCallName(node);
+      if (external) {
+        const used = usedAsPromise(node, parent, grand);
+        pendingExternal.push({ node, name: external, used });
+        if (parent?.type === 'VariableDeclarator' && asNode(parent.init) === node) {
+          const local = identName(asNode(parent.id));
+          if (local) promiseLocals.set(local, { node, name: external });
+        }
+        if (
+          parent?.type === 'AssignmentExpression' &&
+          asNode(parent.right) === node &&
+          identName(asNode(parent.left))
+        ) {
+          promiseLocals.set(identName(asNode(parent.left)) as string, { node, name: external });
         }
       }
     }
@@ -826,6 +885,19 @@ function collectAsyncStarts(
       }
     }
   });
+
+  walkParents(fn, (node, parent, grand) => {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && promiseLocals.has(node.name)) {
+      if (usedAsPromise(node, parent, grand) || parent?.type === 'AwaitExpression') {
+        const start = promiseLocals.get(node.name);
+        if (start) pendingExternal.push({ node: start.node, name: start.name, used: true });
+      }
+    }
+  });
+  for (const start of pendingExternal) {
+    if (!start.used) continue;
+    push({ kind: 'unknown-external', file: file.file, line: lineOf(file, start.node), name: start.name });
+  }
 
   walkWithCallees(fn, program, (node) => {
     if (node === fn) return;
@@ -934,20 +1006,25 @@ function moduleMutableNames(program: AstNode): Set<string> {
           ? asNode(node.declaration)
           : undefined;
     if (!declaration || declaration.type !== 'VariableDeclaration') continue;
-    if (declaration.kind !== 'let' && declaration.kind !== 'var') continue;
     const declarations = Array.isArray(declaration.declarations) ? declaration.declarations : [];
     for (const item of declarations) {
-      const name = identName(asNode(asNode(item)?.id));
-      if (name) names.add(name);
+      const decl = asNode(item);
+      const name = identName(asNode(decl?.id));
+      if (!name) continue;
+      if (declaration.kind === 'let' || declaration.kind === 'var') names.add(name);
+      const init = asNode(decl?.init);
+      const initName = calleeName(init?.type === 'CallExpression' ? asNode(init.callee) : undefined);
+      if (initName === '$state' || initName === '$state.raw') names.add(name);
     }
   }
   return names;
 }
 
-function loadWritesModule(fn: AstNode, names: Set<string>): boolean {
+function loadUsesModuleCache(fn: AstNode, names: Set<string>): boolean {
   if (names.size === 0) return false;
   let found = false;
   walkAst(fn, (node) => {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name)) found = true;
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       const root = identName(target) ?? memberRoot(target);
@@ -955,6 +1032,23 @@ function loadWritesModule(fn: AstNode, names: Set<string>): boolean {
     }
   });
   return found;
+}
+
+function hasLoadTokenGuard(fn: AstNode): boolean {
+  const awaits = awaitStarts(fn);
+  if (awaits.length === 0 && !fn.async) return false;
+  const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
+  let guarded = false;
+  walkAst(fn, (node) => {
+    if (guarded || node.start < after) return;
+    if (node.type !== 'BinaryExpression') return;
+    const op = String(node.operator ?? '');
+    if (op !== '===' && op !== '!==' && op !== '==' && op !== '!=') return;
+    const left = identName(asNode(node.left)) ?? memberRoot(asNode(node.left));
+    const right = identName(asNode(node.right)) ?? memberRoot(asNode(node.right));
+    if ((left && TOKEN_NAME.test(left)) || (right && TOKEN_NAME.test(right))) guarded = true;
+  });
+  return guarded;
 }
 
 function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: number }> {
@@ -985,17 +1079,31 @@ function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: num
   return sites;
 }
 
-function hasCompensation(fn: AstNode): boolean {
-  let found = false;
+function hasCompensation(fn: AstNode, cells: string[]): boolean {
+  if (cells.length === 0) return false;
+  const names = new Set(cells);
+  const rolled = new Set<string>();
   walkAst(fn, (node) => {
-    if (node.type !== 'CatchClause' && node.type !== 'TryStatement') return;
-    const body = node.type === 'CatchClause' ? asNode(node.body) : asNode(asNode(node.handler)?.body);
+    if (node.type !== 'CatchClause') return;
+    const body = asNode(node.body);
     if (!body) return;
     walkAst(body, (part) => {
-      if (part.type === 'AssignmentExpression' || part.type === 'CallExpression') found = true;
+      if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
+        const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
+        const root = identName(target) ?? memberRoot(target);
+        if (root && names.has(root.replace(/^\$/, ''))) rolled.add(root.replace(/^\$/, ''));
+      }
+      if (part.type === 'CallExpression') {
+        const callee = asNode(part.callee);
+        if (callee?.type === 'MemberExpression' && !callee.computed) {
+          const object = identName(asNode(callee.object));
+          const method = identName(asNode(callee.property));
+          if (object && names.has(object) && (method === 'set' || method === 'update')) rolled.add(object);
+        }
+      }
     });
   });
-  return found;
+  return cells.every((name) => rolled.has(name));
 }
 
 function writtenCellsAfterAwait(fn: AstNode, names: Set<string>): string[] {
@@ -1322,7 +1430,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         if (!fn || !site) return;
         const written = writtenCellsAfterAwait(fn, halfNames);
         if (written.length < 2) return;
-        if (hasCompensation(fn)) return;
+        if (hasCompensation(fn, written)) return;
         flows.push({
           kind: 'form-half-apply',
           id: `${file.file}:${lineOf(file, site)}:form`,
@@ -1376,10 +1484,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     for (const program of file.programs) {
       const mutable = moduleMutableNames(program);
       for (const fn of loadFunctions(program)) {
-        const writes = loadWritesModule(fn, mutable);
-        const asyncLoad = isAsyncFn(fn) || awaitStarts(fn).length > 0;
-        if (!writes && !asyncLoad) continue;
-        if (!writes) continue;
+        if (!loadUsesModuleCache(fn, mutable)) continue;
         const sites = navigateSites.length > 0 ? navigateSites : [{ file: file.file, line: lineOf(file, fn) }];
         flows.push({
           kind: 'stale-nav',
@@ -1388,7 +1493,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           line: lineOf(file, fn),
           loadSite: { file: file.file, line: lineOf(file, fn) },
           navigateSites: sites,
-          hasTokenGuard: TOKEN_GUARD.test(file.source) || TOKEN_GUARD.test(sourceSlice(file, fn.start, fn.end))
+          hasTokenGuard: hasLoadTokenGuard(fn)
         });
       }
     }

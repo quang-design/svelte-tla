@@ -1368,4 +1368,130 @@ export const text = writable('hi');
     expect(hits[0]?.contract).toBe('noHalfAppliedForm');
     expect(hits[0]?.trace?.length).toBeGreaterThan(0);
   });
+
+  it('does not treat a synchronous imported call as lifecycle async work', async () => {
+    const root = fixture({
+      'src/SyncImport.svelte': `<script>
+  import { untrack } from 'svelte';
+  let n = \$state(0);
+  \$effect(() => {
+    untrack(() => n);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'effect-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('flags async {@attach} reached through a conditional expression', async () => {
+    const root = fixture({
+      'src/CondAttach.svelte': `<script>
+  let on = true;
+  function paint(node) {
+    fetch('/frame').then(() => {
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach on && paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'attach-async-no-cancel');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.engine).toBe('tla-ts');
+  });
+
+  it('does not verify a module-cache load just because depends appears', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+
+export async function load({ depends }) {
+  depends('app:data');
+  if (!cached) cached = { n: 1 };
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load that only reads a module cache', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached = { n: 1 };
+
+export function load() {
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load that writes module-level $state', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached = \$state({ n: 1 });
+
+export async function load() {
+  cached = { n: 2 };
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form whose catch only logs', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      console.error('mid');
+      return;
+    }
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('does not rule out a form just because the first button is inert', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      return;
+    }
+    second = 1;
+  };
+</script>
+<button type="button">noop</button>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'form-half-apply');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  });
 });

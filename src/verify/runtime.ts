@@ -1262,6 +1262,59 @@ async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Conf
   }
 }
 
+function formCellNames(finding: HazardFinding): string[] {
+  const match = finding.message.match(/async form writes (.+) without failure compensation/);
+  if (!match?.[1]) return [];
+  return match[1]
+    .split(',')
+    .map((part) => part.trim().split('#').pop() ?? '')
+    .filter(Boolean);
+}
+
+function stateLiteral(source: string, name: string): string | undefined {
+  const match = source.match(new RegExp(`\\b${name}\\s*=\\s*\\$state\\(([^)]*)\\)`));
+  const raw = match?.[1]?.trim();
+  if (!raw) return undefined;
+  if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) return raw.slice(1, -1);
+  return raw;
+}
+
+function assignedLiteral(source: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*([^;\\n]+)`, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(source))) {
+    const raw = match[1]?.trim();
+    if (!raw || raw.startsWith('$state')) continue;
+    if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) return raw.slice(1, -1);
+    return raw.replace(/[^\w.-]/g, '') || raw;
+  }
+  return undefined;
+}
+
+function observedHalfApply(file: ParsedFile, finding: HazardFinding, before: string, after: string): boolean {
+  if (after === before) return false;
+  const cells = formCellNames(finding);
+  if (cells.length < 2) return false;
+  const inits = cells.map((name) => stateLiteral(file.source, name));
+  const writes = cells.map((name) => assignedLiteral(file.source, name));
+  if (inits.some((value) => value === undefined) || writes.some((value) => value === undefined)) return false;
+  const initText = inits.join('');
+  const fullText = writes.join('');
+  if (after === fullText || after === initText) return false;
+  const keptInit = inits.some((value, index) => value !== writes[index] && after.includes(value ?? ''));
+  const tookWrite = writes.some((value, index) => value !== inits[index] && after.includes(value ?? ''));
+  return keptInit && tookWrite;
+}
+
+function invokeFormHandlers(target: HTMLElement): void {
+  for (const node of target.querySelectorAll('button, input[type="submit"], input[type="button"]')) {
+    if (node instanceof HTMLElement) node.click();
+  }
+  for (const node of target.querySelectorAll('form')) {
+    if (node instanceof HTMLFormElement) node.requestSubmit();
+  }
+}
+
 async function confirmFormHalfApply(
   repo: string,
   file: ParsedFile | undefined,
@@ -1289,6 +1342,8 @@ async function confirmFormHalfApply(
   document.body.appendChild(target);
   const swallow = (): void => {};
   process.on('unhandledRejection', swallow);
+  let before = '';
+  let clicked = false;
   try {
     const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
@@ -1299,25 +1354,19 @@ async function confirmFormHalfApply(
     });
     flushSync();
     await yieldRuntime(flushSync);
-    const before = target.textContent ?? '';
-    const button = target.querySelector('button');
-    if (button instanceof HTMLElement) button.click();
+    before = target.textContent ?? '';
+    invokeFormHandlers(target);
+    clicked = true;
     flushSync();
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
     const after = target.textContent ?? '';
     unmount(instance as never);
     flushSync();
-    if (after !== before && /0/.test(after) && /1/.test(after)) {
+    if (observedHalfApply(file, finding, before, after)) {
       return {
         verdict: 'CONFIRMED_BUG',
         evidence: `runtime: ${file.file}:${finding.line} form applied some cells and left others unchanged (${before} -> ${after})`
-      };
-    }
-    if (after === before) {
-      return {
-        verdict: 'FALSE_POSITIVE_RULED_OUT',
-        evidence: `runtime: ${file.file}:${finding.line} form apply did not leave a half-written view`
       };
     }
     return {
@@ -1327,10 +1376,10 @@ async function confirmFormHalfApply(
   } catch (error) {
     const message = errorMessage(error);
     const text = target.textContent ?? '';
-    if (/0/.test(text) && /1/.test(text)) {
+    if (clicked && text !== before && observedHalfApply(file, finding, before, text)) {
       return {
         verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: ${file.file}:${finding.line} form threw after a partial apply (${text})`
+        evidence: `runtime: ${file.file}:${finding.line} form threw after a partial apply (${before} -> ${text})`
       };
     }
     return {
