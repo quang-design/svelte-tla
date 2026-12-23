@@ -43,6 +43,21 @@ function identName(node: AstNode | undefined): string | undefined {
   return node?.type === 'Identifier' && typeof node.name === 'string' ? node.name : undefined;
 }
 
+function bindingName(node: AstNode | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === 'Identifier' && typeof node.name === 'string') return node.name;
+  if (node.type === 'PrivateIdentifier' && typeof node.name === 'string') return `#${node.name}`;
+  return undefined;
+}
+
+function runeCallName(node: AstNode | undefined): string | undefined {
+  return node?.type === 'CallExpression' ? calleeName(asNode(node.callee)) : undefined;
+}
+
+function isStateRune(name: string | undefined): boolean {
+  return name === '$state' || name === '$state.raw';
+}
+
 function collectPatternNames(node: AstNode | undefined, names: string[]): void {
   if (!node) return;
   if (node.type === 'Identifier' && typeof node.name === 'string') {
@@ -397,69 +412,65 @@ function expressionStatementCalls(fn: AstNode): Set<AstNode> {
   return calls;
 }
 
-const TEMP_METHODS = new Set([
-  'split',
-  'filter',
-  'map',
-  'slice',
-  'concat',
-  'flat',
-  'flatMap',
-  'toReversed',
-  'toSorted',
-  'toSpliced',
-  'with'
-]);
-
-const BUILDER_CONSTRUCTORS = new Set(['Set', 'Map', 'SvelteSet', 'SvelteMap']);
-
-function isBuilderInit(node: AstNode | undefined): boolean {
-  if (!node) return false;
-  if (node.type === 'ArrayExpression' || node.type === 'ObjectExpression') return true;
-  if (node.type === 'NewExpression' && BUILDER_CONSTRUCTORS.has(identName(asNode(node.callee)) ?? '')) return true;
-  if (node.type === 'CallExpression') {
-    const callee = asNode(node.callee);
-    if (calleeName(callee) === 'Array.from') return true;
-    if (callee?.type === 'MemberExpression') {
-      const method = identName(asNode(callee.property));
-      if (method && TEMP_METHODS.has(method)) return true;
+function collectDerivedWritables(program: AstNode): { bindings: Set<string>; fields: Set<string> } {
+  const bindings = new Set<string>();
+  const fields = new Set<string>();
+  walkAst(program, (node) => {
+    if (node.type === 'VariableDeclarator') {
+      const initName = runeCallName(asNode(node.init));
+      if (isStateRune(initName) || initName === '$props') {
+        for (const name of patternNames(asNode(node.id))) bindings.add(name);
+      }
+      return;
     }
-  }
-  return false;
+    if (node.type !== 'PropertyDefinition' && node.type !== 'FieldDefinition') return;
+    const initName = runeCallName(asNode(node.value) ?? asNode(node.init));
+    if (!isStateRune(initName)) return;
+    const name = bindingName(asNode(node.key));
+    if (name) fields.add(name);
+  });
+  return { bindings, fields };
 }
 
-function builderLocals(fn: AstNode): Set<string> {
-  const names = new Set<string>();
-  walkAst(fn, (part) => {
-    if (part.type === 'VariableDeclarator' && isBuilderInit(asNode(part.init))) {
-      for (const name of patternNames(asNode(part.id))) names.add(name);
+function memberRootName(node: AstNode | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === 'Identifier' && typeof node.name === 'string') return node.name;
+  if (node.type === 'ChainExpression') return memberRootName(asNode(node.expression));
+  if (node.type === 'MemberExpression') return memberRootName(asNode(node.object));
+  return undefined;
+}
+
+function memberPropertyNames(node: AstNode | undefined): string[] {
+  const names: string[] = [];
+  let current = node;
+  while (current) {
+    if (current.type === 'ChainExpression') {
+      current = asNode(current.expression);
+      continue;
     }
-    if (part.type !== 'CallExpression') return;
-    const callee = asNode(part.callee);
-    const method = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : undefined;
-    if (method !== 'reduce' && method !== 'reduceRight') return;
-    const args = Array.isArray(part.arguments) ? part.arguments : [];
-    const callback = asNode(args[0]);
-    if (!callback || !FUNCTION_TYPES.has(callback.type)) return;
-    const params = Array.isArray(callback.params) ? callback.params : [];
-    for (const name of patternNames(asNode(params[0]))) names.add(name);
-  });
+    if (current.type !== 'MemberExpression') break;
+    if (!current.computed) {
+      const name = bindingName(asNode(current.property));
+      if (name) names.push(name);
+    }
+    current = asNode(current.object);
+  }
   return names;
 }
 
-function objectIsLocalOrTemp(node: AstNode | undefined, locals: Set<string>): boolean {
-  if (!node) return false;
-  if (node.type === 'Identifier' && typeof node.name === 'string') return locals.has(node.name);
-  if (node.type === 'ArrayExpression' || node.type === 'ObjectExpression') return true;
-  if (node.type === 'ChainExpression') return objectIsLocalOrTemp(asNode(node.expression), locals);
-  if (node.type === 'MemberExpression') return objectIsLocalOrTemp(asNode(node.object), locals);
-  if (node.type === 'CallExpression') return isBuilderInit(node);
-  return false;
-}
-
-function receiverIsLocal(callee: AstNode, locals: Set<string>): boolean {
-  if (callee.type !== 'MemberExpression') return false;
-  return objectIsLocalOrTemp(asNode(callee.object), locals);
+function writesReactiveSource(
+  target: AstNode | undefined,
+  bindings: Set<string>,
+  fields: Set<string>,
+  locals: Set<string>
+): boolean {
+  if (!target) return false;
+  const direct = bindingName(target);
+  if (direct && !locals.has(direct) && (bindings.has(direct) || fields.has(direct))) return true;
+  if (target.type !== 'MemberExpression' && target.type !== 'ChainExpression') return false;
+  const root = memberRootName(target);
+  if (root && bindings.has(root) && !locals.has(root)) return true;
+  return memberPropertyNames(target).some((name) => fields.has(name));
 }
 
 function localFunction(scope: AstNode, name: string): AstNode | undefined {
@@ -512,31 +523,27 @@ function walkDerivedImmediate(fn: AstNode, visit: (node: AstNode) => void, seen 
   walkSkippingNestedFunctions(root, step, root);
 }
 
-function derivedHasSideEffect(fn: AstNode, outer: Set<string>): boolean {
+function derivedHasSideEffect(
+  fn: AstNode,
+  bindings: Set<string>,
+  fields: Set<string>
+): boolean {
   const locals = localsDeclaredIn(fn);
-  const builders = builderLocals(fn);
   const statementCalls = expressionStatementCalls(fn);
   let found = false;
   walkDerivedImmediate(fn, (node) => {
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
-      if (target?.type === 'MemberExpression' && !objectIsLocalOrTemp(asNode(target.object), builders)) found = true;
-      for (const name of targetNames(target)) {
-        if (outer.has(name) || !locals.has(name)) found = true;
-      }
+      if (writesReactiveSource(target, bindings, fields, locals)) found = true;
     }
     if (node.type === 'CallExpression') {
       const callee = asNode(node.callee);
       if (callee?.type === 'MemberExpression') {
         const method = identName(asNode(callee.property));
-        if (method && MUTATING_METHODS.has(method)) {
-          const localReceiver = receiverIsLocal(callee, builders);
-          const unusedBuilder = STATEMENT_MUTATORS.has(method) && !statementCalls.has(node);
-          if (!localReceiver && !unusedBuilder) found = true;
+        if (method && MUTATING_METHODS.has(method) && writesReactiveSource(asNode(callee.object), bindings, fields, locals)) {
+          if (!STATEMENT_MUTATORS.has(method) || statementCalls.has(node)) found = true;
         }
       }
-      const name = calleeName(callee);
-      if (name === 'fetch') found = true;
     }
   });
   return found;
@@ -1026,17 +1033,17 @@ function detectModuleSsrLeak(file: ParsedFile): HazardFinding[] {
 function detectDerivedSideEffect(file: ParsedFile): HazardFinding[] {
   const findings: HazardFinding[] = [];
   for (const program of file.programs) {
-    const { states, mutable } = collectBindings(program);
-    const outer = new Set([...states, ...mutable]);
+    const { bindings, fields } = collectDerivedWritables(program);
     for (const item of derivedCallbacks(program)) {
-      if (!derivedHasSideEffect(item.fn, outer)) continue;
+      if (!derivedHasSideEffect(item.fn, bindings, fields)) continue;
       findings.push(
         finding(
           file,
           item.node,
           'derived-side-effect',
-          'derived',
-          '$derived writes state or performs an external side effect'
+          'svelte/src/internal/client/reactivity/sources.js:149',
+          '$derived writes a reactive source that set() guards with state_unsafe_mutation',
+          'check_mutation throws when active_reaction has DERIVED'
         )
       );
     }
@@ -1050,7 +1057,7 @@ export const DETECTORS: Detector[] = [
   { hazard: 'effect-async-no-cancel', contract: 'effect', detect: detectEffectAsync },
   { hazard: 'effect-cleanup-stale-ref', contract: 'effect', detect: detectCleanupStaleRef },
   { hazard: 'create-subscriber-lifecycle', contract: 'create-subscriber', detect: detectCreateSubscriber },
-  { hazard: 'derived-side-effect', contract: 'derived', detect: detectDerivedSideEffect },
+  { hazard: 'derived-side-effect', contract: 'svelte/src/internal/client/reactivity/sources.js:149', detect: detectDerivedSideEffect },
   { hazard: 'kit-redirect-swallowed', contract: 'kit-control-flow', detect: detectKitRedirectSwallowed },
   { hazard: 'kit-shared-module-state', contract: 'kit-ssr-isolation', detect: detectKitSharedModuleState },
   { hazard: 'kit-async-beforenavigate', contract: 'kit-navigate', detect: detectKitAsyncBeforeNavigate },

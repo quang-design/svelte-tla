@@ -420,7 +420,7 @@ export function watch(target: EventTarget) {
     expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
   });
 
-  it('flags $derived that calls a local helper which writes the DOM', async () => {
+  it('does not flag $derived that calls a local helper which writes the DOM', async () => {
     const root = fixture({
       'src/Helper.svelte': `<script>
   let mode = $state('dark');
@@ -435,10 +435,10 @@ export function watch(target: EventTarget) {
 <p>{current}</p>`
     });
     const { findings } = await verifyRepo(root);
-    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
   });
 
-  it('still flags $derived that writes the DOM while computing', async () => {
+  it('does not flag $derived that writes the DOM while computing', async () => {
     const root = fixture({
       'src/Theme.svelte': `<script>
   let mode = $state('dark');
@@ -451,9 +451,7 @@ export function watch(target: EventTarget) {
 <p>{current}</p>`
     });
     const { findings } = await verifyRepo(root);
-    const hits = ofHazard(findings, 'derived-side-effect');
-    expect(hits).toHaveLength(1);
-    expect(hits[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
   });
 
   it('flags $derived that writes $state inside Array.from', async () => {
@@ -730,7 +728,7 @@ export async function load({ locals }) {
     expect(ofHazard(findings, 'kit-stale-load')).toHaveLength(0);
   });
 
-  it('still flags $derived that writes the DOM through a local element alias', async () => {
+  it('does not flag $derived that writes the DOM through a local element alias', async () => {
     const root = fixture({
       'src/Alias.svelte': `<script>
   let mode = $state('dark');
@@ -742,6 +740,77 @@ export async function load({ locals }) {
   });
 </script>
 <p>{current}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag mode-watcher document.documentElement.classList.add inside $derived', async () => {
+    const root = fixture({
+      'src/ModeWatcher.svelte': `<script>
+  let mode = $state('dark');
+  let current = $derived.by(() => {
+    document.documentElement.classList.add(mode);
+    return mode;
+  });
+</script>
+<p>{current}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag $derived that mutates a local array, typed copy, or popped ticks', async () => {
+    const root = fixture({
+      'src/LocalMut.svelte': `<script>
+  let values = $state([3, 1, 2]);
+  const ordered = $derived.by(() => {
+    const copy = [...values];
+    copy.push(0);
+    copy.pop();
+    return copy;
+  });
+  const sorted = $derived.by(() => Float64Array.from(values).sort());
+  const lastTick = $derived.by(() => {
+    const tickVals = [...values];
+    return tickVals.pop();
+  });
+</script>
+<p>{ordered.length}{sorted.length}{lastTick}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('does not flag $derived that assigns a plain outer let', async () => {
+    const root = fixture({
+      'src/PlainLet.svelte': `<script>
+  let n = $state(0);
+  let cache = 0;
+  let d = $derived.by(() => {
+    cache = n;
+    return cache;
+  });
+</script>
+<p>{d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(0);
+  });
+
+  it('flags $derived that writes a class field $state', async () => {
+    const root = fixture({
+      'src/Field.svelte': `<script>
+  class Counter {
+    version = $state(0);
+  }
+  const counter = new Counter();
+  let d = $derived.by(() => {
+    counter.version = 1;
+    return counter.version;
+  });
+</script>
+<p>{d}</p>`
     });
     const { findings } = await verifyRepo(root);
     expect(ofHazard(findings, 'derived-side-effect')).toHaveLength(1);

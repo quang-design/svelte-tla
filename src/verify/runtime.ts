@@ -802,7 +802,7 @@ async function confirmUserDerived(repo: string, file: ParsedFile | undefined): P
   }
   if (mounted.ok) {
     return {
-      verdict: 'NEEDS_RUNTIME_CHECK',
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
       evidence: `runtime: ${file.file} executed without state_unsafe_mutation`
     };
   }
