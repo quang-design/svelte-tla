@@ -2419,4 +2419,139 @@ export async function load({ fetch }) {
     const result = await runTlaTs(source);
     expect(result.status).not.toBe('error');
   });
+
+  it('keeps a some() guard and an imported flag from verifying a late write away', async () => {
+    const someRoot = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const flags = [];
+    fetch('/x').then(() => {
+      if (flags.some((flag) => flag)) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const someSlice = slicesOf(extractAppModel(discoverRepo(someRoot))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(someSlice!)).toContain('flags.some');
+    const someReport = await verifyRepo(someRoot);
+    expect(reported(someReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const flagRoot = fixture({
+      'src/flags.ts': 'export const FLAG = true;',
+      'src/Card.svelte': `<script>
+  import { FLAG } from './flags.ts';
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (FLAG) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const flagSlice = slicesOf(extractAppModel(discoverRepo(flagRoot))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(flagSlice!)).toContain('if (true)');
+    const flagReport = await verifyRepo(flagRoot);
+    expect(reported(flagReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not confirm a late write that sits inside while (false)', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    setTimeout(() => {
+      while (false) {
+        node.textContent = 'late';
+      }
+    }, 0);
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(emitTlaTs(slice!)).not.toContain('textContent = "late"');
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(false);
+  });
+
+  it('keeps a map() length guard from verifying a late write away', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const flags = [true];
+    fetch('/x').then(() => {
+      if (flags.map((flag) => flag).length) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(slice!)).toContain('flags.map');
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps a response.status guard from verifying a late write away', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then((response) => {
+      if (response.status !== 200) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(slice!)).toContain('host_response_status !== 200');
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not confirm a late write guarded by while (ready) when ready stays false', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let ready = false;
+    fetch('/x').then(() => {
+      while (ready) node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(emitTlaTs(slice!)).toContain('if (ready)');
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(false);
+  });
+
+  it('models a successful fetch so a stale overwrite is not verified away', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let text = $state('old');
+  const load = async () => {
+    const response = await fetch('/x');
+    if (!response.ok) return;
+    text = 'fresh';
+  };
+  const edit = () => { text = 'edited'; };
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'stale-async-write')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
 });

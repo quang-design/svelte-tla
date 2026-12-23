@@ -33,7 +33,7 @@ function snapshotWrites(writes: string[]): { before: string[]; changed: string }
 
 function writtenCells(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): Set<string> {
   const names = new Set<string>();
-  for (const action of [slice.start, slice.cleanup, slice.resolve]) {
+  for (const action of [slice.start, slice.cleanup, slice.resolve, ...slice.steps]) {
     for (const line of action.body) {
       const match = line.match(/^\s*([A-Za-z_$][\w$]*)\s*=/);
       if (match?.[1]) names.add(match[1]);
@@ -94,6 +94,12 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
     ...asState(slice.cleanup.body, names)
   ];
   if (slice.cleanup.cancelInflight) cleanupExtras.push(`  ${inflight} = 0;`);
+  const stepActions = slice.steps
+    .map((step) => {
+      const body = [`  if (!${attached}) return;`, ...asState(step.body, names)];
+      return `export const ${step.name} = () => {\n${body.join('\n')}\n};`;
+    })
+    .join('\n\n');
   const resolveExtras = [
     `  if (${inflight} <= 0) return;`,
     `  ${inflight} = ${inflight} - 1;`,
@@ -113,6 +119,7 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
     '',
     `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
     '',
+    ...(stepActions ? [stepActions, ''] : []),
     ...(toggles ? [toggles, ''] : []),
     `export const noLateAfterDestroy = () => ${late} === 0;`,
     ''
