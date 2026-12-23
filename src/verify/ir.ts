@@ -929,15 +929,26 @@ function cellId(file: string, name: string): string {
   return `${file}#${name}`;
 }
 
-function printCtx(bounds: Bounds, stores: Set<string>, nodeParam?: string, abortFlag?: string): PrintCtx {
+function printCtx(
+  bounds: Bounds,
+  stores: Set<string>,
+  nodeParam?: string,
+  abortFlag?: string,
+  imports?: Set<string>
+): PrintCtx {
   return {
     awaitValue: '"fromFetch"',
     editValue: '"edited"',
     maxGen: bounds.maxGen,
     stores,
     ...(nodeParam ? { nodeParam } : {}),
-    ...(abortFlag ? { abortFlag } : {})
+    ...(abortFlag ? { abortFlag } : {}),
+    ...(imports ? { imports } : {})
   };
+}
+
+function importNames(program: AstNode): Set<string> {
+  return new Set(importBindings(program).map((item) => item.local));
 }
 
 function usesAbort(nodes: Array<AstNode | undefined>): boolean {
@@ -1110,12 +1121,13 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const split = continuationOf(fn, scope);
     if (split.resolve.length === 0 && !fn.async) return;
     const cleanupFn = site === 'onmount' && fn.async ? undefined : cleanupFunctions(fn, scope)[0];
-    const fileCells = topLevelCells(scope, printCtx(bounds, stores, split.nodeParam));
-    const localsGuess = localsIn(fn, printCtx(bounds, stores, split.nodeParam));
+    const imports = importNames(scope);
+    const fileCells = topLevelCells(scope, printCtx(bounds, stores, split.nodeParam, undefined, imports));
+    const localsGuess = localsIn(fn, printCtx(bounds, stores, split.nodeParam, undefined, imports));
     const aborted = usesAbort([fn, cleanupFn, ...split.resolve])
       ? abortName([...fileCells, ...localsGuess])
       : undefined;
-    const ctx = printCtx(bounds, stores, split.nodeParam, aborted);
+    const ctx = printCtx(bounds, stores, split.nodeParam, aborted, imports);
     const locals = localsIn(fn, ctx);
     const writes = writesIn(split.resolve, ctx);
     const modelCells = uniqueCells([
@@ -1228,8 +1240,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           Boolean(fn.async) || containsAwait(fn) || thenCallbacks(fn, scope).length > 0 || helperAsyncFns(fn, scope).length > 0;
         if (!asyncish) continue;
         const sliceBounds = writeBounds(bounds);
-        const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(sliceBounds, stores))) : undefined;
-        const ctx = printCtx(sliceBounds, stores, undefined, aborted);
+        const imports = importNames(scope);
+        const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(sliceBounds, stores, undefined, undefined, imports))) : undefined;
+        const ctx = printCtx(sliceBounds, stores, undefined, aborted, imports);
         const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...(aborted ? [abortCell(aborted)] : [])]);
         for (const cell of names) {
           if (!writesName(fn, cell) && !writesIn(split.resolve, ctx).includes(cell)) continue;
@@ -1305,7 +1318,13 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const call = childCallsProp(edit.child, edit.prop);
     if (!call) continue;
     const stores = storesOf(edit.parent, files, cells);
-    const ctx = printCtx(writeBounds(bounds), stores);
+    const ctx = printCtx(
+      writeBounds(bounds),
+      stores,
+      undefined,
+      undefined,
+      edit.parent.programs[0] ? importNames(edit.parent.programs[0]) : undefined
+    );
     const parentProgram = edit.parent.programs[0];
     if (!parentProgram) continue;
     const fileCells = topLevelCells(parentProgram, ctx);
@@ -1360,7 +1379,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
   const navigateSites = findNavigateSites(files);
   for (const file of files) {
     if (!isLoadFile(file)) continue;
-    const ctx = printCtx(navBounds(bounds), new Set());
+    const ctx = printCtx(navBounds(bounds), new Set(), undefined, undefined, file.programs[0] ? importNames(file.programs[0]) : undefined);
     for (const program of file.programs) {
       const mutable = moduleMutable(program, ctx);
       for (const fn of loadFunctions(program)) {

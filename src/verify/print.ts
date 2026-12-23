@@ -1,6 +1,52 @@
 import { walkAst, type AstNode } from './discover.ts';
 
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const HOST_ROOTS = new Set([
+  'window',
+  'document',
+  'navigator',
+  'globalThis',
+  'self',
+  'anime',
+  'performance',
+  'location',
+  'history',
+  'localStorage',
+  'sessionStorage'
+]);
+const HOST_CTORS = new Set([
+  'IntersectionObserver',
+  'ResizeObserver',
+  'MutationObserver',
+  'AbortController',
+  'AudioContext',
+  'Event',
+  'CustomEvent',
+  'URL',
+  'URLSearchParams',
+  'FormData',
+  'Headers',
+  'Request',
+  'Response'
+]);
+const WORD_UNARY = new Set(['typeof', 'void', 'delete']);
+const HOST_METHODS = new Set([
+  'querySelector',
+  'querySelectorAll',
+  'observe',
+  'disconnect',
+  'remove',
+  'addEventListener',
+  'removeEventListener',
+  'getBoundingClientRect',
+  'getContext',
+  'matchMedia',
+  'createAnalyser',
+  'createMediaStreamSource',
+  'connect',
+  'getByteFrequencyData'
+]);
+const CALLBACK_METHODS = new Set(['map', 'filter', 'forEach', 'find', 'some', 'every', 'flatMap', 'reduce']);
 
 export type PrintCtx = {
   nodeParam?: string;
@@ -9,6 +55,7 @@ export type PrintCtx = {
   maxGen: number;
   stores: Set<string>;
   abortFlag?: string;
+  imports?: Set<string>;
 };
 
 function asNode(value: unknown): AstNode | undefined {
@@ -31,6 +78,50 @@ function calleeName(node: AstNode | undefined): string | undefined {
   return undefined;
 }
 
+function methodName(node: AstNode | undefined): string | undefined {
+  if (!node || node.type !== 'MemberExpression' || node.computed) return undefined;
+  return identName(asNode(node.property));
+}
+
+function rootName(node: AstNode | undefined): string | undefined {
+  if (!node) return undefined;
+  if (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'ParenthesizedExpression'
+  ) {
+    return rootName(asNode(node.expression));
+  }
+  if (node.type === 'Identifier') return identName(node);
+  if (node.type === 'MemberExpression' || node.type === 'CallExpression' || node.type === 'NewExpression') {
+    return rootName(asNode(node.callee) ?? asNode(node.object));
+  }
+  if (node.type === 'ChainExpression') return rootName(asNode(node.expression));
+  return undefined;
+}
+
+function isHostNode(node: AstNode | undefined): boolean {
+  const root = rootName(node);
+  return Boolean(root && (HOST_ROOTS.has(root) || HOST_CTORS.has(root)));
+}
+
+function isImportNode(node: AstNode | undefined, ctx: PrintCtx): boolean {
+  const root = rootName(node);
+  return Boolean(root && ctx.imports?.has(root));
+}
+
+function opaqueHost(node: AstNode | undefined): string {
+  if (!node) return '0';
+  if (node.type === 'MemberExpression' && !node.computed && identName(asNode(node.property)) === 'matches') return 'false';
+  if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+    const name = calleeName(asNode(node.callee));
+    if (name === 'matchMedia' || name?.endsWith('.matchMedia')) return '{ matches: false }';
+  }
+  return '0';
+}
+
 export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   if (!node) return 'undefined';
   if (
@@ -42,7 +133,11 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   ) {
     return printExpr(asNode(node.expression), ctx);
   }
-  if (node.type === 'Identifier') return String(node.name);
+  if (node.type === 'Identifier') {
+    const name = String(node.name);
+    if (HOST_ROOTS.has(name) || HOST_CTORS.has(name) || ctx.imports?.has(name)) return '0';
+    return name;
+  }
   if (node.type === 'Literal') {
     if (typeof node.value === 'string') return JSON.stringify(node.value);
     if (node.value === null) return 'null';
@@ -50,9 +145,10 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     return 'undefined';
   }
   if (node.type === 'UnaryExpression') {
-    return node.prefix === false
-      ? `${printExpr(asNode(node.argument), ctx)}${node.operator}`
-      : `${node.operator}${printExpr(asNode(node.argument), ctx)}`;
+    const argument = printExpr(asNode(node.argument), ctx);
+    if (node.prefix === false) return `${argument}${node.operator}`;
+    const op = String(node.operator ?? '');
+    return WORD_UNARY.has(op) ? `${op} ${argument}` : `${op}${argument}`;
   }
   if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') {
     return `(${printExpr(asNode(node.left), ctx)} ${node.operator} ${printExpr(asNode(node.right), ctx)})`;
@@ -64,6 +160,8 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     const target = node.type === 'ChainExpression' ? asNode(node.expression) : node;
     if (!target) return 'undefined';
     if (target.type !== 'MemberExpression') return printExpr(target, ctx);
+    if (isHostNode(target)) return opaqueHost(target);
+    if (isImportNode(target, ctx)) return JSON.stringify(identName(asNode(target.property)) ?? 'import');
     const object = asNode(target.object);
     const prop = target.computed ? printExpr(asNode(target.property), ctx) : (identName(asNode(target.property)) ?? printExpr(asNode(target.property), ctx));
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && !target.computed) return String(prop);
@@ -75,6 +173,15 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
     const callee = asNode(node.callee);
     const name = calleeName(callee);
+    const method = methodName(callee);
+    if (
+      isHostNode(node) ||
+      (name !== undefined && HOST_METHODS.has(name)) ||
+      (method !== undefined && HOST_METHODS.has(method)) ||
+      (name !== undefined && HOST_CTORS.has(name))
+    ) {
+      return opaqueHost(node);
+    }
     if (
       name === 'fetch' ||
       name === 'text' ||
@@ -91,8 +198,11 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     }
     if (node.type === 'NewExpression' && identName(callee) === 'Promise') return ctx.awaitValue;
     const args = (Array.isArray(node.arguments) ? node.arguments : []).map((item) => printExpr(asNode(item), ctx));
-    if (node.type === 'NewExpression') return `undefined`;
-    return `${printExpr(callee, ctx)}(${args.join(', ')})`;
+    if (node.type === 'NewExpression') return 'undefined';
+    if (method && CALLBACK_METHODS.has(method)) return method === 'forEach' ? 'undefined' : '[]';
+    const printedCallee = printExpr(callee, ctx);
+    if (printedCallee === '0' || printedCallee === 'undefined') return '0';
+    return `${printedCallee}(${args.join(', ')})`;
   }
   if (node.type === 'AssignmentExpression') {
     return `${printTarget(asNode(node.left), ctx)} = ${printExpr(asNode(node.right), ctx)}`;
@@ -118,6 +228,7 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   }
   if (node.type === 'ArrayExpression') return '[]';
   if (node.type === 'ObjectExpression') return '({})';
+  if (node.type === 'SpreadElement') return printExpr(asNode(node.argument), ctx);
   if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return 'undefined';
   if (node.type === 'ThisExpression') return 'undefined';
   throw new Error(`unsupported expression ${node.type}`);
@@ -259,6 +370,16 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
     }
     return lines.join('\n');
   }
+  if (
+    stmt.type === 'ForStatement' ||
+    stmt.type === 'ForOfStatement' ||
+    stmt.type === 'ForInStatement' ||
+    stmt.type === 'WhileStatement'
+  ) {
+    const body = asNode(stmt.body);
+    if (!body) return '';
+    return `${pad}{\n${printStmt(body, indent + 1, ctx)}\n${pad}}`;
+  }
   if (stmt.type === 'ThrowStatement') return `${pad}throw new Error("fail");`;
   if (stmt.type === 'EmptyStatement') return '';
   if (stmt.type === 'BreakStatement' || stmt.type === 'ContinueStatement') return `${pad}return;`;
@@ -341,7 +462,7 @@ export function literalInit(node: AstNode | undefined, ctx: PrintCtx): string {
   if (node.type === 'UpdateExpression') return '0';
   try {
     const printed = printExpr(node, ctx);
-    if (printed === '[]' || printed === '({})' || printed === 'undefined') return '0';
+    if (printed === '({})' || printed === 'undefined') return '0';
     return printed;
   } catch {
     return '0';

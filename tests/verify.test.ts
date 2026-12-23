@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import { verifyRepo } from '../src/verify/index.ts';
 import { discoverRepo } from '../src/verify/discover.ts';
+import { detectHazards } from '../src/verify/hazards.ts';
 import { confirmFindings } from '../src/verify/runtime.ts';
 import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
 import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
+import { runTlaTs } from '../src/verify/tla-check.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
 
 function fixture(files: Record<string, string>): string {
@@ -1600,7 +1602,7 @@ export async function load({ fetch }) {
   let hits = $state([]);
   $effect(() => {
     fetch('/search').then(() => {
-      for (const item of []) hits = item;
+      switch (hits.length) { default: hits = []; }
     });
   });
 </script>`
@@ -2370,5 +2372,51 @@ export async function load({ fetch }) {
     expect(source).toContain('let next_0');
     expect(source).toContain('let next_1');
     expect(source).toContain('export const saveResolve_1');
+  });
+
+  it('does not let AST detectors decide the four translated hazards', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let cancelled = false;
+    fetch('/x').then(() => {
+      node.textContent = 'late';
+    });
+    return () => { cancelled = true; };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const files = discoverRepo(root);
+    const modeled = new Set(['attach-async-no-cancel', 'onmount-async-no-cancel', 'effect-async-no-cancel', 'stale-async-write', 'kit-stale-load', 'form-half-apply']);
+    expect(detectHazards(files).some((finding) => modeled.has(finding.hazard))).toBe(false);
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'attach-async-no-cancel');
+    expect(hits[0]?.engine).toBe('tla-ts');
+    expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+  });
+
+  it('prints host calls and typeof so a lifecycle model can run', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let cleanup;
+    fetch('/x').then(() => {
+      if (typeof cleanup === 'function') cleanup();
+      if (!reduced) node.textContent = 'late';
+    });
+    return () => { cleanup = undefined; };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('typeof cleanup');
+    expect(source.includes('window')).toBe(false);
+    const result = await runTlaTs(source);
+    expect(result.status).not.toBe('error');
   });
 });
