@@ -2458,4 +2458,49 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
   });
+
+  it('flags a load whose for-of binding does not hide a later cache write', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  const api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  for (const api of [{ apply() {} }]) {
+    void api;
+  }
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose block function declaration does not hide a later cache write', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  const api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  {
+    function api() {}
+    void api;
+  }
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });

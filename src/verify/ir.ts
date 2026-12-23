@@ -1150,49 +1150,43 @@ function awaitCompletions(fn: AstNode): number[] {
   return ends;
 }
 
-function functionIn(fn: AstNode, name: string): AstNode | undefined {
-  let found: AstNode | undefined;
-  walkAst(fn, (node) => {
-    if (found) return;
-    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
-    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
-      const init = asNode(node.init);
-      if (init && FUNCTION_TYPES.has(init.type)) found = init;
-    }
-  });
-  return found;
-}
-
-function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
-  if (!arg) return undefined;
-  if (FUNCTION_TYPES.has(arg.type)) return arg;
-  const name = identName(arg);
-  if (!name) return undefined;
-  return functionIn(fn, name) ?? functionFromArg(program, arg);
-}
-
-type ObjectBinding = { kind: 'object'; node: AstNode } | { kind: 'opaque' } | { kind: 'unbound' };
+type NameBinding =
+  | { kind: 'object'; node: AstNode }
+  | { kind: 'function'; node: AstNode }
+  | { kind: 'opaque' }
+  | { kind: 'unbound' };
 
 function containsPos(block: AstNode, at: AstNode): boolean {
   return at.start >= block.start && at.end <= block.end;
 }
 
-function lookupObjectInFunction(fn: AstNode, name: string, at: AstNode): ObjectBinding {
+function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBinding {
   const params = Array.isArray(fn.params) ? fn.params : [];
   for (const param of params) {
     if (patternNames(asNode(param)).includes(name)) return { kind: 'opaque' };
   }
-  let best: { depth: number; binding: ObjectBinding } | undefined;
+  let best: { depth: number; binding: NameBinding } | undefined;
+  const isScope = (node: AstNode): boolean =>
+    node === fn ||
+    node.type === 'BlockStatement' ||
+    node.type === 'Program' ||
+    node.type === 'ForStatement' ||
+    node.type === 'ForOfStatement' ||
+    node.type === 'ForInStatement' ||
+    node.type === 'SwitchStatement' ||
+    node.type === 'CatchClause';
   const walk = (node: AstNode, blocks: AstNode[], declKind: string | undefined): void => {
     if (node !== fn && FUNCTION_TYPES.has(node.type)) {
       if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) {
-        const depth = blocks.length + 1;
-        if (!best || depth >= best.depth) best = { depth, binding: { kind: 'opaque' } };
+        const scope = blocks[blocks.length - 1] ?? fn;
+        if (scope === fn || containsPos(scope, at)) {
+          const depth = blocks.length;
+          if (!best || depth > best.depth) best = { depth, binding: { kind: 'function', node } };
+        }
       }
       return;
     }
-    const nextBlocks =
-      node.type === 'BlockStatement' || node.type === 'Program' || node === fn ? [...blocks, node] : blocks;
+    const nextBlocks = isScope(node) ? [...blocks, node] : blocks;
     if (node.type === 'VariableDeclaration') {
       const declarations = Array.isArray(node.declarations) ? node.declarations : [];
       for (const item of declarations) {
@@ -1203,29 +1197,76 @@ function lookupObjectInFunction(fn: AstNode, name: string, at: AstNode): ObjectB
     }
     if (node.type === 'VariableDeclarator' && patternNames(asNode(node.id)).includes(name)) {
       const scope = declKind === 'var' ? fn : (nextBlocks[nextBlocks.length - 1] ?? fn);
-      if (scope === fn || containsPos(scope, at)) {
+      const inScope =
+        scope === fn ||
+        (containsPos(scope, at) &&
+          !(
+            (scope.type === 'ForOfStatement' || scope.type === 'ForInStatement') &&
+            asNode(scope.right) !== undefined &&
+            containsPos(asNode(scope.right)!, at)
+          ));
+      if (inScope) {
         const init = asNode(node.init);
-        const binding: ObjectBinding =
-          init?.type === 'ObjectExpression' ? { kind: 'object', node: init } : { kind: 'opaque' };
+        const binding: NameBinding =
+          init?.type === 'ObjectExpression'
+            ? { kind: 'object', node: init }
+            : init && FUNCTION_TYPES.has(init.type)
+              ? { kind: 'function', node: init }
+              : { kind: 'opaque' };
         const depth = declKind === 'var' ? 0 : nextBlocks.length;
-        if (!best || depth >= best.depth) best = { depth, binding };
+        if (!best || depth > best.depth) best = { depth, binding };
       }
     }
     for (const [key, value] of Object.entries(node)) {
       if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      const childBlocks =
+        (node.type === 'ForOfStatement' || node.type === 'ForInStatement') && key === 'right' ? blocks : nextBlocks;
       if (Array.isArray(value)) {
         for (const item of value) {
           const child = asNode(item);
-          if (child) walk(child, nextBlocks, declKind);
+          if (child) walk(child, childBlocks, declKind);
         }
       } else {
         const child = asNode(value);
-        if (child) walk(child, nextBlocks, declKind);
+        if (child) walk(child, childBlocks, declKind);
       }
     }
   };
   walk(fn, [], undefined);
   return best?.binding ?? { kind: 'unbound' };
+}
+
+function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
+  if (!arg) return undefined;
+  if (FUNCTION_TYPES.has(arg.type)) return arg;
+  const name = identName(arg);
+  if (!name) return undefined;
+  const chain = functionChain(program, fn);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const found = lookupNameInFunction(chain[i]!, name, arg);
+    if (found.kind === 'unbound') continue;
+    return found.kind === 'function' ? found.node : undefined;
+  }
+  return topLevelFunction(program, name);
+}
+
+function topLevelFunction(program: AstNode, name: string): AstNode | undefined {
+  const body = Array.isArray(program.body) ? program.body : [];
+  for (const stmt of body) {
+    const node = asNode(stmt);
+    const declaration =
+      node?.type === 'ExportNamedDeclaration' ? asNode(node.declaration) ?? node : node;
+    if (declaration?.type === 'FunctionDeclaration' && identName(asNode(declaration.id)) === name) return declaration;
+    if (declaration?.type !== 'VariableDeclaration') continue;
+    const declarations = Array.isArray(declaration.declarations) ? declaration.declarations : [];
+    for (const item of declarations) {
+      const declarator = asNode(item);
+      if (identName(asNode(declarator?.id)) !== name) continue;
+      const init = asNode(declarator?.init);
+      if (init && FUNCTION_TYPES.has(init.type)) return init;
+    }
+  }
+  return undefined;
 }
 
 function topLevelObject(program: AstNode, name: string): AstNode | undefined {
@@ -1281,7 +1322,7 @@ function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined):
   if (!name || !arg) return undefined;
   const chain = functionChain(program, fn);
   for (let i = chain.length - 1; i >= 0; i--) {
-    const found = lookupObjectInFunction(chain[i]!, name, arg);
+    const found = lookupNameInFunction(chain[i]!, name, arg);
     if (found.kind === 'unbound') continue;
     return found.kind === 'object' ? found.node : undefined;
   }
