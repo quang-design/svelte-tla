@@ -10,10 +10,13 @@ Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
 1. `svelte-tla verify --repo . --json` — app-as-model tla-ts checks plus remaining AST hazards; report only `CONFIRMED_BUG`
 2. Full-codebase intention models with [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -noTE`) — inventory every stateful surface, hardest first, no tautologies; reproduce survivors with a clean control; classify lifecycle vs app race
 
-## Hazard classes (TLA+-derived)
+## Verify invariants (app → tla-ts)
 
-- Lifecycle async after teardown — `attach-async-no-cancel`, `effect-async-no-cancel`, `onmount-async-no-cancel` (model `attach`)
-- Stale async write over edit — `stale-async-write` (model `stale-async-write`)
+- `noLateAfterDestroy` — lifecycle async after teardown (`attach` / `$effect` / `onMount`)
+- `noStaleOverwrite` — stale async write over a newer edit (cross-file, store, context)
+- `noStaleNavApply` — Kit load after navigate away
+- `noHalfAppliedForm` — form/request half-apply without failure compensation in code
+- Opt-out: `svelte-tla-ignore: last-write-wins`
 
 ## Verdicts
 

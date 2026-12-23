@@ -41,14 +41,16 @@ Extracts an app model, checks bounded tla-ts slices for lifecycle async, stale w
 
 Use [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -noTE`) for product/domain invariants `verify` does not cover. Exhaust the inventory; no tautologies (`|| true`).
 
-## Verify hazard classes (from TLA+)
+## Verify invariants (app → tla-ts)
 
-See [docs/reframe-async-classes.md](../../docs/reframe-async-classes.md).
+See [docs/reframe.md](../../docs/reframe.md) and [docs/reframe-async-classes.md](../../docs/reframe-async-classes.md).
 
-1. **Lifecycle async after teardown** — `{@attach}`, `$effect`, `onMount`. Async may live only in helpers / observer callbacks. Weak cleanup (`disconnect` / `clearTimeout` without a dispose gate) is not enough. Models: `attach` (`NoLateAfterDestroy`, `UnmountCancelsInflight`). Hazards: `attach-async-no-cancel`, `effect-async-no-cancel`, `onmount-async-no-cancel`.
-2. **Stale async write over a concurrent edit** — async handler writes editable `$state` after `await` without a generation/editing/abort guard. Model: `stale-async-write` (`NoStaleWrite`). Hazard: `stale-async-write`.
+1. **No late work after teardown** — `{@attach}`, `$effect`, `onMount`, including helper hops and same-repo `import()`. Invariant `noLateAfterDestroy`.
+2. **No stale async overwrite of a newer write** — including cross-file prop callbacks, stores, and context. Invariant `noStaleOverwrite`. Opt out with `svelte-tla-ignore: last-write-wins`.
+3. **No stale load after navigate** — Kit load must not apply for a page the user left. Invariant `noStaleNavApply`.
+4. **No half-applied form/request** — multi-cell writes after await without failure compensation visible in the code. Invariant `noHalfAppliedForm`.
 
-Static hits start as `NEEDS_RUNTIME_CHECK`. Promote `CONFIRMED_BUG` only when the pin runtime reproduces the break.
+Findings that come from the checker set `engine: tla-ts` and include the counterexample `trace`. Promote `CONFIRMED_BUG` only when the pin runtime reproduces the break. A clean slice is `VERIFIED_AT_BOUNDS`.
 
 ## Skill path
 
@@ -100,7 +102,7 @@ svelte-tla check --only attach
 | kit-forms | enhance / applyAction | `forms.js` |
 | kit-control-flow | redirect / error | `exports/index.js` |
 
-SYNC_COMMIT: 67a2a39368d87389ff817dcc8c3fafdc060e29ad
+SYNC_COMMIT: 9e38b83dfb6bfa7fda22b2eec1220404a9cb5045
 
 Move `SYNC_COMMIT` forward only after models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4`.
 
