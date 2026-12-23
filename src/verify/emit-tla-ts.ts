@@ -84,6 +84,7 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
     ...slice.start.reinit
       .filter((cell) => !startBody.some((line) => line.includes(`${cell.name} =`)))
       .map((cell) => `  ${cell.name} = ${cell.init};`),
+    ...abortReset(slice.cells),
     ...startBody,
     `  ${inflight} = ${inflight} + 1;`
   ];
@@ -125,13 +126,15 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   const stale = obs(slice.cells, 'stale');
   const startExtras = [
     `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
+    `  if (${inflight} === 0) ${edited} = false;`,
+    ...abortReset(slice.cells),
     ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
     `  ${inflight} = ${inflight} + 1;`
   ];
   const editors = slice.editors
     .map((editor) => {
-      const body = [...asState(editor.body, names), `  ${edited} = true;`];
+      const body = [...asState(editor.body, names), `  if (${inflight} > 0) ${edited} = true;`];
       return `export const ${editor.name} = () => {\n${body.join('\n')}\n};`;
     })
     .join('\n\n');
@@ -159,6 +162,11 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   ].join('\n');
 }
 
+function abortReset(cells: ModelCell[]): string[] {
+  const flag = cells.find((cell) => cell.name === 'aborted' || cell.name.endsWith('aborted'));
+  return flag ? [`  ${flag.name} = false;`] : [];
+}
+
 function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const nav = obs(slice.cells, 'nav');
@@ -169,6 +177,7 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const startExtras = [
     `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
     `  ${loadNav} = ${nav};`,
+    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
     `  ${inflight} = ${inflight} + 1;`
   ];
@@ -204,6 +213,7 @@ function emitForm(slice: Extract<FlowSlice, { kind: 'form-half-apply' }>): strin
   const halfApply = obs(slice.cells, 'halfApply');
   const startExtras = [
     `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
+    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
     `  ${inflight} = ${inflight} + 1;`
   ];

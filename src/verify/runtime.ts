@@ -10,7 +10,7 @@ import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
 import { writeContextShim } from './context-shim.ts';
 import { deepProps, fallbackContextMap, isMissingPropError } from './deep-props.ts';
-import { extractAppModel } from './ir.ts';
+import { extractAppModel, type FormHalfApplyFlow } from './ir.ts';
 
 type Confirm = {
   verdict: HazardFinding['verdict'];
@@ -422,6 +422,40 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   }
 }
 
+function fieldValue(node: Element): string {
+  if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) return node.value;
+  return node.textContent ?? '';
+}
+
+function viewSnapshot(target: HTMLElement): string {
+  const fields = [...target.querySelectorAll('input, textarea, [contenteditable]')].map((node) => fieldValue(node));
+  return `${target.textContent ?? ''}\n${fields.join('\n')}`;
+}
+
+function fieldShows(target: HTMLElement, value: string): boolean {
+  return [...target.querySelectorAll('input, textarea, [contenteditable]')].some((node) => fieldValue(node) === value);
+}
+
+function fieldShowsValue(snapshot: string, value: string): boolean {
+  return snapshot.split('\n').includes(value);
+}
+
+function driveBoundEdit(target: HTMLElement, value: string): boolean {
+  const editable = target.querySelector('input, textarea, [contenteditable]');
+  if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
+    editable.value = value;
+    editable.dispatchEvent(new Event('input', { bubbles: true }));
+    editable.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  if (editable instanceof HTMLElement) {
+    editable.textContent = value;
+    editable.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+  return false;
+}
+
 async function confirmStaleAsyncWrite(
   repo: string,
   file: ParsedFile | undefined,
@@ -473,7 +507,7 @@ async function confirmStaleAsyncWrite(
     });
     flushSync();
     await yieldRuntime(flushSync);
-    textBefore = target.textContent ?? '';
+    textBefore = viewSnapshot(target);
     const buttons = [...target.querySelectorAll('button, [data-expand]')].filter(
       (node): node is HTMLElement => node instanceof HTMLElement
     );
@@ -482,41 +516,33 @@ async function confirmStaleAsyncWrite(
     expand?.click();
     flushSync();
     await yieldRuntime(flushSync);
-    const beforeEdit = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    const beforeEdit = viewSnapshot(target);
     editBtn?.click();
-    const editable = target.querySelector('[contenteditable], textarea, input');
-    if (editable instanceof HTMLElement) {
-      editable.textContent = textAfterEdit;
-      editable.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    if (typeof props.onTextChange === 'function') {
+    const droveBind = driveBoundEdit(target, textAfterEdit);
+    if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source)) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
-    for (const [name, value] of Object.entries(props)) {
-      if (!/^on[A-Z]/.test(name) || name === 'onTextChange' || typeof value !== 'function') continue;
-      try {
-        (value as (v: string) => void)(textAfterEdit);
-      } catch {
-        continue;
-      }
-    }
     flushSync();
-    const midEdit = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    const midEdit = viewSnapshot(target);
+    const editLanded = midEdit !== beforeEdit || fieldShows(target, textAfterEdit);
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
-    const after = `${target.innerHTML}\n${target.textContent ?? ''}`;
+    const after = viewSnapshot(target);
     unmount(instance as never);
     flushSync();
-    const edited = midEdit !== beforeEdit || (counts.edit ?? 0) >= 1 || Boolean(editBtn);
-    const clobbered = intercepts.fetchCalls > 0 && edited && after !== midEdit && after.includes(textAfterEdit) === false;
-    const responseLanded = intercepts.fetchDelivered || after !== midEdit;
-    if (clobbered || (intercepts.fetchCalls > 0 && edited && responseLanded && after !== midEdit && !after.includes('user-edit'))) {
+    const clobbered =
+      intercepts.fetchCalls > 0 &&
+      editLanded &&
+      after !== midEdit &&
+      !fieldShowsValue(after, textAfterEdit) &&
+      (droveBind ? !after.includes(textAfterEdit) : true);
+    if (clobbered) {
       return {
         verdict: 'CONFIRMED_BUG',
         evidence: `runtime: ${file.file}:${finding.line} late async write overwrote an in-flight user edit`
       };
     }
-    if (intercepts.fetchCalls > 0 && edited && after === midEdit) {
+    if (intercepts.fetchCalls > 0 && editLanded && after === midEdit) {
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
         evidence: `runtime: ${file.file}:${finding.line} late async write respected the edit gate`
@@ -525,7 +551,7 @@ async function confirmStaleAsyncWrite(
     void textBefore;
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: ${file.file}:${finding.line} mounted; stale-write outcome inconclusive (fetchCalls=${intercepts.fetchCalls}, edits=${counts.edit ?? 0})`
+      evidence: `runtime: ${file.file}:${finding.line} mounted; stale-write outcome inconclusive (fetchCalls=${intercepts.fetchCalls}, edits=${counts.edit ?? 0}, editLanded=${editLanded})`
     };
   } catch (error) {
     return {
@@ -597,6 +623,12 @@ export async function confirmEffectAsync(
     };
   }
   if (finding.hazard === 'attach-async-no-cancel' && experiment.fetchDelivered && !experiment.lateWrite && !callbackRan) {
+    if (!continuationWritesNodeText(file)) {
+      return {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: ${file.file}:${finding.line} late resolve did not change observed node text; continuation write was not observed`
+      };
+    }
     return {
       verdict: 'FALSE_POSITIVE_RULED_OUT',
       evidence: `runtime: ${file.file}:${finding.line} late resolve did not write after unmount`
@@ -1328,6 +1360,46 @@ function templateHasWatch(file: ParsedFile, watch: string[]): boolean {
   return watch.every((name) => markup.includes(`{${name}}`));
 }
 
+function continuationWritesNodeText(file: ParsedFile): boolean {
+  let hit = false;
+  for (const program of file.programs) {
+    walkAst(program, (node) => {
+      if (hit || node.type !== 'AssignmentExpression') return;
+      const left = asNode(node.left);
+      if (left?.type !== 'MemberExpression' || left.computed) return;
+      const prop = identName(asNode(left.property));
+      if (prop === 'textContent' || prop === 'innerHTML' || prop === 'innerText') hit = true;
+    });
+  }
+  return hit;
+}
+
+function formFlows(file: ParsedFile): FormHalfApplyFlow[] {
+  return extractAppModel([file]).flows.filter((item): item is FormHalfApplyFlow => item.kind === 'form-half-apply');
+}
+
+function formActionName(finding: HazardFinding, flow: FormHalfApplyFlow): string {
+  const fromTrace = (finding.trace ?? []).map((step) => step.action).find((action) => action && !action.endsWith('Resolve'));
+  return fromTrace || flow.start.name;
+}
+
+function buttonForAction(file: ParsedFile, target: HTMLElement, actionName: string): HTMLElement | undefined {
+  const markup = file.source.slice(Math.max(0, file.source.lastIndexOf('</script>') + 9));
+  const tags = [...markup.matchAll(/<button\b[\s\S]*?<\/button>/gi)];
+  const idx = tags.findIndex((match) => match[0].includes(actionName));
+  const buttons = [...target.querySelectorAll('button')];
+  if (idx >= 0 && buttons[idx]) return buttons[idx];
+  if (buttons.length === 1) return buttons[0];
+  return undefined;
+}
+
+function watchHostNodes(target: HTMLElement, initText: string): Element[] {
+  return [...target.querySelectorAll('*')].filter((node) => {
+    if ((node.textContent ?? '') !== initText) return false;
+    return ![...node.children].some((child) => (child.textContent ?? '') === initText);
+  });
+}
+
 function decodeWatch(
   observed: string,
   watch: string[],
@@ -1360,18 +1432,16 @@ function decodeWatch(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function observedWatchText(
-  target: HTMLElement,
+function observedHostText(
+  hosts: Element[],
   watch: string[],
   inits: Map<string, string>,
   writes: Map<string, string>
 ): string | undefined {
-  const nodes = [target, ...target.querySelectorAll('*')];
-  for (const node of nodes) {
-    const text = node.textContent ?? '';
-    if (decodeWatch(text, watch, inits, writes)) return text;
-  }
-  return undefined;
+  const texts = [...new Set(hosts.map((host) => host.textContent ?? ''))];
+  if (texts.length !== 1) return undefined;
+  const text = texts[0]!;
+  return decodeWatch(text, watch, inits, writes) ? text : undefined;
 }
 
 function jsonResponse(payload: unknown): Response {
@@ -1398,11 +1468,26 @@ async function confirmFormHalfApply(
       evidence: `runtime: ${file.file} is not a component, form half-apply was not mounted`
     };
   }
-  const flow = extractAppModel([file]).flows.find((item) => item.kind === 'form-half-apply');
-  const watch = flow?.kind === 'form-half-apply' ? flow.watch : [];
+  const flows = formFlows(file);
+  const traceAction = (finding.trace ?? []).map((step) => step.action).find((action) => action && !action.endsWith('Resolve'));
+  const flow =
+    flows.find((item) => item.line === finding.line) ??
+    flows.find((item) => item.start.name === traceAction) ??
+    (flows.length === 1 ? flows[0] : undefined);
+  if (!flow) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file}:${finding.line} form writer for this finding was not identified`
+    };
+  }
+  const watch = flow.watch;
   const inits = stateLiteralInits(file);
   const writes = assignedLiterals(file, watch);
-  if (watch.length < 2 || !templateHasWatch(file, watch) || watch.some((name) => !inits.has(name))) {
+  const initText = joinWatch(
+    watch,
+    new Map(watch.map((name) => [name, inits.get(name) ?? '']))
+  );
+  if (watch.length < 2 || !templateHasWatch(file, watch) || watch.some((name) => !inits.has(name)) || !initText) {
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file}:${finding.line} form cells were not observable from source interpolations`
@@ -1432,13 +1517,23 @@ async function confirmFormHalfApply(
     flushSync();
     await yieldRuntime(flushSync);
     const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
-    const replay = actions.join(' -> ') || 'save -> saveResolve';
-    const button = target.querySelector('button');
-    if (button instanceof HTMLElement) button.click();
+    const replay = actions.join(' -> ') || `${flow.start.name} -> ${flow.resolve.name}`;
+    const hosts = watchHostNodes(target, initText);
+    const button = buttonForAction(file, target, formActionName(finding, flow));
+    if (hosts.length === 0 || !button) {
+      unmount(instance as never);
+      flushSync();
+      return {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form apply was not observable`
+      };
+    }
+    button.click();
     flushSync();
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
-    const observed = observedWatchText(target, watch, inits, writes);
+    const changed = hosts.filter((host) => (host.textContent ?? '') !== initText);
+    const observed = observedHostText(changed.length > 0 ? changed : hosts, watch, inits, writes);
     unmount(instance as never);
     flushSync();
     const decoded = observed ? decodeWatch(observed, watch, inits, writes) : undefined;
@@ -1510,8 +1605,10 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
         throw error;
       }
     );
+    void firstPromise.catch(() => {});
     for (let i = 0; i < 8 && pending.length === 0 && !firstSettled; i++) await Promise.resolve();
     if (firstSettled || pending.length === 0) {
+      await firstPromise.catch(() => {});
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() did not stay in flight across navigation`
@@ -1520,16 +1617,18 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
     const navigated = actions.includes('navigate') || actions.length === 0;
     if (!navigated) {
       pending.shift()?.(jsonResponse({ svelteTla: 'stale' }));
-      await firstPromise;
+      await firstPromise.catch(() => {});
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: replayed tla-ts trace ${replay}; navigate was not in the trace`
       };
     }
     const secondPromise = Promise.resolve(mod.load(secondEvent));
+    void secondPromise.catch(() => {});
     for (let i = 0; i < 8 && pending.length < 2; i++) await Promise.resolve();
     if (pending.length < 2) {
       pending.shift()?.(jsonResponse({ svelteTla: 'stale' }));
+      await Promise.allSettled([firstPromise, secondPromise]);
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: replayed tla-ts trace ${replay}; second load() did not stay in flight`

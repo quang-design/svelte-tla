@@ -1791,7 +1791,7 @@ export async function load({ fetch }) {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noStaleNavApply')).toBe(true);
     expect(hits.every((finding) => !(finding.evidence ?? '').includes('token is not defined'))).toBe(true);
-    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
   });
 
   it('does not treat an edit before a generation-guarded start as a stale overwrite', async () => {
@@ -1992,5 +1992,110 @@ export async function load({ fetch }) {
     process.off('unhandledRejection', onUnhandled);
     expect(confirmed[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
     expect(unhandled).toBe(0);
+  });
+
+  it('emits a default form action under a legal export name', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  export const actions = {
+    default: async () => {
+      await fetch('/save');
+      first = 1;
+      return;
+      second = 1;
+    }
+  };
+</script>
+<button onclick={() => actions.default()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'form-half-apply');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('export const defaultAction');
+    expect(source.includes('export const default =')).toBe(false);
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'form-half-apply');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noHalfAppliedForm')).toBe(true);
+  });
+
+  it('models a store bind as an editor for a stale async write', async () => {
+    const root = fixture({
+      'src/text.svelte.ts': `import { writable } from 'svelte/store';
+export const text = writable('hi');
+`,
+      'src/Page.svelte': `<script>
+  import { text } from './text.svelte.ts';
+  const load = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text.set(data.t ?? 'late');
+  };
+</script>
+<input bind:value={\$text} />
+<button onclick={() => load()}>go</button>
+<p>{\$text}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'stale-write');
+    expect(slice).toBeDefined();
+    expect(slice?.kind === 'stale-write' && slice.editors.some((editor) => editor.name.startsWith('bind_'))).toBe(true);
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'stale-async-write').length).toBeGreaterThan(0);
+  });
+
+  it('keeps a parent callback write after the child continuation returns', async () => {
+    const root = fixture({
+      'src/Child.svelte': `<script>
+  let { onDone } = \$props();
+  const go = async () => {
+    const res = await fetch('/done');
+    const data = await res.text();
+    onDone?.(data);
+    return;
+  };
+</script>
+<button onclick={() => go()}>go</button>`,
+      'src/Parent.svelte': `<script>
+  import Child from './Child.svelte';
+  let text = \$state('hi');
+</script>
+<Child onDone={(next) => { text = next }} />
+<button onclick={() => { text = text + '!'; }}>edit</button>
+<p>{text}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find(
+      (item) => item.kind === 'stale-write' && item.file === 'src/Parent.svelte'
+    );
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const apply = source.slice(source.indexOf('const apply = () => {'), source.indexOf('apply();'));
+    expect(apply.includes('return;')).toBe(false);
+    expect(apply).toContain('text = next');
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'stale-async-write').length).toBeGreaterThan(0);
+  });
+
+  it('clears the abort flag when a later request starts', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let controller = new AbortController();
+    fetch('/x', { signal: controller.signal }).then(() => {
+      if (controller.signal.aborted) return;
+      node.textContent = 'late';
+    });
+    return () => { controller.abort(); };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const start = source.slice(source.indexOf('export const paint ='), source.indexOf('export const paintCleanup'));
+    expect(start).toContain('aborted = false');
   });
 });

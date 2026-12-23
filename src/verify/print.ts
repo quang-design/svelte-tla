@@ -211,6 +211,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
   if (stmt.type === 'ExpressionStatement') {
     const expr = asNode(stmt.expression);
     if (!expr) return '';
+    if (expr.type === 'ChainExpression') {
+      return printStmt({ type: 'ExpressionStatement', expression: expr.expression, start: stmt.start, end: stmt.end }, indent, ctx);
+    }
     if (expr.type === 'AssignmentExpression') {
       const right = asNode(expr.right);
       const target = printTarget(asNode(expr.left), ctx);

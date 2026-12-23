@@ -670,9 +670,53 @@ function uniqueCells(cells: ModelCell[]): ModelCell[] {
   return out;
 }
 
+const RESERVED = new Set([
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'import',
+  'in',
+  'instanceof',
+  'new',
+  'null',
+  'return',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+  'let',
+  'static'
+]);
+
 function ident(name: string, fallback: string): string {
   const cleaned = name.replace(/[^\w$]/g, '_');
   if (!cleaned || /^\d/.test(cleaned)) return fallback;
+  if (RESERVED.has(cleaned)) return `${cleaned}Action`;
   return cleaned;
 }
 
@@ -1180,13 +1224,17 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           const startBody = safePrint(split.prefix, ctx, errors, file.file, line, name);
           const resolveBody = safePrint(split.resolve.length > 0 ? split.resolve : bodyOf(fn), ctx, errors, file.file, line, `${name}Resolve`);
           if (errors.length > before) continue;
+          const formLocals = localsIn(fn, ctx);
           flows.push({
             kind: 'form-half-apply',
             id: `${file.file}:${line}:form`,
             file: file.file,
             line,
-            cells: uniqueCells(fileCells.filter((item) => written.includes(item.name) || names.has(item.name))),
-            start: action(ident(name, 'save'), startBody),
+            cells: uniqueCells([
+              ...fileCells.filter((item) => written.includes(item.name) || names.has(item.name)),
+              ...formLocals
+            ]),
+            start: action(ident(name, 'save'), startBody, formLocals),
             resolve: action(`${ident(name, 'save')}Resolve`, resolveBody),
             watch: written
           });
@@ -1227,7 +1275,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       const thenCtx = { ...ctx, editValue: ctx.awaitValue };
       const before = errors.length;
       const resolveBody = [
-        ...safePrint(split.resolve, ctx, errors, edit.child.file, edit.line, `${edit.prop}Resolve`),
+        ...safePrint(
+          split.resolve.filter((stmt) => stmt.type !== 'ReturnStatement'),
+          ctx,
+          errors,
+          edit.child.file,
+          edit.line,
+          `${edit.prop}Resolve`
+        ),
         ...paramBinds(edit.callback, thenCtx),
         ...safePrint(bodyOf(edit.callback), ctx, errors, edit.parent.file, edit.line, edit.prop)
       ];
@@ -1264,13 +1319,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const startBody = safePrint(split.prefix, ctx, errors, file.file, line, 'load');
         const resolveBody = safePrint(resolveStmts, ctx, errors, file.file, line, 'loadResolve');
         if (errors.length > before) continue;
+        const loadLocals = localsIn(fn, ctx);
         flows.push({
           kind: 'stale-nav',
           id: `${file.file}:${line}:nav`,
           file: file.file,
           line,
-          cells: uniqueCells(mutable),
-          start: action('load', startBody),
+          cells: uniqueCells([...mutable, ...loadLocals]),
+          start: action('load', startBody, loadLocals),
           resolve: action('loadResolve', resolveBody),
           navigate: action('navigate', [])
         });
@@ -1299,7 +1355,9 @@ function templateEditors(file: ParsedFile, cell: string, ctx: PrintCtx, errors: 
   const editors: ActionIr[] = [];
   const seen = new Set<string>();
   walkAst(file.template, (node) => {
-    if (node.type === 'BindDirective' && identName(asNode(node.expression)) === cell) {
+    const bound = identName(asNode(node.expression));
+    const boundCell = bound?.startsWith('$') ? bound.slice(1) : bound;
+    if (node.type === 'BindDirective' && boundCell === cell) {
       const name = ident(`bind_${cell}`, 'bindEdit');
       if (seen.has(name)) return;
       seen.add(name);
