@@ -1160,12 +1160,59 @@ function containsPos(block: AstNode, at: AstNode): boolean {
   return at.start >= block.start && at.end <= block.end;
 }
 
-function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBinding {
+const CONDITIONAL_TYPES = new Set([
+  'IfStatement',
+  'ConditionalExpression',
+  'LogicalExpression',
+  'SwitchStatement',
+  'SwitchCase',
+  'ForStatement',
+  'ForOfStatement',
+  'ForInStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+  'TryStatement',
+  'CatchClause'
+]);
+
+function bindingFromInit(init: AstNode | undefined): NameBinding {
+  if (init?.type === 'ObjectExpression') return { kind: 'object', node: init };
+  if (init && FUNCTION_TYPES.has(init.type)) return { kind: 'function', node: init };
+  return { kind: 'opaque' };
+}
+
+function usedInNestedFunction(fn: AstNode, at: AstNode): boolean {
+  let found = false;
+  const walk = (node: AstNode): void => {
+    if (found) return;
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) {
+      if (containsPos(node, at)) found = true;
+      return;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child);
+      }
+    }
+  };
+  walk(fn);
+  return found;
+}
+
+function lookupNamesInFunction(fn: AstNode, name: string, at: AstNode): NameBinding[] {
   const params = Array.isArray(fn.params) ? fn.params : [];
   for (const param of params) {
-    if (patternNames(asNode(param)).includes(name)) return { kind: 'opaque' };
+    if (patternNames(asNode(param)).includes(name)) return [{ kind: 'opaque' }];
   }
   let best: { depth: number; binding: NameBinding } | undefined;
+  const vars: Array<{ start: number; binding: NameBinding; conditional: boolean; hasInit: boolean }> = [];
   const isScope = (node: AstNode): boolean =>
     node === fn ||
     node.type === 'BlockStatement' ||
@@ -1175,7 +1222,7 @@ function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBindi
     node.type === 'ForInStatement' ||
     node.type === 'SwitchStatement' ||
     node.type === 'CatchClause';
-  const walk = (node: AstNode, blocks: AstNode[], declKind: string | undefined): void => {
+  const walk = (node: AstNode, blocks: AstNode[], declKind: string | undefined, conditional: boolean): void => {
     if (node !== fn && FUNCTION_TYPES.has(node.type)) {
       if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) {
         const scope = blocks[blocks.length - 1] ?? fn;
@@ -1187,34 +1234,38 @@ function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBindi
       return;
     }
     const nextBlocks = isScope(node) ? [...blocks, node] : blocks;
+    const nextConditional = conditional || CONDITIONAL_TYPES.has(node.type);
     if (node.type === 'VariableDeclaration') {
       const declarations = Array.isArray(node.declarations) ? node.declarations : [];
       for (const item of declarations) {
         const declarator = asNode(item);
-        if (declarator) walk(declarator, nextBlocks, String(node.kind ?? 'let'));
+        if (declarator) walk(declarator, nextBlocks, String(node.kind ?? 'let'), nextConditional);
       }
       return;
     }
     if (node.type === 'VariableDeclarator' && patternNames(asNode(node.id)).includes(name)) {
-      const scope = declKind === 'var' ? fn : (nextBlocks[nextBlocks.length - 1] ?? fn);
-      const inScope =
-        scope === fn ||
-        (containsPos(scope, at) &&
-          !(
-            (scope.type === 'ForOfStatement' || scope.type === 'ForInStatement') &&
-            asNode(scope.right) !== undefined &&
-            containsPos(asNode(scope.right)!, at)
-          ));
-      if (inScope) {
-        const init = asNode(node.init);
-        const binding: NameBinding =
-          init?.type === 'ObjectExpression'
-            ? { kind: 'object', node: init }
-            : init && FUNCTION_TYPES.has(init.type)
-              ? { kind: 'function', node: init }
-              : { kind: 'opaque' };
-        const depth = declKind === 'var' ? 0 : nextBlocks.length;
-        if (!best || depth >= best.depth) best = { depth, binding };
+      const init = asNode(node.init);
+      if (declKind === 'var') {
+        vars.push({
+          start: node.start,
+          binding: bindingFromInit(init),
+          conditional: nextConditional,
+          hasInit: init !== undefined
+        });
+      } else {
+        const scope = nextBlocks[nextBlocks.length - 1] ?? fn;
+        const inScope =
+          scope === fn ||
+          (containsPos(scope, at) &&
+            !(
+              (scope.type === 'ForOfStatement' || scope.type === 'ForInStatement') &&
+              asNode(scope.right) !== undefined &&
+              containsPos(asNode(scope.right)!, at)
+            ));
+        if (inScope) {
+          const depth = nextBlocks.length;
+          if (!best || depth >= best.depth) best = { depth, binding: bindingFromInit(init) };
+        }
       }
     }
     for (const [key, value] of Object.entries(node)) {
@@ -1224,30 +1275,54 @@ function lookupNameInFunction(fn: AstNode, name: string, at: AstNode): NameBindi
       if (Array.isArray(value)) {
         for (const item of value) {
           const child = asNode(item);
-          if (child) walk(child, childBlocks, declKind);
+          if (child) walk(child, childBlocks, declKind, nextConditional);
         }
       } else {
         const child = asNode(value);
-        if (child) walk(child, childBlocks, declKind);
+        if (child) walk(child, childBlocks, declKind, nextConditional);
       }
     }
   };
-  walk(fn, [], undefined);
-  return best?.binding ?? { kind: 'unbound' };
+  walk(fn, [], undefined, false);
+  if (best) return [best.binding];
+  vars.sort((a, b) => a.start - b.start);
+  const nested = usedInNestedFunction(fn, at);
+  let sawVar = false;
+  let definite: NameBinding | undefined;
+  const maybes: NameBinding[] = [];
+  for (const item of vars) {
+    sawVar = true;
+    if (!item.hasInit) continue;
+    if (!nested && item.start > at.start) continue;
+    if (item.conditional) maybes.push(item.binding);
+    else {
+      definite = item.binding;
+      maybes.length = 0;
+    }
+  }
+  const found = [...(definite ? [definite] : []), ...maybes];
+  if (found.length > 0) return found;
+  if (sawVar) return [{ kind: 'opaque' }];
+  return [];
+}
+
+function resolveFns(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode[] {
+  if (!arg) return [];
+  if (FUNCTION_TYPES.has(arg.type)) return [arg];
+  const name = identName(arg);
+  if (!name) return [];
+  const chain = functionChain(program, fn);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const found = lookupNamesInFunction(chain[i]!, name, arg);
+    if (found.length === 0) continue;
+    return found.filter((item): item is { kind: 'function'; node: AstNode } => item.kind === 'function').map((item) => item.node);
+  }
+  const top = topLevelFunction(program, name);
+  return top ? [top] : [];
 }
 
 function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
-  if (!arg) return undefined;
-  if (FUNCTION_TYPES.has(arg.type)) return arg;
-  const name = identName(arg);
-  if (!name) return undefined;
-  const chain = functionChain(program, fn);
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const found = lookupNameInFunction(chain[i]!, name, arg);
-    if (found.kind === 'unbound') continue;
-    return found.kind === 'function' ? found.node : undefined;
-  }
-  return topLevelFunction(program, name);
+  return resolveFns(program, fn, arg)[0];
 }
 
 function topLevelFunction(program: AstNode, name: string): AstNode | undefined {
@@ -1317,16 +1392,21 @@ function functionChain(program: AstNode, target: AstNode): AstNode[] {
   return found ?? (FUNCTION_TYPES.has(target.type) ? [target] : []);
 }
 
-function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
+function objectsFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode[] {
   const name = identName(arg);
-  if (!name || !arg) return undefined;
+  if (!name || !arg) return [];
   const chain = functionChain(program, fn);
   for (let i = chain.length - 1; i >= 0; i--) {
-    const found = lookupNameInFunction(chain[i]!, name, arg);
-    if (found.kind === 'unbound') continue;
-    return found.kind === 'object' ? found.node : undefined;
+    const found = lookupNamesInFunction(chain[i]!, name, arg);
+    if (found.length === 0) continue;
+    return found.filter((item): item is { kind: 'object'; node: AstNode } => item.kind === 'object').map((item) => item.node);
   }
-  return topLevelObject(program, name);
+  const top = topLevelObject(program, name);
+  return top ? [top] : [];
+}
+
+function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
+  return objectsFromArg(program, fn, arg)[0];
 }
 
 function visitKey(node: AstNode, self?: AstNode): string {
@@ -1357,24 +1437,39 @@ function deferredCall(callee: AstNode | undefined): boolean {
   return PROMISE_METHODS.has(method) || DEFERRED_CALLS.has(method);
 }
 
+function resolveCalls(
+  program: AstNode,
+  fn: AstNode,
+  callee: AstNode | undefined,
+  self?: AstNode
+): AstNode[] {
+  const direct = resolveFns(program, fn, callee);
+  if (direct.length > 0) return direct;
+  if (callee?.type !== 'MemberExpression' || callee.computed) return [];
+  const method = identName(asNode(callee.property));
+  if (!method || PROMISE_METHODS.has(method)) return [];
+  const object = asNode(callee.object);
+  const found: AstNode[] = [];
+  const add = (node: AstNode | undefined): void => {
+    if (node && !found.includes(node)) found.push(node);
+  };
+  if (method === 'call' || method === 'apply') {
+    for (const target of resolveFns(program, fn, object)) add(target);
+  }
+  if (object?.type === 'ThisExpression' && self) add(methodInObject(self, method, program, fn));
+  else {
+    for (const item of objectsFromArg(program, fn, object)) add(methodInObject(item, method, program, fn));
+  }
+  return found;
+}
+
 function resolveCall(
   program: AstNode,
   fn: AstNode,
   callee: AstNode | undefined,
   self?: AstNode
 ): AstNode | undefined {
-  const direct = resolveFn(program, fn, callee);
-  if (direct) return direct;
-  if (callee?.type !== 'MemberExpression' || callee.computed) return undefined;
-  const method = identName(asNode(callee.property));
-  if (!method || PROMISE_METHODS.has(method)) return undefined;
-  const object = asNode(callee.object);
-  if (method === 'call' || method === 'apply') {
-    const target = resolveFn(program, fn, object);
-    if (target) return target;
-  }
-  if (object?.type === 'ThisExpression' && self) return methodInObject(self, method, program, fn);
-  return methodInObject(objectFromArg(program, fn, object), method, program, fn);
+  return resolveCalls(program, fn, callee, self)[0];
 }
 
 function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
@@ -1393,15 +1488,18 @@ function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
       if (deferredCall(callee)) return;
-      const resolved = resolveCall(program, node, callee, self);
-      if (resolved) {
+      for (const resolved of resolveCalls(program, node, callee, self)) {
         const object = asNode(callee?.object);
-        add(resolved, object?.type === 'ThisExpression' ? self : objectFromArg(program, node, object));
+        if (object?.type === 'ThisExpression') add(resolved, self);
+        else {
+          const objects = objectsFromArg(program, node, object);
+          if (objects.length === 0) add(resolved);
+          else for (const item of objects) add(resolved, item);
+        }
       }
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
-        const arg = resolveFn(program, node, asNode(item));
-        if (arg) add(arg);
+        for (const arg of resolveFns(program, node, asNode(item))) add(arg);
       }
     });
   };
@@ -1438,10 +1536,11 @@ function promiseCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     if (callee?.type !== 'MemberExpression' || !PROMISE_METHODS.has(identName(asNode(callee.property)) ?? '')) return;
     const args = Array.isArray(node.arguments) ? node.arguments : [];
     for (const item of args) {
-      const resolved = resolveFn(program, fn, asNode(item));
-      if (!resolved || seen.has(resolved)) continue;
-      seen.add(resolved);
-      found.push(resolved);
+      for (const resolved of resolveFns(program, fn, asNode(item))) {
+        if (seen.has(resolved)) continue;
+        seen.add(resolved);
+        found.push(resolved);
+      }
     }
   });
   return found;
@@ -1463,15 +1562,18 @@ function loadReachable(fn: AstNode, program: AstNode): AstNode[] {
     walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
-      const resolved = resolveCall(program, node, callee, self);
-      if (resolved) {
+      for (const resolved of resolveCalls(program, node, callee, self)) {
         const object = asNode(callee?.object);
-        add(resolved, object?.type === 'ThisExpression' ? self : objectFromArg(program, node, object));
+        if (object?.type === 'ThisExpression') add(resolved, self);
+        else {
+          const objects = objectsFromArg(program, node, object);
+          if (objects.length === 0) add(resolved);
+          else for (const item of objects) add(resolved, item);
+        }
       }
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
-        const arg = resolveFn(program, node, asNode(item));
-        if (arg) add(arg);
+        for (const arg of resolveFns(program, node, asNode(item))) add(arg);
       }
     });
   };
@@ -1635,8 +1737,7 @@ function callSites(
   for (const root of loadReachable(load, program)) {
     walkInvoked(root, (node) => {
       if (node.type !== 'CallExpression') return;
-      const resolved = resolveCall(program, root, asNode(node.callee));
-      if (resolved !== target) return;
+      if (!resolveCalls(program, root, asNode(node.callee)).includes(target)) return;
       sites.push({ node, owner: ownerFunction(root, node), root });
     });
   }
@@ -1735,9 +1836,9 @@ function callsHelper(
   helper: AstNode,
   self?: AstNode
 ): boolean {
-  if (resolveCall(program, root, asNode(call.callee), self) === helper) return true;
+  if (resolveCalls(program, root, asNode(call.callee), self).includes(helper)) return true;
   const args = Array.isArray(call.arguments) ? call.arguments : [];
-  return args.some((item) => resolveFn(program, root, asNode(item)) === helper);
+  return args.some((item) => resolveFns(program, root, asNode(item)).includes(helper));
 }
 
 function invokedCallees(
@@ -1750,13 +1851,11 @@ function invokedCallees(
   const found: AstNode[] = [];
   const callee = asNode(call.callee);
   if (deferred || !deferredCall(callee)) {
-    const resolved = resolveCall(program, root, callee, self);
-    if (resolved) found.push(resolved);
+    for (const resolved of resolveCalls(program, root, callee, self)) found.push(resolved);
   }
   const args = Array.isArray(call.arguments) ? call.arguments : [];
   for (const item of args) {
-    const arg = resolveFn(program, root, asNode(item));
-    if (arg) found.push(arg);
+    for (const arg of resolveFns(program, root, asNode(item))) found.push(arg);
   }
   return found;
 }
@@ -1785,10 +1884,16 @@ function helperInvokedAfter(
       }
       const callee = asNode(part.callee);
       const object = asNode(callee?.object);
-      const self = object?.type === 'ThisExpression' ? current.self : objectFromArg(program, current.node, object);
+      const selves =
+        object?.type === 'ThisExpression'
+          ? current.self
+            ? [current.self]
+            : []
+          : objectsFromArg(program, current.node, object);
       for (const next of invokedCallees(program, current.node, part, current.self, deferred)) {
         if (next === helper) hit = true;
-        queue.push(self ? { node: next, gated: false, self } : { node: next, gated: false });
+        if (selves.length === 0) queue.push({ node: next, gated: false });
+        else for (const self of selves) queue.push({ node: next, gated: false, self });
       }
     });
     if (hit) return true;

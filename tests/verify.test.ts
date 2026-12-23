@@ -2543,4 +2543,66 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('flags a load that uses a var writer before a later inert redeclaration', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  const data = await fetch('/x');
+  api.apply(data);
+  var api = { apply() {} };
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose conditional var redeclaration may leave the cache writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load(event) {
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  if (event.flag) {
+    var api = { apply() {} };
+  }
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose initializer-less var keeps the cache writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  var api;
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });
