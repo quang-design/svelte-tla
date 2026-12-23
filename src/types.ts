@@ -49,7 +49,8 @@ export type HazardKind =
   | 'kit-shared-module-state'
   | 'kit-async-beforenavigate'
   | 'kit-stale-load'
-  | 'module-ssr-leak';
+  | 'module-ssr-leak'
+  | 'form-half-apply';
 
 export type HazardFinding = {
   file: string;
@@ -60,4 +61,7 @@ export type HazardFinding = {
   verdict: VerifyVerdict;
   message: string;
   evidence?: string;
+  engine?: 'tla-ts' | 'ast';
+  trace?: TraceStep[];
+  bounds?: Record<string, number>;
 };
