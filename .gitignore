@@ -5,3 +5,4 @@ evals/.cache
 *.tla.out
 coverage
 *.tgz
+evals/repos
