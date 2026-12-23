@@ -1,55 +1,41 @@
-# svelte-tla 0.3.0 core-readiness evidence
+# svelte-tla 0.3.1 core-readiness evidence
 
-Goal: expand real-world corpus to ~18 Svelte 5 / Kit repos, harden verify against crash/hang modes, keep zero false `CONFIRMED_BUG`. Private package. Not published to npm.
+Goal: cut `NEEDS_RUNTIME_CHECK` across the 18-repo corpus by fixing root causes in derived detection, mount props, stubs, and createSubscriber confirmation. Keep zero false `CONFIRMED_BUG`. Private package. Not published to npm.
 
 Pins: `svelte@5.59.2`, `@sveltejs/kit@2.70.4` (`svelte.version`, `kit.version`).
 
-## Corpus expansion
+## 0.3.0 → 0.3.1
 
-From 9 repos (0.2.1) to **18** under gitignored `evals/repos/` (shallow clones). Total files scanned: **8600**.
-
-New in this pass: `svelte.dev`, `skeleton`, `melt-ui/next-gen`, `sveltekit-superforms`, `paneforge`, `formsnap`, `svelte-sonner`, `threlte`, `layerchart`. Kept prior nine (Quang + runed/bits-ui/mode-watcher/shadcn/realworld/blog-starter/bluesky/how-to-pass-reactive-props).
-
-Full table and findings: [audit-triage.md](audit-triage.md), [audit-findings.json](audit-findings.json).
-
-### Before → after (analyzer totals)
-
-| Metric | 0.2.1 (9 repos) | 0.3.0 (18 repos) |
+| Metric | 0.3.0 | 0.3.1 |
 | --- | ---: | ---: |
-| files scanned | ~3420 | 8600 |
-| findings | 16 | 144 |
+| files scanned | 8600 | 8600 |
+| findings | 144 | 103 |
 | CONFIRMED_BUG | 1 | 1 |
-| NEEDS_RUNTIME_CHECK | 1 | 118 |
-| FALSE_POSITIVE_RULED_OUT | 14 | 25 |
+| NEEDS_RUNTIME_CHECK | 118 | 72 |
+| FALSE_POSITIVE_RULED_OUT | 25 | 30 |
 
-Higher NEEDS count is mostly large docs apps (layerchart, threlte, svelte.dev) that need heavy graphics deps or intentionally write DOM from `$derived`.
+Full table: [audit-triage.md](audit-triage.md), [audit-findings.json](audit-findings.json).
 
 ## Confirmed real bug
 
 **shadcn-svelte** `docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204` at `bca34ee5996de4a66df8be376961b09a1d95cdb2`.
 
-Hazard `effect-async-no-cancel`. Contract `svelte/src/index-client.js:101` (onMount Promise cleanup trap; same async-after-unmount class as `$effect`).
+Hazard `effect-async-no-cancel`. Runtime: unmount before `getUserMedia` resolve leaves tracks live (`stopCalls=0`, `callbacksAfterUnmount=2`); control `stopCalls=1`. Manual harness agrees. Contract class: async work after destroy (`svelte/src/index-client.js:101` onMount Promise trap is the same cleanup-after-await family).
 
-Runtime evidence: unmount before `getUserMedia` resolve leaves media tracks live (`stopCalls=0`) and fires ready callbacks after destroy (`callbacksAfterUnmount=2`); control resolves before unmount (`stopCalls=1`).
+## Root-cause fixes
 
-Manual harness (`scripts/audit-020-repro.ts`): late resolve → `stopCalls: 0`; early resolve → `stopCalls: 1`. Zero synthetic snippets counted as user bugs.
-
-## Improvements shipped from the sweep
-
-| Gap | Fix |
-| --- | --- |
-| svelte.dev crash on `#key` in createSubscriber extract | catch CompileError → NEEDS; wrap confirmers |
-| layerchart missing `prerender` | `$app/server` / `$app/environment` shims |
-| melt missing `useEventListener` | Proxy named-export stubs |
-| threlte `REVISION.replace` | `three` stub exports string `REVISION` |
-| shadcn hang risk under batch load | confirmer timeout + mount reuse |
-| CLI DX | summary counts + evidence under each `CONFIRMED_BUG` |
+| Gap | Fix | Citation |
+| --- | --- | --- |
+| 42 derived NEEDS (many local/`classList` false alarms) | Static detection only flags `$state`/`$props` writes; success without throw → FP | `svelte/src/internal/client/reactivity/sources.js:149` `check_mutation` |
+| svelte-sonner Toast missing props | Retry mount with deep Proxy props | general |
+| zod/`forceSimulation` chain failures | Chainable/constructible/iterable Proxy stubs | general |
+| lucide named icons missing | lucide/phosphor → namedStub + proxy rewrite | general |
+| Persisted `#key` createSubscriber extract crash | Compile-time `svelte/reactivity` probe; exercise class in `user_effect` | general |
+| Missing observers / WebGL in happy-dom | ResizeObserver, IntersectionObserver, matchMedia, WebGL stub | general |
 
 ## Families (unchanged)
 
-19 model families, 115 mutants, everystate/`tla` distinct counts match, fuzz seeds `1,2,3,7,11` across families.
-
-Key citations remain in `models/*/README.md` (e.g. `index-client.js:101` onMount Promise trap, Kit `exports/index.js:112` redirect).
+19 model families, 115 mutants, everystate/`tla` distinct counts match, fuzz seeds `1,2,3,7,11`.
 
 ## Packaging smoke
 

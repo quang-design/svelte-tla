@@ -6,3 +6,4 @@ evals/.cache
 coverage
 *.tgz
 evals/repos
+.worktrees/

@@ -10,16 +10,16 @@ Read skills/svelte-tla/SKILL.md and check this Svelte 5 / SvelteKit repo.
 
 ## Install
 
-This checkout is `0.3.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
+This checkout is `0.3.1`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.3.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.3.1.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.3.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.3.1.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 

@@ -28,7 +28,6 @@ import {
   TV,
   TWMERGE,
   bitsModule,
-  lucideModule,
   namedStubModule,
   runedStubModule,
   svecodocsModule,
@@ -243,10 +242,23 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     }
     if (specifier === '@lucide/svelte' || specifier.startsWith('@lucide/svelte/')) {
       const icon = emitVirtual('icon.svelte', ICON_SVELTE, 'svelte');
-      return writeOut('lucide.js', lucideModule(icon));
+      const names = importNames(statement);
+      const href = writeOut(
+        `lucide-${hash(specifier + ':' + names.join(','))}.js`,
+        namedStubModule(icon, names.length > 0 ? names : ['ChevronRight', 'Search', 'X'])
+      );
+      proxyHrefs.add(href);
+      return href;
     }
     if (specifier === 'phosphor-svelte' || specifier.startsWith('phosphor-svelte/')) {
-      return emitVirtual('icon.svelte', ICON_SVELTE, 'svelte');
+      const icon = emitVirtual('icon.svelte', ICON_SVELTE, 'svelte');
+      const names = importNames(statement);
+      const href = writeOut(
+        `phosphor-${hash(specifier + ':' + names.join(','))}.js`,
+        namedStubModule(icon, names)
+      );
+      proxyHrefs.add(href);
+      return href;
     }
     if (specifier === 'clsx' || specifier.startsWith('clsx/') || specifier === 'cn') {
       return writeOut('clsx.js', `${CLSX}\nexport { clsx as cn };\n`);

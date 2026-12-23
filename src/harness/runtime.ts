@@ -32,17 +32,17 @@ function installDomShims(): void {
     g.IntersectionObserver = class {
       root = null;
       rootMargin = '';
-      thresholds = [];
+      thresholds: number[] = [];
       observe() {}
       unobserve() {}
       disconnect() {}
       takeRecords() {
         return [];
       }
-    };
+    } as unknown as typeof IntersectionObserver;
   }
   if (typeof g.matchMedia !== 'function') {
-    g.matchMedia = (query: string) => ({
+    g.matchMedia = ((query: string) => ({
       matches: false,
       media: query,
       onchange: null,
@@ -53,16 +53,14 @@ function installDomShims(): void {
       dispatchEvent() {
         return false;
       }
-    });
+    })) as typeof matchMedia;
   }
   if (typeof HTMLCanvasElement !== 'undefined') {
-    const proto = HTMLCanvasElement.prototype as HTMLCanvasElement & {
-      getContext: (type: string, attrs?: unknown) => unknown;
-    };
+    const proto = HTMLCanvasElement.prototype;
     const original = proto.getContext;
-    proto.getContext = function (type: string, attrs?: unknown) {
+    proto.getContext = function (this: HTMLCanvasElement, type: string, attrs?: unknown) {
       try {
-        const ctx = original.call(this, type, attrs);
+        const ctx = original.call(this, type as '2d', attrs as CanvasRenderingContext2DSettings);
         if (ctx) return ctx;
       } catch {
         /* fall through to stub */
@@ -81,10 +79,10 @@ function installDomShims(): void {
               return () => 0;
             }
           }
-        );
+        ) as unknown as RenderingContext;
       }
       return null;
-    };
+    } as typeof proto.getContext;
   }
 }
 

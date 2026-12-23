@@ -1,25 +1,19 @@
 {
-  "command": "bun --conditions=browser src/cli.ts verify --repo <path> --json",
-  "analyzer": "0.3.0",
+  "command": "bun --conditions=browser src/cli.ts verify --repo <repo> --json",
+  "analyzer": "0.3.1",
   "svelte": "5.59.2",
   "kit": "2.70.4",
   "corpusSize": 18,
   "totals": {
-    "FALSE_POSITIVE_RULED_OUT": 25,
-    "NEEDS_RUNTIME_CHECK": 118,
+    "FALSE_POSITIVE_RULED_OUT": 30,
+    "NEEDS_RUNTIME_CHECK": 72,
     "CONFIRMED_BUG": 1
   },
   "repos": [
     {
       "name": "bits-ui",
-      "url": "https://github.com/huntabyte/bits-ui",
       "sha": "b742f2b843bbef6a1c5ce7200efbb85d7e0e363a",
       "filesScanned": 826,
-      "path": "evals/repos/bits-ui",
-      "exit": 0,
-      "counts": {
-        "FALSE_POSITIVE_RULED_OUT": 5
-      },
       "findings": [
         {
           "file": "docs/src/lib/components/agent-control-demo.svelte",
@@ -71,18 +65,13 @@
           "column": 3,
           "evidence": "runtime: cleanup reads a live ref; packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts executed"
         }
-      ]
+      ],
+      "exit": 0
     },
     {
       "name": "bluesky-client",
-      "url": "https://github.com/quang-design/bluesky-client",
       "sha": "4ff6ebd2b9e7674a973720122e07473fa4237794",
       "filesScanned": 39,
-      "path": "evals/repos/bluesky-client",
-      "exit": 0,
-      "counts": {
-        "FALSE_POSITIVE_RULED_OUT": 1
-      },
       "findings": [
         {
           "file": "src/lib/components/ui/carousel/carousel.svelte",
@@ -94,69 +83,47 @@
           "column": 2,
           "evidence": "runtime: cleanup reads a live ref; src/lib/components/ui/carousel/carousel.svelte executed"
         }
-      ]
+      ],
+      "exit": 0
     },
     {
       "name": "formsnap",
-      "url": "https://github.com/svecosystem/formsnap",
       "sha": "cdb784f648d6e51ea53198b6e0c23db8d23a8ff0",
       "filesScanned": 31,
-      "path": "evals/repos/formsnap",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "how-to-pass-reactive-props",
-      "url": "https://github.com/quang-design/how-to-pass-reactive-props-to-a-svelte-app",
       "sha": "ae951d3ebb8b3449a48738f522bc0c6b0590d7d8",
       "filesScanned": 2,
-      "path": "evals/repos/how-to-pass-reactive-props",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "layerchart",
-      "url": "https://github.com/techniq/layerchart",
       "sha": "e01c0b0d97e3c932578b27dbb27eca27cc83f149",
       "filesScanned": 2003,
-      "path": "evals/repos/layerchart",
-      "exit": 0,
-      "counts": {
-        "NEEDS_RUNTIME_CHECK": 54,
-        "FALSE_POSITIVE_RULED_OUT": 3
-      },
       "findings": [
         {
           "file": "docs/src/examples/components/ForceSimulation/graph-playground.svelte",
           "line": 71,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes config",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/ForceSimulation/graph-playground.svelte: undefined is not an object (evaluating 'forceSimulation().stop')"
+          "evidence": "runtime: docs/src/examples/components/ForceSimulation/graph-playground.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/ForceSimulation/graph-playground.svelte",
           "line": 77,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes alpha",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/ForceSimulation/graph-playground.svelte: undefined is not an object (evaluating 'forceSimulation().stop')"
-        },
-        {
-          "file": "docs/src/examples/components/ForceSimulation/layoffs-by-industry.svelte",
-          "line": 28,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 15,
-          "evidence": "runtime: could not execute docs/src/examples/components/ForceSimulation/layoffs-by-industry.svelte: undefined is not an object (evaluating 'z.string().optional')"
+          "evidence": "runtime: docs/src/examples/components/ForceSimulation/graph-playground.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/GeoPath/animated-globe.svelte",
@@ -166,27 +133,27 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes currentIndex",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoPath/animated-globe.svelte: undefined is not an object (evaluating 'z.string().regex')"
+          "evidence": "runtime: could not execute docs/src/examples/components/GeoPath/animated-globe.svelte: undefined is not an object (evaluating 'topology.objects.countries')"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/geojson-preview.svelte",
           "line": 39,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes error",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/geojson-preview.svelte: undefined is not an object (evaluating 'scaleOrdinal().range')"
+          "evidence": "runtime: docs/src/examples/components/GeoProjection/geojson-preview.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/topojson-preview.svelte",
           "line": 43,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes topojson, error",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/topojson-preview.svelte: undefined is not an object (evaluating 'scaleOrdinal().range')"
+          "evidence": "runtime: docs/src/examples/components/GeoProjection/topojson-preview.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/true-size-globe.svelte",
@@ -196,7 +163,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes selectedPreset",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'z.string().regex')"
+          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/true-size-globe.svelte",
@@ -206,7 +173,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes selectedPreset",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'z.string().regex')"
+          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size-globe.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/true-size.svelte",
@@ -216,7 +183,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes selectedCountry",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'z.string().regex')"
+          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
         },
         {
           "file": "docs/src/examples/components/GeoProjection/true-size.svelte",
@@ -226,7 +193,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes selectedState",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'z.string().regex')"
+          "evidence": "runtime: could not execute docs/src/examples/components/GeoProjection/true-size.svelte: undefined is not an object (evaluating 'countriesTopo.objects.countries')"
         },
         {
           "file": "docs/src/examples/components/LineChart/persist-series.svelte",
@@ -236,47 +203,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes context",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/LineChart/persist-series.svelte: undefined is not an object (evaluating 'scale.bandwidth')"
-        },
-        {
-          "file": "docs/src/examples/components/Partition/filterable.svelte",
-          "line": 90,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 26,
-          "evidence": "runtime: could not execute docs/src/examples/components/Partition/filterable.svelte: undefined is not an object (evaluating 'z.string().optional')"
-        },
-        {
-          "file": "docs/src/examples/components/Partition/flame-graph.svelte",
-          "line": 68,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 26,
-          "evidence": "runtime: could not execute docs/src/examples/components/Partition/flame-graph.svelte: undefined is not an object (evaluating 'z.string().optional')"
-        },
-        {
-          "file": "docs/src/examples/components/Partition/horizontal.svelte",
-          "line": 70,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 26,
-          "evidence": "runtime: could not execute docs/src/examples/components/Partition/horizontal.svelte: undefined is not an object (evaluating 'z.string().optional')"
-        },
-        {
-          "file": "docs/src/examples/components/Partition/vertical.svelte",
-          "line": 70,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 26,
-          "evidence": "runtime: could not execute docs/src/examples/components/Partition/vertical.svelte: undefined is not an object (evaluating 'z.string().optional')"
+          "evidence": "runtime: could not execute docs/src/examples/components/LineChart/persist-series.svelte: set.add is not a function. (In 'set.add(value)', 'set.add' is undefined)"
         },
         {
           "file": "docs/src/examples/components/Rect/playground.svelte",
@@ -286,17 +213,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes dataPosition, dataEdges, pixelPosition, pixelEdges",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/examples/components/Rect/playground.svelte: undefined is not an object (evaluating 'scale.bandwidth')"
-        },
-        {
-          "file": "docs/src/examples/components/Sankey/hierarchy.svelte",
-          "line": 41,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 20,
-          "evidence": "runtime: could not execute docs/src/examples/components/Sankey/hierarchy.svelte: undefined is not an object (evaluating 'z.string().optional')"
+          "evidence": "runtime: could not execute docs/src/examples/components/Rect/playground.svelte: set.add is not a function. (In 'set.add(value)', 'set.add' is undefined)"
         },
         {
           "file": "docs/src/examples/components/Spline/math-formula.svelte",
@@ -306,7 +223,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 2,
-          "evidence": "runtime: could not mount docs/src/examples/components/Spline/math-formula.svelte: undefined is not an object (evaluating 'scale.bandwidth')"
+          "evidence": "runtime: could not mount docs/src/examples/components/Spline/math-formula.svelte: undefined is not an Object. (evaluating '\"interval\" in ticks')"
         },
         {
           "file": "docs/src/lib/components/Example.svelte",
@@ -336,7 +253,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect cleanup reads mutable view",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/lib/sandbox/CodeEditor.svelte: Cannot destructure property 'currentTheme' from null or undefined value"
+          "evidence": "runtime: could not execute docs/src/lib/sandbox/CodeEditor.svelte: undefined is not an object (evaluating '$currentTheme().dark')"
         },
         {
           "file": "docs/src/lib/sandbox/state.svelte.ts",
@@ -347,36 +264,6 @@
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
           "evidence": "runtime: docs/src/lib/sandbox/state.svelte.ts is not a component, async effect was not mounted"
-        },
-        {
-          "file": "docs/src/routes/api/charts/treemap/TreemapChart.svelte",
-          "line": 27,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 15,
-          "evidence": "runtime: could not execute docs/src/routes/api/charts/treemap/TreemapChart.svelte: undefined is not an object (evaluating 'd3treemap().size')"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Axis/Axis.shared.svelte.ts",
-          "line": 520,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 14,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Axis/Axis.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/BoxPlot/BoxPlot.base.svelte",
-          "line": 59,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 25,
-          "evidence": "runtime: packages/layerchart/src/lib/components/BoxPlot/BoxPlot.base.svelte executed without state_unsafe_mutation"
         },
         {
           "file": "packages/layerchart/src/lib/components/Chart/Chart.base.svelte",
@@ -399,16 +286,6 @@
           "evidence": "runtime: packages/layerchart/src/lib/components/Chart/Chart.base.svelte mounted, no controllable getUserMedia or fetch call was observed"
         },
         {
-          "file": "packages/layerchart/src/lib/components/Contour/Contour.base.svelte",
-          "line": 99,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 22,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Contour/Contour.base.svelte executed without state_unsafe_mutation"
-        },
-        {
           "file": "packages/layerchart/src/lib/components/geo/TileImage/TileImage.base.svelte",
           "line": 40,
           "hazard": "effect-async-no-cancel",
@@ -427,136 +304,6 @@
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 5,
           "evidence": "runtime: packages/layerchart/src/lib/components/Path/Path.svg.svelte mounted, no controllable getUserMedia or fetch call was observed"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Pie/Pie.shared.svelte.ts",
-          "line": 77,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 9,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Pie/Pie.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Pie/Pie.shared.svelte.ts",
-          "line": 101,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 10,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Pie/Pie.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Points/Points.shared.svelte.ts",
-          "line": 175,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 12,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Points/Points.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Raster/Raster.base.svelte",
-          "line": 87,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 28,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Raster/Raster.base.svelte executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Raster/Raster.base.svelte",
-          "line": 168,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 20,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Raster/Raster.base.svelte executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Raster/Raster.base.svelte",
-          "line": 215,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 24,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Raster/Raster.base.svelte executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Rect/Rect.shared.svelte.ts",
-          "line": 297,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 19,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Rect/Rect.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Text/Text.shared.svelte.ts",
-          "line": 539,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Text/Text.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Violin/Violin.base.svelte",
-          "line": 109,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 17,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Violin/Violin.base.svelte executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Voronoi/Voronoi.base.svelte",
-          "line": 92,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Voronoi/Voronoi.base.svelte executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/components/Waffle/Waffle.shared.svelte.ts",
-          "line": 261,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 11,
-          "evidence": "runtime: packages/layerchart/src/lib/components/Waffle/Waffle.shared.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/states/facet.svelte.ts",
-          "line": 167,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 12,
-          "evidence": "runtime: packages/layerchart/src/lib/states/facet.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/layerchart/src/lib/states/padding.svelte.ts",
-          "line": 167,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 13,
-          "evidence": "runtime: packages/layerchart/src/lib/states/padding.svelte.ts executed without state_unsafe_mutation"
         },
         {
           "file": "packages/layerchart/src/lib/tests/MountCounter.svelte",
@@ -579,16 +326,6 @@
           "evidence": "runtime: could not SSR render packages/layerchart/src/lib/tests/MountCounter.svelte: https://svelte.dev/e/lifecycle_outside_component"
         },
         {
-          "file": "packages/webgl/src/lib/components/Area/Area.webgl.svelte",
-          "line": 404,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 17,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/Area/Area.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
           "file": "packages/webgl/src/lib/components/ClipPath/ClipPath.webgl.svelte",
           "line": 134,
           "hazard": "effect-cleanup-stale-ref",
@@ -597,26 +334,6 @@
           "message": "$effect cleanup reads mutable alive, mask",
           "column": 3,
           "evidence": "runtime: could not execute packages/webgl/src/lib/components/ClipPath/ClipPath.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
-          "file": "packages/webgl/src/lib/components/GeoRaster/GeoRaster.webgl.svelte",
-          "line": 72,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 19,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/GeoRaster/GeoRaster.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
-          "file": "packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte",
-          "line": 905,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 19,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
         },
         {
           "file": "packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte",
@@ -629,26 +346,6 @@
           "evidence": "runtime: could not execute packages/webgl/src/lib/components/GeoTile/GeoTile.tiles.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
         },
         {
-          "file": "packages/webgl/src/lib/components/Spline/Spline.webgl.svelte",
-          "line": 243,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 17,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/Spline/Spline.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
-          "file": "packages/webgl/src/lib/components/Spline/Spline.webgl.svelte",
-          "line": 483,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: could not execute packages/webgl/src/lib/components/Spline/Spline.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
           "file": "packages/webgl/src/lib/components/Text/Text.webgl.svelte",
           "line": 684,
           "hazard": "effect-cleanup-stale-ref",
@@ -657,16 +354,6 @@
           "message": "$effect cleanup reads mutable painted",
           "column": 3,
           "evidence": "runtime: could not execute packages/webgl/src/lib/components/Text/Text.webgl.svelte: LayerChart 3D: marks from `@layerchart/webgl` must be inside a `<WebGL>`"
-        },
-        {
-          "file": "packages/webgl/src/lib/utils/instances.svelte.ts",
-          "line": 236,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 20,
-          "evidence": "runtime: packages/webgl/src/lib/utils/instances.svelte.ts executed without state_unsafe_mutation"
         },
         {
           "file": "packages/webgl/src/lib/utils/instances.svelte.ts",
@@ -698,19 +385,13 @@
           "column": 3,
           "evidence": "runtime: cleanup reads a live ref; packages/webgl/src/lib/utils/instances.svelte.ts executed"
         }
-      ]
+      ],
+      "exit": 0
     },
     {
       "name": "melt-ui-next",
-      "url": "https://github.com/melt-ui/next-gen",
       "sha": "e7ec99be6e989cc44a35800c1e3a8bed98a31fd3",
       "filesScanned": 88,
-      "path": "evals/repos/melt-ui-next",
-      "exit": 0,
-      "counts": {
-        "NEEDS_RUNTIME_CHECK": 3,
-        "FALSE_POSITIVE_RULED_OUT": 1
-      },
       "findings": [
         {
           "file": "docs/src/components/motion.svelte",
@@ -731,92 +412,42 @@
           "message": "$effect reads and writes activeTab, transitioning",
           "column": 2,
           "evidence": "runtime: docs/src/previews/tabs.svelte executed without effect_update_depth_exceeded"
-        },
-        {
-          "file": "packages/melt/src/lib/builders/Popover.svelte.ts",
-          "line": 130,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 19,
-          "evidence": "runtime: packages/melt/src/lib/builders/Popover.svelte.ts executed without state_unsafe_mutation"
-        },
-        {
-          "file": "packages/melt/src/lib/builders/Tooltip.svelte.ts",
-          "line": 100,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 19,
-          "evidence": "runtime: packages/melt/src/lib/builders/Tooltip.svelte.ts executed without state_unsafe_mutation"
         }
-      ]
+      ],
+      "exit": 0
     },
     {
       "name": "mode-watcher",
-      "url": "https://github.com/svecosystem/mode-watcher",
       "sha": "1eb14b4c519d179728dcf1c7352d97fad6f168b9",
       "filesScanned": 26,
-      "path": "evals/repos/mode-watcher",
-      "exit": 0,
-      "counts": {
-        "NEEDS_RUNTIME_CHECK": 1
-      },
-      "findings": [
-        {
-          "file": "packages/mode-watcher/src/lib/states.svelte.ts",
-          "line": 37,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: packages/mode-watcher/src/lib/states.svelte.ts executed without state_unsafe_mutation"
-        }
-      ]
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "paneforge",
-      "url": "https://github.com/svecosystem/paneforge",
       "sha": "14a6f7f104d106841316a03e4fa756b5e0f96001",
       "filesScanned": 30,
-      "path": "evals/repos/paneforge",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "quang.design",
-      "url": "https://github.com/quang-design/quang.design",
       "sha": "341e49de667550e91da0bf4e82ff46d58a3597b0",
       "filesScanned": 60,
-      "path": "evals/repos/quang.design",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "realworld",
-      "url": "https://github.com/sveltejs/realworld",
       "sha": "df796708040f5200ec572b28ab7f88ecee5794dd",
       "filesScanned": 37,
-      "path": "evals/repos/realworld",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "runed",
-      "url": "https://github.com/svecosystem/runed",
       "sha": "78e78987bf4f83691f6f8a0808dfe4260a8d6f09",
       "filesScanned": 97,
-      "path": "evals/repos/runed",
-      "exit": 0,
-      "counts": {
-        "FALSE_POSITIVE_RULED_OUT": 2
-      },
       "findings": [
         {
           "file": "packages/runed/src/lib/utilities/use-interval/use-interval.svelte.ts",
@@ -838,29 +469,126 @@
           "column": 2,
           "evidence": "runtime: sites/docs/src/lib/components/demos/is-document-visible.svelte executed without effect_update_depth_exceeded"
         }
-      ]
+      ],
+      "exit": 0
+    },
+    {
+      "name": "shadcn-svelte",
+      "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
+      "filesScanned": 2258,
+      "findings": [
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
+          "line": 86,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable volumeAnimationId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
+        },
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
+          "line": 144,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable volumeAnimationId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
+        },
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
+          "line": 185,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable barAnimationId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
+        },
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
+          "line": 101,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable processingAnimationId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte executed"
+        },
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
+          "line": 204,
+          "hazard": "effect-async-no-cancel",
+          "contract": "effect",
+          "verdict": "CONFIRMED_BUG",
+          "message": "$effect starts async work without a stale-run cancel or token guard",
+          "column": 2,
+          "evidence": "runtime: docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204 async $effect continued after unmount (stopCalls=0, streamDelivered=true, callbacksAfterUnmount=2, controlStopCalls=1)"
+        },
+        {
+          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
+          "line": 204,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable stream, onStreamEnd, audioContext, animationId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte executed"
+        },
+        {
+          "file": "docs/src/lib/registry/ui/carousel/carousel.svelte",
+          "line": 78,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable carouselState",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/ui/carousel/carousel.svelte executed"
+        }
+      ],
+      "exit": 1
     },
     {
       "name": "skeleton",
-      "url": "https://github.com/skeletonlabs/skeleton",
       "sha": "74aa89538258dfaa5285826695a1eb98e78e43ff",
       "filesScanned": 735,
-      "path": "evals/repos/skeleton",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
+    },
+    {
+      "name": "svelte-sonner",
+      "sha": "443a14ad62f4baec6f2a6a3af21695300f6dc6c1",
+      "filesScanned": 35,
+      "findings": [
+        {
+          "file": "src/lib/Toast.svelte",
+          "line": 271,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable timeoutId",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; src/lib/Toast.svelte executed"
+        },
+        {
+          "file": "src/lib/Toaster.svelte",
+          "line": 234,
+          "hazard": "effect-cleanup-stale-ref",
+          "contract": "effect",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$effect cleanup reads mutable listRef, lastFocusedElementRef, isFocusWithin",
+          "column": 2,
+          "evidence": "runtime: cleanup reads a live ref; src/lib/Toaster.svelte executed"
+        }
+      ],
+      "exit": 0
     },
     {
       "name": "svelte.dev",
-      "url": "https://github.com/sveltejs/svelte.dev",
       "sha": "5e1b24d58151dc1bf09baf77654974b2dea4ea8a",
       "filesScanned": 732,
-      "path": "evals/repos/svelte.dev",
-      "exit": 0,
-      "counts": {
-        "FALSE_POSITIVE_RULED_OUT": 1,
-        "NEEDS_RUNTIME_CHECK": 19
-      },
       "findings": [
         {
           "file": "apps/svelte.dev/content/examples/01-reactivity/02-reactive-statements/+assets/App.svelte",
@@ -901,16 +629,6 @@
           "message": "$effect cleanup reads mutable items",
           "column": 3,
           "evidence": "runtime: could not execute apps/svelte.dev/content/tutorial/02-advanced-svelte/06-context/01-context-api/+assets/app-b/src/lib/Canvas.svelte: null is not an object (evaluating 'ctx.clearRect')"
-        },
-        {
-          "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
-          "line": 10,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: could not execute apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts: missing relative import ./common.zip?url from /workspace/evals/repos/svelte.dev/apps/svelte.dev/src/lib/tutorial/adapters/common/index.js"
         },
         {
           "file": "apps/svelte.dev/src/routes/tutorial/[...slug]/adapter.svelte.ts",
@@ -1057,88 +775,42 @@
           "line": 20,
           "hazard": "create-subscriber-lifecycle",
           "contract": "create-subscriber",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "createSubscriber start callback does not return a teardown function",
           "column": 15,
-          "evidence": "runtime: could not execute packages/site-kit/src/lib/state/Persisted.svelte.ts createSubscriber callback: Private field '#key' must be declared in an enclosing class\nhttps://svelte.dev/e/js_parse_error"
+          "evidence": "runtime: packages/site-kit/src/lib/state/Persisted.svelte.ts createSubscriber starts=1 stops=1"
         }
-      ]
+      ],
+      "exit": 0
     },
     {
       "name": "sveltekit-blog-starter",
-      "url": "https://github.com/rodneylab/sveltekit-blog-starter",
       "sha": "6a1873dca5c2912d49ce38ff76242bed9b513b4c",
       "filesScanned": 40,
-      "path": "evals/repos/sveltekit-blog-starter",
-      "exit": 0,
-      "counts": {},
-      "findings": []
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "sveltekit-superforms",
-      "url": "https://github.com/ciscoheat/sveltekit-superforms",
       "sha": "8b26bb2c561fce492d41b528d2519bbcee1770ad",
       "filesScanned": 492,
-      "path": "evals/repos/sveltekit-superforms",
-      "exit": 0,
-      "counts": {},
-      "findings": []
-    },
-    {
-      "name": "svelte-sonner",
-      "url": "https://github.com/wobsoriano/svelte-sonner",
-      "sha": "443a14ad62f4baec6f2a6a3af21695300f6dc6c1",
-      "filesScanned": 35,
-      "path": "evals/repos/svelte-sonner",
-      "exit": 0,
-      "counts": {
-        "NEEDS_RUNTIME_CHECK": 1,
-        "FALSE_POSITIVE_RULED_OUT": 1
-      },
-      "findings": [
-        {
-          "file": "src/lib/Toast.svelte",
-          "line": 271,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$effect cleanup reads mutable timeoutId",
-          "column": 2,
-          "evidence": "runtime: could not execute src/lib/Toast.svelte: undefined is not an object (evaluating '$$props.toast.duration')"
-        },
-        {
-          "file": "src/lib/Toaster.svelte",
-          "line": 234,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable listRef, lastFocusedElementRef, isFocusWithin",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; src/lib/Toaster.svelte executed"
-        }
-      ]
+      "findings": [],
+      "exit": 0
     },
     {
       "name": "threlte",
-      "url": "https://github.com/threlte/threlte",
       "sha": "a1e0018730b88a93a64951bb84581f1f238a0c78",
       "filesScanned": 1069,
-      "path": "evals/repos/threlte",
-      "exit": 0,
-      "counts": {
-        "NEEDS_RUNTIME_CHECK": 40,
-        "FALSE_POSITIVE_RULED_OUT": 5
-      },
       "findings": [
         {
           "file": "apps/docs/src/components/Example/Directory.svelte",
           "line": 15,
           "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
+          "contract": "svelte/src/internal/client/reactivity/sources.js:149",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "message": "$derived writes a reactive source that set() guards with state_unsafe_mutation",
           "column": 23,
-          "evidence": "runtime: could not execute apps/docs/src/components/Example/Directory.svelte: Export named 'ChevronRight' not found in module '/tmp/svelte-tla-eval/9ced58108908/lucide.js'."
+          "evidence": "runtime: apps/docs/src/components/Example/Directory.svelte executed without state_unsafe_mutation"
         },
         {
           "file": "apps/docs/src/components/Hero/ScrollSheet.svelte",
@@ -1158,7 +830,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes animation",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/extras/animated-sprite-material-webgpu/ThrelteLogo.svelte: null is not an object (evaluating 'effect.nodes')"
+          "evidence": "runtime: could not execute apps/docs/src/examples/extras/animated-sprite-material-webgpu/ThrelteLogo.svelte: useScheduler can only be used in a child component to <Canvas>."
         },
         {
           "file": "apps/docs/src/examples/extras/animated-sprite-material/ThrelteLogo.svelte",
@@ -1179,16 +851,6 @@
           "message": "$effect reads and writes controls",
           "column": 3,
           "evidence": "runtime: could not execute apps/docs/src/examples/extras/camera-controls/App.svelte: undefined is not an object (evaluating 'defaultCamera.position.z = 5')"
-        },
-        {
-          "file": "apps/docs/src/examples/geometry/random-placement/poisson-random/Random.svelte",
-          "line": 9,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: could not execute apps/docs/src/examples/geometry/random-placement/poisson-random/Random.svelte: No cache found. The cache can only be used in a child component to <Canvas>."
         },
         {
           "file": "apps/docs/src/examples/rapier/joints/rope/basic/Rope.svelte",
@@ -1228,27 +890,17 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect cleanup reads mutable blinkIntervalId, lookIntervalId",
           "column": 3,
-          "evidence": "runtime: could not execute apps/docs/src/examples/xr/pointer-controls/Scene.svelte: Cannot destructure property 'isPresenting' from null or undefined value"
-        },
-        {
-          "file": "packages/core/src/lib/components/T/utils/useProps.svelte.ts",
-          "line": 127,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 20,
-          "evidence": "runtime: packages/core/src/lib/components/T/utils/useProps.svelte.ts executed without state_unsafe_mutation"
+          "evidence": "runtime: could not execute apps/docs/src/examples/xr/pointer-controls/Scene.svelte: useScheduler can only be used in a child component to <Canvas>."
         },
         {
           "file": "packages/core/src/lib/context/fragments/camera.svelte.ts",
           "line": 47,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes camera, manual",
           "column": 3,
-          "evidence": "runtime: packages/core/src/lib/context/fragments/camera.svelte.ts executed without effect_update_depth_exceeded"
+          "evidence": "runtime: could not execute packages/core/src/lib/context/fragments/camera.svelte.ts: Export named 'SvelteSet' not found in module '/tmp/svelte-tla-probe/reactivity-probe-1797986160166-72daf9aea6a8b.js'."
         },
         {
           "file": "packages/core/src/lib/webgpu/Canvas.svelte",
@@ -1268,7 +920,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect cleanup reads mutable renderer",
           "column": 3,
-          "evidence": "runtime: could not execute packages/core/src/lib/webgpu/Canvas.svelte: instance.init is not a function. (In 'instance.init()', 'instance.init' is undefined)"
+          "evidence": "runtime: could not execute packages/core/src/lib/webgpu/Canvas.svelte: instance.init().then is not a function. (In 'instance.init().then(() => {\n      if (disposed) {\n        instance.dispose();\n        return;\n      }\n      $.set(renderer, instance);\n    })', 'instance.init().then' is undefined)"
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/AnimatedSpriteMaterial.svelte",
@@ -1295,10 +947,10 @@
           "line": 67,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
+          "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$effect reads and writes sheet",
           "column": 3,
-          "evidence": "runtime: packages/extras/src/lib/components/AnimatedSpriteMaterial/useAnimatedSprite.svelte.ts executed without effect_update_depth_exceeded"
+          "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/useAnimatedSprite.svelte.ts: Export named 'SvelteSet' not found in module '/tmp/svelte-tla-probe/reactivity-probe-1797986163655-435edf6dab2de8.js'."
         },
         {
           "file": "packages/extras/src/lib/components/AnimatedSpriteMaterial/webgpu/AnimatedSpriteMaterial.svelte",
@@ -1309,36 +961,6 @@
           "message": "$effect cleanup reads mutable texture",
           "column": 3,
           "evidence": "runtime: could not execute packages/extras/src/lib/components/AnimatedSpriteMaterial/webgpu/AnimatedSpriteMaterial.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/AsciiRenderer/AsciiRenderer.svelte",
-          "line": 36,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 23,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/AsciiRenderer/AsciiRenderer.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/BackdropGeometry/BackdropGeometry.svelte",
-          "line": 12,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 20,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/BackdropGeometry/BackdropGeometry.svelte: geometry.getAttribute is not a function. (In 'geometry.getAttribute(\"position\")', 'geometry.getAttribute' is undefined)"
-        },
-        {
-          "file": "packages/extras/src/lib/components/ContactShadows/ContactShadows.svelte",
-          "line": 64,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 25,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/ContactShadows/ContactShadows.svelte: useScheduler can only be used in a child component to <Canvas>."
         },
         {
           "file": "packages/extras/src/lib/components/controls/TransformControls/TransformControls.svelte",
@@ -1362,16 +984,6 @@
         },
         {
           "file": "packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte",
-          "line": 42,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte",
           "line": 52,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
@@ -1379,16 +991,6 @@
           "message": "$effect starts async work without a stale-run cancel or token guard",
           "column": 3,
           "evidence": "runtime: could not mount packages/extras/src/lib/components/environment/CubeEnvironment/CubeEnvironment.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/environment/Environment/Environment.svelte",
-          "line": 48,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 18,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/environment/Environment/Environment.svelte: useScheduler can only be used in a child component to <Canvas>."
         },
         {
           "file": "packages/extras/src/lib/components/environment/Environment/Environment.svelte",
@@ -1449,16 +1051,6 @@
           "message": "$effect reads and writes previousRndOffset",
           "column": 3,
           "evidence": "runtime: could not execute packages/extras/src/lib/components/InstancedSprite/InstancedSprite.svelte: useScheduler can only be used in a child component to <Canvas>."
-        },
-        {
-          "file": "packages/extras/src/lib/components/Outlines/Outlines.svelte",
-          "line": 64,
-          "hazard": "derived-side-effect",
-          "contract": "derived",
-          "verdict": "NEEDS_RUNTIME_CHECK",
-          "message": "$derived writes state or performs an external side effect",
-          "column": 62,
-          "evidence": "runtime: could not execute packages/extras/src/lib/components/Outlines/Outlines.svelte: useScheduler can only be used in a child component to <Canvas>."
         },
         {
           "file": "packages/extras/src/lib/components/PerfMonitor/PerfMonitor.svelte",
@@ -1580,91 +1172,8 @@
           "column": 3,
           "evidence": "runtime: could not execute packages/xr/src/routes/pointer-controls/Scene.svelte: missing $lib import #lib from /workspace/evals/repos/threlte/packages/xr/src/routes/pointer-controls/Scene.svelte"
         }
-      ]
-    },
-    {
-      "name": "shadcn-svelte",
-      "url": "https://github.com/huntabyte/shadcn-svelte",
-      "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
-      "filesScanned": 2258,
-      "path": "evals/repos/shadcn-svelte",
-      "exit": 1,
-      "counts": {
-        "FALSE_POSITIVE_RULED_OUT": 6,
-        "CONFIRMED_BUG": 1
-      },
-      "findings": [
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
-          "line": 86,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable volumeAnimationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
-          "line": 144,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable volumeAnimationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
-          "line": 185,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable barAnimationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
-          "line": 101,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable processingAnimationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
-          "line": 204,
-          "hazard": "effect-async-no-cancel",
-          "contract": "effect",
-          "verdict": "CONFIRMED_BUG",
-          "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 2,
-          "evidence": "runtime: docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204 async $effect continued after unmount (stopCalls=0, streamDelivered=true, callbacksAfterUnmount=2, controlStopCalls=1)"
-        },
-        {
-          "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
-          "line": 204,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable stream, onStreamEnd, audioContext, animationId",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte executed"
-        },
-        {
-          "file": "docs/src/lib/registry/ui/carousel/carousel.svelte",
-          "line": 78,
-          "hazard": "effect-cleanup-stale-ref",
-          "contract": "effect",
-          "verdict": "FALSE_POSITIVE_RULED_OUT",
-          "message": "$effect cleanup reads mutable carouselState",
-          "column": 2,
-          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/registry/ui/carousel/carousel.svelte executed"
-        }
-      ]
+      ],
+      "exit": 0
     }
   ]
 }
