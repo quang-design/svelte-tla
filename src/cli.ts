@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkFamily, conformFamily, rejectJavaChecker } from './checker.ts';
+import { printConformance, runConformance } from './conformance.ts';
 import { explainKey, findRecords } from './explain.ts';
 import { isFamilyId, loadFamilies, loadFamily, repoRoot } from './models.ts';
+import { configureTargets } from './svelte-target.ts';
 import { formatVerdict } from './trace.ts';
 import { printReport } from './verify/report.ts';
 import { verifyRepo } from './verify/index.ts';
@@ -18,7 +20,8 @@ svelte-tla find [query]
 svelte-tla explain <family-or-api>
 svelte-tla check [--only <family>]
 svelte-tla conform <family> --trace <file.jsonl>
-svelte-tla verify --repo <path> [--json]
+svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]
+svelte-tla verify --repo <path> [--svelte-path <dir>] [--json]
 
 Skill: ${skillPath()}`);
 }
@@ -27,6 +30,14 @@ function parseFlag(argv: string[], flag: string): string | undefined {
   const index = argv.indexOf(flag);
   if (index === -1) return undefined;
   return argv[index + 1];
+}
+
+function parseNumberFlag(argv: string[], flag: string): number | undefined {
+  const raw = parseFlag(argv, flag);
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) throw new Error(`${flag} needs an integer`);
+  return n;
 }
 
 function printCheck(familyId: string, verdict: ReturnType<typeof checkFamily>): number {
@@ -106,14 +117,50 @@ export async function main(argv: string[]): Promise<number> {
     }
     return printCheck(familyId, conformFamily(loadFamily(familyId), readFileSync(tracePath, 'utf8')));
   }
+  if (command === 'conformance') {
+    if (!browserReady()) {
+      console.error('svelte-tla conformance needs --conditions=browser');
+      return 1;
+    }
+    try {
+      const opts: Parameters<typeof runConformance>[0] = {
+        json: rest.includes('--json')
+      };
+      const sveltePath = parseFlag(rest, '--svelte-path');
+      const kitPath = parseFlag(rest, '--kit-path');
+      const only = parseFlag(rest, '--only');
+      const seed = parseNumberFlag(rest, '--seed');
+      if (sveltePath !== undefined) opts.sveltePath = sveltePath;
+      if (kitPath !== undefined) opts.kitPath = kitPath;
+      if (only !== undefined) opts.only = only;
+      if (seed !== undefined) opts.seed = seed;
+      const report = await runConformance(opts);
+      printConformance(report, rest.includes('--json'));
+      return report.exit;
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      return 1;
+    }
+  }
   if (command === 'verify') {
     const repo = parseFlag(rest, '--repo');
     if (repo === undefined) {
-      console.error('usage: svelte-tla verify --repo <path> [--json]');
+      console.error('usage: svelte-tla verify --repo <path> [--svelte-path <dir>] [--json]');
       return 1;
     }
     if (!browserReady()) {
       console.error('svelte-tla verify needs --conditions=browser');
+      return 1;
+    }
+    try {
+      const targets: { sveltePath?: string; kitPath?: string } = {};
+      const sveltePath = parseFlag(rest, '--svelte-path');
+      const kitPath = parseFlag(rest, '--kit-path');
+      if (sveltePath !== undefined) targets.sveltePath = sveltePath;
+      if (kitPath !== undefined) targets.kitPath = kitPath;
+      configureTargets(targets);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
       return 1;
     }
     const report = await verifyRepo(repo);

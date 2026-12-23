@@ -6,7 +6,12 @@ export function assertBrowserRuntime(): void {
 }
 
 export async function loadSvelte() {
-  const svelte = await import('svelte');
+  const { getSvelteTarget, resolveExportHref } = await import('../svelte-target.ts');
+  const target = getSvelteTarget();
+  const svelte =
+    target.source === 'pin'
+      ? await import('svelte')
+      : await import(resolveExportHref(target, '.', 'client'));
   if (typeof svelte.flushSync !== 'function' || svelte.flushSync.toString() === '() => {}') {
     throw new Error('svelte client runtime missing; run with node --conditions=browser');
   }

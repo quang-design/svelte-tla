@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { repoRoot } from '../models.ts';
+import { rewriteRuntimeImports } from '../svelte-target.ts';
 import type { TraceObservation } from '../types.ts';
 
 export function runServerTrace(source: string, name: string): TraceObservation[] {
@@ -9,7 +10,7 @@ export function runServerTrace(source: string, name: string): TraceObservation[]
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const file = join(dir, `${name}-server-run.mjs`);
-  writeFileSync(file, source);
+  writeFileSync(file, rewriteRuntimeImports(source, 'server'));
   const env = { ...process.env };
   delete env.NODE_OPTIONS;
   const result = spawnSync('bun', [file], {
