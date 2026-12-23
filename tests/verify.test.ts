@@ -2073,4 +2073,113 @@ export function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('does not flag a nested helper whose then handler returns on token mismatch', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+export function load() {
+  const mine = ++seq;
+  const run = () => fetch('/x').then((data) => {
+    if (mine !== seq) return cached;
+    cached = data;
+    return cached;
+  });
+  return run();
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('flags a load that writes the module cache through an object method', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+const api = {
+  apply(data) {
+    cached = data;
+  }
+};
+export async function load() {
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load that writes the module cache through Function.call', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+function apply(data) {
+  cached = data;
+}
+export async function load() {
+  const data = await fetch('/x');
+  apply.call(null, data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when a then callback writes after rollback', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    try {
+      first = 1;
+      second = 1;
+      fetch('/later').then(() => { first = 1; });
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a form when a later catch writes one cell after rollback', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    try {
+      throw new Error('later');
+    } catch {
+      first = 1;
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
 });

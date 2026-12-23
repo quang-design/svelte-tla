@@ -1171,6 +1171,71 @@ function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): Ast
   return functionIn(fn, name) ?? functionFromArg(program, arg);
 }
 
+function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
+  const name = identName(arg);
+  if (!name) return undefined;
+  let found: AstNode | undefined;
+  const consider = (root: AstNode): void => {
+    walkAst(root, (node) => {
+      if (found) return;
+      if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+        const init = asNode(node.init);
+        if (init?.type === 'ObjectExpression') found = init;
+      }
+    });
+  };
+  consider(fn);
+  if (!found) consider(program);
+  return found;
+}
+
+function methodInObject(object: AstNode | undefined, method: string, program: AstNode, fn: AstNode): AstNode | undefined {
+  if (!object || object.type !== 'ObjectExpression') return undefined;
+  const properties = Array.isArray(object.properties) ? object.properties : [];
+  for (const item of properties) {
+    const prop = asNode(item);
+    if (!prop || prop.type !== 'Property' || prop.computed) continue;
+    if (identName(asNode(prop.key)) !== method) continue;
+    const value = asNode(prop.value);
+    if (value && FUNCTION_TYPES.has(value.type)) return value;
+    return resolveFn(program, fn, value);
+  }
+  return undefined;
+}
+
+function resolveCall(program: AstNode, fn: AstNode, callee: AstNode | undefined): AstNode | undefined {
+  const direct = resolveFn(program, fn, callee);
+  if (direct) return direct;
+  if (callee?.type !== 'MemberExpression' || callee.computed) return undefined;
+  const method = identName(asNode(callee.property));
+  if (!method || PROMISE_METHODS.has(method)) return undefined;
+  const object = asNode(callee.object);
+  if (method === 'call' || method === 'apply') {
+    const target = resolveFn(program, fn, object);
+    if (target) return target;
+  }
+  return methodInObject(objectFromArg(program, fn, object), method, program, fn);
+}
+
+function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
+  const found: AstNode[] = [];
+  const seen = new Set<AstNode>();
+  const add = (node: AstNode): void => {
+    if (seen.has(node)) return;
+    seen.add(node);
+    found.push(node);
+    walkInvoked(node, (part) => {
+      if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
+      const callee = asNode(part.callee);
+      if (callee?.type === 'MemberExpression' && PROMISE_METHODS.has(identName(asNode(callee.property)) ?? '')) return;
+      const resolved = resolveCall(program, fn, callee);
+      if (resolved) add(resolved);
+    });
+  };
+  add(fn);
+  return found;
+}
+
 function walkInvoked(fn: AstNode, visit: (node: AstNode) => void): void {
   const walk = (node: AstNode): void => {
     if (node !== fn && FUNCTION_TYPES.has(node.type)) return;
@@ -1220,7 +1285,7 @@ function loadReachable(fn: AstNode, program: AstNode): AstNode[] {
     walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
-      const resolved = resolveFn(program, fn, callee);
+      const resolved = resolveCall(program, fn, callee);
       if (resolved) add(resolved);
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
@@ -1389,7 +1454,7 @@ function callSites(
   for (const root of loadReachable(load, program)) {
     walkInvoked(root, (node) => {
       if (node.type !== 'CallExpression') return;
-      const resolved = resolveFn(program, load, asNode(node.callee));
+      const resolved = resolveCall(program, load, asNode(node.callee));
       if (resolved !== target) return;
       sites.push({ node, owner: ownerFunction(root, node), root });
     });
@@ -1417,11 +1482,12 @@ function writeProtected(
 
 function hasLoadTokenGuard(fn: AstNode, names: Set<string>, program: AstNode): boolean {
   const ends = awaitCompletions(fn);
-  const callbacks = promiseCallbacks(fn, program);
+  const reachable = loadReachable(fn, program);
+  const callbacks = reachable.flatMap((root) => promiseCallbacks(root, program));
   if (ends.length === 0 && callbacks.length === 0) return false;
   const after = ends.length > 0 ? Math.min(...ends) : Number.POSITIVE_INFINITY;
   const guards: AstNode[] = [];
-  for (const root of loadReachable(fn, program)) {
+  for (const root of reachable) {
     walkInvoked(root, (node) => {
       if (root === fn && node.start < after && !inPromiseCallback(node, callbacks)) return;
       if (node.type === 'IfStatement' && tokenCompare(asNode(node.test))) guards.push(node);
@@ -1461,32 +1527,6 @@ function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: num
   return sites;
 }
 
-function inCatchClause(root: AstNode, node: AstNode): boolean {
-  let found = false;
-  const walk = (current: AstNode, inCatch: boolean): void => {
-    if (found) return;
-    const nextCatch = inCatch || current.type === 'CatchClause';
-    if (current === node) {
-      found = nextCatch;
-      return;
-    }
-    for (const [key, value] of Object.entries(current)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          const child = asNode(item);
-          if (child) walk(child, nextCatch);
-        }
-      } else {
-        const child = asNode(value);
-        if (child) walk(child, nextCatch);
-      }
-    }
-  };
-  walk(root, false);
-  return found;
-}
-
 function catchWrites(body: AstNode, names: Set<string>): Set<string> {
   const rolled = new Set<string>();
   walkAst(body, (part) => {
@@ -1512,7 +1552,7 @@ function cellWriteNodes(fn: AstNode, names: Set<string>): AstNode[] {
   const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
   const writes: AstNode[] = [];
   walkAst(fn, (part) => {
-    if (part.start < after || inCatchClause(fn, part)) return;
+    if (part.start < after) return;
     if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
       const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
       const root = identName(target) ?? memberRoot(target);
@@ -1530,7 +1570,7 @@ function cellWriteNodes(fn: AstNode, names: Set<string>): AstNode[] {
   return writes;
 }
 
-function hasCompensation(fn: AstNode, cells: string[]): boolean {
+function hasCompensation(fn: AstNode, cells: string[], program: AstNode): boolean {
   if (cells.length === 0) return false;
   const names = new Set(cells);
   const writes = cellWriteNodes(fn, names);
@@ -1542,7 +1582,8 @@ function hasCompensation(fn: AstNode, cells: string[]): boolean {
     const body = asNode(handler?.body);
     if (!body) return;
     const owner = ownerFunction(fn, node);
-    if (!writes.every((write) => containsNode(owner, write))) return;
+    const sync = new Set(syncReachable(owner, program));
+    if (!writes.every((write) => sync.has(ownerFunction(fn, write)))) return;
     const rolled = catchWrites(body, names);
     if (!cells.every((name) => rolled.has(name))) return;
     if (!writes.every((write) => write.start < node.end)) return;
@@ -1878,7 +1919,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         if (!fn || !site) return;
         const written = writtenCellsAfterAwait(fn, halfNames);
         if (written.length < 2) return;
-        if (hasCompensation(fn, written)) return;
+        if (hasCompensation(fn, written, scope)) return;
         flows.push({
           kind: 'form-half-apply',
           id: `${file.file}:${lineOf(file, site)}:form`,
