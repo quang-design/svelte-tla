@@ -767,7 +767,7 @@ export async function load({ locals }) {
     expect(hits[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
   });
 
-  it('does not crash verify when a createSubscriber callback closes over a private field', async () => {
+  it('confirms createSubscriber on a class field that closes over a private field', async () => {
     const root = fixture({
       'src/Persisted.svelte.ts': `import { createSubscriber } from 'svelte/reactivity';
 
@@ -782,8 +782,24 @@ export class Persisted {
     const { findings } = await verifyRepo(root);
     const hits = ofHazard(findings, 'create-subscriber-lifecycle');
     expect(hits).toHaveLength(1);
-    expect(hits[0]?.verdict).not.toBe('CONFIRMED_BUG');
-    expect(hits[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('rules out createSubscriber teardown on a class with private fields', async () => {
+    const root = fixture({
+      'src/Persisted.svelte.ts': `import { createSubscriber } from 'svelte/reactivity';
+
+export class Persisted {
+  #key = 'k';
+  subscribe = createSubscriber((update) => {
+    if (this.#key) update();
+    return () => {};
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'create-subscriber-lifecycle')).toHaveLength(0);
   });
 
   it('skips an unreadable or unparsable file instead of crashing verify', async () => {
