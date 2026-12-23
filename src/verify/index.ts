@@ -1,13 +1,18 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { HazardFinding } from '../types.ts';
+import type { HazardFinding, HazardKind } from '../types.ts';
 import { discoverRepo } from './discover.ts';
+import { emitTlaTs, invariantOf } from './emit-tla-ts.ts';
 import { detectHazards } from './hazards.ts';
+import { extractAppModel, slicesOf, type FlowSlice, type LifecycleSiteKind } from './ir.ts';
 import { confirmFindings } from './runtime.ts';
+import { formatTrace, runTlaTs } from './tla-check.ts';
 
 export type { HazardFinding, HazardKind, VerifyVerdict } from '../types.ts';
 export { discoverRepo } from './discover.ts';
 export { detectHazards } from './hazards.ts';
+export { extractAppModel } from './ir.ts';
+export { emitTlaTs } from './emit-tla-ts.ts';
 export { formatFinding, printReport } from './report.ts';
 
 function isDirectory(path: string): boolean {
@@ -24,6 +29,75 @@ function sortFindings(findings: HazardFinding[]): HazardFinding[] {
     if (a.line !== b.line) return a.line - b.line;
     return a.hazard.localeCompare(b.hazard);
   });
+}
+
+function lifecycleHazard(site: LifecycleSiteKind): HazardKind {
+  if (site === 'attach') return 'attach-async-no-cancel';
+  if (site === 'onmount') return 'onmount-async-no-cancel';
+  return 'effect-async-no-cancel';
+}
+
+function hazardOf(slice: FlowSlice): HazardKind {
+  if (slice.kind === 'lifecycle-async') return lifecycleHazard(slice.site);
+  if (slice.kind === 'stale-write') return 'stale-async-write';
+  if (slice.kind === 'stale-nav') return 'kit-stale-load';
+  return 'form-half-apply';
+}
+
+function messageOf(slice: FlowSlice, invariant: string): string {
+  if (slice.kind === 'lifecycle-async') {
+    return `${slice.site} starts async work that can finish after teardown (${invariant})`;
+  }
+  if (slice.kind === 'stale-write') {
+    return `async writer can overwrite a concurrent edit of ${slice.cell} (${invariant})`;
+  }
+  if (slice.kind === 'stale-nav') {
+    return `load can apply after a newer navigation (${invariant})`;
+  }
+  return `async form writes ${slice.cells.join(', ')} without failure compensation (${invariant})`;
+}
+
+async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
+  const source = emitTlaTs(slice);
+  const invariant = invariantOf(slice);
+  const result = await runTlaTs(source, `${slice.kind}.tla.ts`);
+  const bounds = {
+    maxGen: slice.bounds.maxGen,
+    maxInflight: slice.bounds.maxInflight,
+    maxNav: slice.bounds.maxNav
+  };
+  const base: HazardFinding = {
+    file: slice.file,
+    line: slice.line,
+    hazard: hazardOf(slice),
+    contract: invariant,
+    verdict: 'NEEDS_RUNTIME_CHECK',
+    message: messageOf(slice, invariant),
+    engine: 'tla-ts',
+    bounds
+  };
+  if (result.status === 'ok') {
+    return {
+      ...base,
+      verdict: 'VERIFIED_AT_BOUNDS',
+      message: `${invariant} held at bounds`,
+      evidence: `tla-ts: ${invariant} held at maxGen=${bounds.maxGen} maxInflight=${bounds.maxInflight} maxNav=${bounds.maxNav}`
+    };
+  }
+  if (result.status === 'violation') {
+    const traceText = formatTrace(result.trace);
+    return {
+      ...base,
+      contract: result.name ?? invariant,
+      trace: result.trace,
+      evidence: traceText ? `tla-ts trace: ${traceText}` : `tla-ts: ${result.name ?? invariant} violated`
+    };
+  }
+  return {
+    ...base,
+    message: `${messageOf(slice, invariant)}; tla-ts check failed`,
+    evidence: result.message ?? 'tla-ts error'
+  };
 }
 
 export async function verifyRepo(
@@ -43,9 +117,19 @@ export async function verifyRepo(
   } catch {
     detected = [];
   }
+  try {
+    const model = extractAppModel(files);
+    for (const slice of slicesOf(model)) {
+      detected.push(await checkSlice(slice));
+    }
+  } catch {
+    // keep AST findings if model extraction or checking fails
+  }
+  const verified = detected.filter((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS');
+  const pending = detected.filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS');
   let findings: HazardFinding[] = [];
   try {
-    findings = sortFindings(await confirmFindings(root, files, detected));
+    findings = sortFindings([...(await confirmFindings(root, files, pending)), ...verified]);
   } catch {
     findings = sortFindings(detected);
   }

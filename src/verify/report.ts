@@ -28,6 +28,11 @@ export function printReport(report: VerifyReport, json: boolean): void {
   }
   for (const finding of report.findings) {
     console.log(formatFinding(finding));
+    if (finding.engine) console.log(`  engine: ${finding.engine}`);
+    if (finding.trace && finding.trace.length > 0) {
+      const steps = finding.trace.map((step) => step.action ?? 'Init').join(' -> ');
+      console.log(`  trace: ${steps}`);
+    }
     if (finding.verdict === 'CONFIRMED_BUG' && finding.evidence) {
       console.log(`  evidence: ${finding.evidence}`);
     }

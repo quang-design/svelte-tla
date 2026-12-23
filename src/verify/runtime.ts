@@ -452,6 +452,13 @@ async function confirmStaleAsyncWrite(
       counts.edit = (counts.edit ?? 0) + 1;
       textAfterEdit = next;
     };
+    for (const [name, value] of Object.entries(props)) {
+      if (!/^on[A-Z]/.test(name) || typeof value !== 'function' || name === 'onTextChange') continue;
+      props[name] = (...args: unknown[]) => {
+        counts.edit = (counts.edit ?? 0) + 1;
+        return (value as (...inner: unknown[]) => unknown)(...args);
+      };
+    }
     const instance = mount(mod.default as never, {
       target,
       props: props as never,
@@ -477,6 +484,14 @@ async function confirmStaleAsyncWrite(
     }
     if (typeof props.onTextChange === 'function') {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
+    }
+    for (const [name, value] of Object.entries(props)) {
+      if (!/^on[A-Z]/.test(name) || name === 'onTextChange' || typeof value !== 'function') continue;
+      try {
+        (value as (v: string) => void)(textAfterEdit);
+      } catch {
+        continue;
+      }
     }
     flushSync();
     const midEdit = `${target.innerHTML}\n${target.textContent ?? ''}`;
@@ -1247,6 +1262,88 @@ async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Conf
   }
 }
 
+async function confirmFormHalfApply(
+  repo: string,
+  file: ParsedFile | undefined,
+  finding: HazardFinding
+): Promise<Confirm> {
+  if (!file) {
+    return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for form half-apply check' };
+  }
+  if (!file.abs.endsWith('.svelte')) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file} is not a component, form half-apply was not mounted`
+    };
+  }
+  await ensureDom();
+  await loadSvelte();
+  const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
+  const shimHref = writeContextShim();
+  const { mount, unmount, flushSync } = (await import(shimHref)) as {
+    mount: typeof import('svelte').mount;
+    unmount: typeof import('svelte').unmount;
+    flushSync: typeof import('svelte').flushSync;
+  };
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const swallow = (): void => {};
+  process.on('unhandledRejection', swallow);
+  try {
+    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
+    const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
+    const instance = mount(mod.default as never, {
+      target,
+      props: deepProps() as never,
+      context: fallbackContextMap() as never
+    });
+    flushSync();
+    await yieldRuntime(flushSync);
+    const before = target.textContent ?? '';
+    const button = target.querySelector('button');
+    if (button instanceof HTMLElement) button.click();
+    flushSync();
+    resolveIntercepts(intercepts);
+    await yieldTimer(flushSync);
+    const after = target.textContent ?? '';
+    unmount(instance as never);
+    flushSync();
+    if (after !== before && /0/.test(after) && /1/.test(after)) {
+      return {
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: ${file.file}:${finding.line} form applied some cells and left others unchanged (${before} -> ${after})`
+      };
+    }
+    if (after === before) {
+      return {
+        verdict: 'FALSE_POSITIVE_RULED_OUT',
+        evidence: `runtime: ${file.file}:${finding.line} form apply did not leave a half-written view`
+      };
+    }
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file}:${finding.line} mounted; form half-apply outcome inconclusive (${before} -> ${after})`
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    const text = target.textContent ?? '';
+    if (/0/.test(text) && /1/.test(text)) {
+      return {
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: ${file.file}:${finding.line} form threw after a partial apply (${text})`
+      };
+    }
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not mount ${file.file}: ${message}`
+    };
+  } finally {
+    process.off('unhandledRejection', swallow);
+    target.remove();
+    intercepts.restore();
+  }
+}
+
 async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Promise<Confirm> {
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale load check' };
@@ -1377,6 +1474,9 @@ async function confirmOne(
   if (finding.hazard === 'kit-stale-load') {
     return confirmStaleLoad(repo, file);
   }
+  if (finding.hazard === 'form-half-apply') {
+    return confirmFormHalfApply(repo, file, finding);
+  }
   if (finding.hazard === 'module-ssr-leak') {
     return confirmSsrLeak(repo, file);
   }
@@ -1431,7 +1531,7 @@ export async function confirmFindings(
     confirmed.push({
       ...finding,
       verdict: result.verdict,
-      evidence: result.evidence
+      evidence: finding.evidence ? `${finding.evidence} | ${result.evidence}` : result.evidence
     });
   }
   return confirmed;

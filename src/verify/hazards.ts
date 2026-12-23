@@ -1533,6 +1533,14 @@ function detectStaleAsyncWrite(file: ParsedFile): HazardFinding[] {
   return findings;
 }
 
+const TLA_COVERED = new Set<HazardKind>([
+  'effect-async-no-cancel',
+  'attach-async-no-cancel',
+  'onmount-async-no-cancel',
+  'stale-async-write',
+  'kit-stale-load'
+]);
+
 export const DETECTORS: Detector[] = [
   { hazard: 'async-onmount-cleanup', contract: 'svelte/src/index-client.js:101', detect: detectAsyncOnMount },
   { hazard: 'effect-cycle', contract: 'effect', detect: detectEffectCycle },
@@ -1589,13 +1597,16 @@ export function detectHazards(files: ParsedFile[]): HazardFinding[] {
   const findings: HazardFinding[] = [];
   for (const file of files) {
     try {
-      for (const detector of DETECTORS) findings.push(...detector.detect(file));
+      for (const detector of DETECTORS) {
+        if (TLA_COVERED.has(detector.hazard)) continue;
+        for (const hit of detector.detect(file)) findings.push({ ...hit, engine: 'ast' });
+      }
     } catch {
       continue;
     }
   }
   try {
-    findings.push(...detectImportedSharedState(files));
+    for (const hit of detectImportedSharedState(files)) findings.push({ ...hit, engine: 'ast' });
   } catch {
     return findings;
   }
