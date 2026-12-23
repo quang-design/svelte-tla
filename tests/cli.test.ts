@@ -67,9 +67,72 @@ describe('cli', () => {
       exit: number;
       filesScanned: number;
     };
+    expect(Object.keys(parsed).sort()).toEqual(['exit', 'filesScanned', 'findings']);
     expect(parsed.exit).toBe(1);
     expect(parsed.filesScanned).toBeGreaterThan(0);
     expect(parsed.findings.some((finding) => finding.hazard === 'effect-cycle')).toBe(true);
+  });
+
+  it('keeps --json stdout parseable when a component logs on mount', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'svelte-tla-verify-log-'));
+    writeFileSync(
+      join(dir, 'Noisy.svelte'),
+      `<script>
+  console.log('mount noise');
+  let n = $state(0);
+</script>
+<p>{n}</p>`
+    );
+    const json = spawnSync(
+      'bun',
+      ['--conditions=browser', 'src/cli.ts', 'verify', '--repo', dir, '--json'],
+      { encoding: 'utf8', cwd: process.cwd() }
+    );
+    expect(json.status).toBe(0);
+    const parsed = JSON.parse(json.stdout) as { findings: unknown[]; exit: number; filesScanned: number };
+    expect(parsed.exit).toBe(0);
+    expect(parsed.filesScanned).toBe(1);
+    expect(Array.isArray(parsed.findings)).toBe(true);
+  });
+
+  it('rejects unknown verify and conformance flags', () => {
+    const verify = spawnSync(
+      'bun',
+      ['--conditions=browser', 'src/cli.ts', 'verify', '--repo', '.', '--wat'],
+      { encoding: 'utf8', cwd: process.cwd() }
+    );
+    expect(verify.status).toBe(1);
+    expect(verify.stderr).toContain('unknown flag --wat');
+    const conformance = spawnSync(
+      'bun',
+      ['--conditions=browser', 'src/cli.ts', 'conformance', '--only', 'state', '--seed', '1', '--wat'],
+      { encoding: 'utf8', cwd: process.cwd() }
+    );
+    expect(conformance.status).toBe(1);
+    expect(conformance.stderr).toContain('unknown flag --wat');
+  });
+
+  it('emits stable conformance --json keys and exit 0', () => {
+    const json = spawnSync(
+      'bun',
+      ['--conditions=browser', 'src/cli.ts', 'conformance', '--only', 'state', '--seed', '1', '--json'],
+      { encoding: 'utf8', cwd: process.cwd() }
+    );
+    expect(json.status).toBe(0);
+    const parsed = JSON.parse(json.stdout) as Record<string, unknown>;
+    expect(Object.keys(parsed).sort()).toEqual([
+      'exit',
+      'failures',
+      'families',
+      'fuzzOk',
+      'kit',
+      'modelOk',
+      'seeds',
+      'svelte'
+    ]);
+    expect(parsed.exit).toBe(0);
+    expect(parsed.families).toEqual(['state']);
+    expect(parsed.seeds).toEqual([1]);
   });
 
   it('lists families', () => {

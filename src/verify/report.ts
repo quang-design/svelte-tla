@@ -1,9 +1,11 @@
 import type { HazardFinding } from '../types.ts';
 
+export const VERIFY_JSON_KEYS = ['findings', 'exit', 'filesScanned'] as const;
+
 export type VerifyReport = {
   findings: HazardFinding[];
   exit: number;
-  filesScanned?: number;
+  filesScanned: number;
 };
 
 export function formatFinding(finding: HazardFinding): string {
@@ -12,7 +14,12 @@ export function formatFinding(finding: HazardFinding): string {
 
 export function printReport(report: VerifyReport, json: boolean): void {
   if (json) {
-    console.log(JSON.stringify(report, null, 2));
+    const payload: VerifyReport = {
+      findings: report.findings,
+      exit: report.exit,
+      filesScanned: report.filesScanned
+    };
+    console.log(JSON.stringify(payload, null, 2));
     return;
   }
   if (report.findings.length === 0) {

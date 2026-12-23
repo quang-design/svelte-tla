@@ -1,12 +1,12 @@
 # AGENTS.md
 
-Instructions for coding agents working on svelte-tla 0.6.0.
+Instructions for coding agents in svelte-tla 0.6.0.
 
 ## Runtime
 
-- Package manager: `bun@1.5.0`
-- Node: `>=22`
-- Svelte client runtime needs `--conditions=browser`. The `test` script and `bin/svelte-tla.mjs` pass that flag.
+- `bun@1.5.0` (package manager)
+- Node `>=22`
+- Pass `--conditions=browser` for Svelte client runtime (`test` script and `bin/svelte-tla.mjs` already do)
 
 ## Setup and test
 
@@ -21,45 +21,31 @@ bun run ci
 
 ## Commands
 
-App / library authors:
-
 ```sh
 bun --conditions=browser src/cli.ts verify --repo .
-```
-
-Svelte / Kit core maintainers:
-
-```sh
 bun --conditions=browser src/cli.ts conformance
 bun --conditions=browser src/cli.ts conformance --svelte-path ../svelte/packages/svelte
-```
-
-Skill path:
-
-```sh
 bun src/cli.ts skill
 bun src/cli.ts --skill-path
 ```
 
 ## Architecture
 
-- `src/verify/` — repo discovery, AST hazards, runtime confirmation, report
-- `src/harness/` — compile, mount, fuzz, Kit/Svelte runtime probes
+- `src/verify/` — discovery, AST hazards, runtime confirmation, report
+- `src/harness/` — compile, mount, fuzz, Kit/Svelte probes
 - `models/` — 19 TLA+ families, `.cfg` bounds, mutants
-- `src/cli.ts` — CLI
+- `src/cli.ts` — CLI boundary (flag validation, exit codes)
 - `skills/svelte-tla/SKILL.md` — agent skill
 
-## Verdicts
+## Invariants
 
-- `CONFIRMED_BUG` only after the real Svelte/Kit runtime reproduces the contract violation, then a manual check of the user file. Do not promote a static hit on its own.
-- `NEEDS_RUNTIME_CHECK` — static hit still unconfirmed
-- `FALSE_POSITIVE_RULED_OUT` — runtime showed the contract holds
+- Promote `CONFIRMED_BUG` only after real Svelte/Kit runtime reproduces the break, then a manual check of the user file. Static hits stay `NEEDS_RUNTIME_CHECK`.
+- Do not weaken an invariant to get a pass.
+- Never commit `evals/repos`. Never publish to npm. Do not install the public `svelte-tla` placeholder.
+- Reject Java / TLC / `tla2tools`; checker is everystate.
 
-`verify` exits `0` when there is no `CONFIRMED_BUG`, `1` when there is. `conformance` exits `0` on pass, `1` on fail.
+## Exit codes
 
-## Repo rules
-
-- Never commit `evals/repos`
-- Never publish this package to npm
-- Do not install the public `svelte-tla` name; it is an unrelated placeholder
-- Java, TLC, and `tla2tools` are rejected; the checker is everystate
+`verify`: `0` if no `CONFIRMED_BUG`, else `1`.
+`conformance`: `0` on pass, `1` on fail.
+Unknown flags and bad usage exit `1`.

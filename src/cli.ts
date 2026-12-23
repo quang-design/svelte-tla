@@ -73,18 +73,15 @@ function browserReady(): boolean {
   );
 }
 
-function withSilencedStdout<T>(fn: () => Promise<T>): Promise<T> {
-  const log = console.log;
-  const info = console.info;
-  const debug = console.debug;
-  console.log = () => {};
-  console.info = () => {};
-  console.debug = () => {};
-  return fn().finally(() => {
-    console.log = log;
-    console.info = info;
-    console.debug = debug;
-  });
+function unknownFlags(argv: string[], allowed: Set<string>): string[] {
+  const unknown: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (!arg.startsWith('--')) continue;
+    if (!allowed.has(arg)) unknown.push(arg);
+    else if (arg !== '--json' && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('--')) i += 1;
+  }
+  return unknown;
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -151,6 +148,14 @@ export async function main(argv: string[]): Promise<number> {
     return printCheck(familyId, conformFamily(loadFamily(familyId), readFileSync(tracePath, 'utf8')));
   }
   if (command === 'conformance') {
+    const bad = unknownFlags(
+      rest,
+      new Set(['--svelte-path', '--kit-path', '--only', '--seed', '--json'])
+    );
+    if (bad.length > 0) {
+      console.error(`unknown flag ${bad[0]}`);
+      return 1;
+    }
     if (!browserReady()) {
       console.error('svelte-tla conformance needs --conditions=browser');
       return 1;
@@ -168,7 +173,7 @@ export async function main(argv: string[]): Promise<number> {
       if (only !== undefined) opts.only = only;
       if (seed !== undefined) opts.seed = seed;
       const json = rest.includes('--json');
-      const report = json ? await withSilencedStdout(() => runConformance(opts)) : await runConformance(opts);
+      const report = await runConformance(opts);
       printConformance(report, json);
       return report.exit;
     } catch (err) {
@@ -177,6 +182,11 @@ export async function main(argv: string[]): Promise<number> {
     }
   }
   if (command === 'verify') {
+    const bad = unknownFlags(rest, new Set(['--repo', '--svelte-path', '--kit-path', '--json']));
+    if (bad.length > 0) {
+      console.error(`unknown flag ${bad[0]}`);
+      return 1;
+    }
     const repo = parseFlag(rest, '--repo');
     if (repo === undefined) {
       console.error('usage: svelte-tla verify --repo <path> [--svelte-path <dir>] [--json]');
@@ -198,7 +208,7 @@ export async function main(argv: string[]): Promise<number> {
       return 1;
     }
     const json = rest.includes('--json');
-    const report = json ? await withSilencedStdout(() => verifyRepo(repo)) : await verifyRepo(repo);
+    const report = await verifyRepo(repo);
     printReport(report, json);
     return report.exit;
   }

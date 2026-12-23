@@ -46,11 +46,13 @@ open-webui `src/routes/+layout.svelte:109` async `beforeNavigate` that **never c
 
 ## Agent-ready (0.6.0)
 
-- `llms.txt` — [llmstxt.org](https://llmstxt.org/) shape; listed in `package.json` `files`
-- `AGENTS.md` — [agents.md](https://agents.md/) shape; listed in `files`
-- `skills/svelte-tla/SKILL.md` — [Agent Skills](https://agentskills.io/specification) frontmatter; `svelte-tla skill` / `--skill-path`
+- `llms.txt` — [llmstxt.org](https://llmstxt.org/); in `package.json` `files`
+- `AGENTS.md` — [agents.md](https://agents.md/); in `files`
+- `skills/svelte-tla/SKILL.md` — [Agent Skills](https://agentskills.io/specification); `svelte-tla skill` / `--skill-path`
 - README copy-paste prompts for verify + conformance
-- `--json` on `verify` / `conformance` silences component `console.log` so stdout is pure JSON; `filesScanned` on verify reports; exit `0`/`1` stable
+- `--json` keys: verify `{findings,exit,filesScanned}`; conformance `{svelte,kit,seeds,families,modelOk,fuzzOk,failures,exit}`
+- User-code mounts silence `console.log` at the mount boundary so CLI stdout stays the report channel
+- Unknown CLI flags exit `1`
 
 ## Packaging smoke
 

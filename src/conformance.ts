@@ -37,6 +37,17 @@ export type ConformanceReport = {
   exit: number;
 };
 
+export const CONFORMANCE_JSON_KEYS = [
+  'svelte',
+  'kit',
+  'seeds',
+  'families',
+  'modelOk',
+  'fuzzOk',
+  'failures',
+  'exit'
+] as const;
+
 function minimalTrace(trace: TraceObservation[] | undefined): TraceObservation[] | undefined {
   if (!trace || trace.length === 0) return trace;
   if (trace.length <= 6) return trace;
@@ -108,12 +119,26 @@ export async function runConformance(opts: ConformanceOptions = {}): Promise<Con
 
 export function printConformance(report: ConformanceReport, json: boolean): void {
   if (json) {
-    const payload = {
-      ...report,
-      failures: report.failures.map((f) => ({
-        ...f,
-        trace: minimalTrace(f.trace)
-      }))
+    const failures: ConformanceFailure[] = report.failures.map((f) => {
+      const out: ConformanceFailure = {
+        kind: f.kind,
+        family: f.family,
+        verdict: f.verdict
+      };
+      if (f.seed !== undefined) out.seed = f.seed;
+      const trace = minimalTrace(f.trace);
+      if (trace !== undefined) out.trace = trace;
+      return out;
+    });
+    const payload: ConformanceReport = {
+      svelte: report.svelte,
+      kit: report.kit,
+      seeds: report.seeds,
+      families: report.families,
+      modelOk: report.modelOk,
+      fuzzOk: report.fuzzOk,
+      failures,
+      exit: report.exit
     };
     console.log(JSON.stringify(payload, null, 2));
     return;

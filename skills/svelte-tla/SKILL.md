@@ -22,10 +22,11 @@ Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.6.0.tgz svelt
 ## One-prompt workflow
 
 ```
-Read skills/svelte-tla/SKILL.md and check this Svelte 5 / SvelteKit repo.
+Read skills/svelte-tla/SKILL.md. Run: svelte-tla verify --repo .
+Treat only CONFIRMED_BUG as a real bug.
 ```
 
-Then run `svelte-tla verify --repo .` (add `--json` for structured findings). For a model question, `find` / `explain` / `check --only <family>`. For a local `packages/svelte` PR, `svelte-tla conformance --svelte-path <dir>`.
+`--json` emits one object with keys `findings`, `exit`, `filesScanned`. For models: `find` / `explain` / `check --only <family>`. For a local `packages/svelte` tree: `svelte-tla conformance --svelte-path <dir>`.
 
 ## Skill path
 
@@ -34,7 +35,7 @@ svelte-tla skill
 svelte-tla --skill-path
 ```
 
-`skill` prints the absolute `SKILL.md` path and the first lines of the file. `--skill-path` prints only the absolute path.
+`skill` prints the absolute path then the first lines. `--skill-path` prints only the path.
 
 ## Conformance (core maintainers)
 
@@ -45,7 +46,7 @@ svelte-tla conformance --svelte-path ../svelte/packages/svelte --only effect --s
 SVELTE_TLA_SVELTE_PATH=../svelte/packages/svelte svelte-tla conformance --seed 1
 ```
 
-Runs all 19 everystate model checks plus seedable fuzz traces against the pinned runtime or a local `--svelte-path` / `SVELTE_TLA_SVELTE_PATH` tree. Prints resolved path + version. On a runtime regression, exits `1` with a minimal counterexample (family, seed, observations). Optional `--kit-path` / `SVELTE_TLA_KIT_PATH`. Works on Bun 1.5.0 and Node ≥22 without `bun test`. Experimental Async Svelte and Remote Functions stay out of scope.
+19 everystate model checks + seedable fuzz against the pin or `--svelte-path` / `SVELTE_TLA_SVELTE_PATH`. Exit `1` prints family, seed, observations. Optional `--kit-path` / `SVELTE_TLA_KIT_PATH`. Bun 1.5.0 and Node ≥22. Async Svelte and Remote Functions stay out of scope.
 
 ## Find and explain
 
@@ -80,7 +81,7 @@ svelte-tla verify --repo . --json
 
 Hazards include async `onMount` cleanup traps, `$effect` cycles, async `$effect` without cancel, cleanup live-ref reads, `createSubscriber` lifecycle gaps, `$derived` side effects, Kit swallowed `redirect`/`error`, SSR shared module state, async `beforeNavigate`, stale loads, and module SSR leaks.
 
-A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation promotes `CONFIRMED_BUG` only when the real Svelte/Kit runtime reproduces the contract violation on the user file (or an AST extract of that file). That includes `effect-async-no-cancel`: the confirmer mounts the real component, defers controllable async APIs (`getUserMedia` / `fetch`), unmounts, then resolves and checks for leaked tracks or post-unmount callbacks. Checkout packages (`runed`, `bits-ui`, …) compile from source so docs mounts work. Failed mounts stay `NEEDS_RUNTIME_CHECK`. Proven safe cleanups (for example a carousel `api.off` live-ref) become `FALSE_POSITIVE_RULED_OUT`.
+Static hits start as `NEEDS_RUNTIME_CHECK`. Promote `CONFIRMED_BUG` only when the real Svelte/Kit runtime reproduces the break on the user file (or an AST extract). For `effect-async-no-cancel`, the confirmer mounts, defers `getUserMedia` / `fetch`, unmounts, then resolves and checks for leaked tracks or post-unmount work ([`$effect` teardown](https://svelte.dev/docs/svelte/$effect)). For `kit-async-beforenavigate`, confirm only when the callback calls `cancel` ([`beforeNavigate`](https://svelte.dev/docs/kit/$app-navigation#beforeNavigate)); async callbacks that never cancel are `FALSE_POSITIVE_RULED_OUT`. Failed mounts stay `NEEDS_RUNTIME_CHECK`.
 
 ## Conform a trace
 

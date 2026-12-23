@@ -28,6 +28,41 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function withSilencedConsole<T>(fn: () => Promise<T>): Promise<T> {
+  const log = console.log;
+  const info = console.info;
+  const debug = console.debug;
+  console.log = () => {};
+  console.info = () => {};
+  console.debug = () => {};
+  return fn().finally(() => {
+    console.log = log;
+    console.info = info;
+    console.debug = debug;
+  });
+}
+
+function callbackCallsCancel(fn: AstNode): boolean {
+  let hit = false;
+  walkAst(fn, (node) => {
+    if (hit || node.type !== 'CallExpression') return;
+    const callee = asNode(node.callee);
+    if (!callee) return;
+    if (callee.type === 'Identifier' && callee.name === 'cancel') {
+      hit = true;
+      return;
+    }
+    if (
+      callee.type === 'MemberExpression' &&
+      !callee.computed &&
+      identName(asNode(callee.property)) === 'cancel'
+    ) {
+      hit = true;
+    }
+  });
+  return hit;
+}
+
 function sliceNode(file: ParsedFile, node: AstNode): string {
   return file.source.slice(Math.max(0, node.start - file.astOffset), Math.max(0, node.end - file.astOffset));
 }
@@ -400,60 +435,62 @@ export async function confirmEffectAsync(
 }
 
 async function executeModule(repo: string, file: ParsedFile): Promise<IsolatedResult> {
-  await ensureDom();
-  const svelte = await loadSvelte();
-  const client = (await import(
-    pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'client', 'index.js')).href
-  )) as { effect_root: (fn: () => void) => () => void };
-  try {
-    const href = createCompiler(repo).emit(file.abs);
-    const mod = (await import(href)) as Record<string, unknown>;
-    let invoked = 1;
-    const stop = client.effect_root(() => {
-      for (const value of Object.values(mod)) {
-        if (isClass(value)) {
+  return withSilencedConsole(async () => {
+    await ensureDom();
+    const svelte = await loadSvelte();
+    const client = (await import(
+      pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'client', 'index.js')).href
+    )) as { effect_root: (fn: () => void) => () => void };
+    try {
+      const href = createCompiler(repo).emit(file.abs);
+      const mod = (await import(href)) as Record<string, unknown>;
+      let invoked = 1;
+      const stop = client.effect_root(() => {
+        for (const value of Object.values(mod)) {
+          if (isClass(value)) {
+            try {
+              new value();
+              invoked += 1;
+            } catch (error) {
+              if (isHazardThrow(error)) throw error;
+            }
+            continue;
+          }
+          if (typeof value !== 'function') continue;
           try {
-            new value();
+            const result = (value as () => unknown)();
             invoked += 1;
+            if (typeof result === 'function') (result as () => void)();
           } catch (error) {
             if (isHazardThrow(error)) throw error;
+            try {
+              (value as (arg: EventTarget) => unknown)(new EventTarget());
+              invoked += 1;
+            } catch (retry) {
+              if (isHazardThrow(retry)) throw retry;
+            }
           }
-          continue;
         }
-        if (typeof value !== 'function') continue;
-        try {
-          const result = (value as () => unknown)();
-          invoked += 1;
-          if (typeof result === 'function') (result as () => void)();
-        } catch (error) {
-          if (isHazardThrow(error)) throw error;
+      });
+      svelte.flushSync();
+      await svelte.settled();
+      await new Promise<void>((resolve, reject) => {
+        setTimeout(() => {
           try {
-            (value as (arg: EventTarget) => unknown)(new EventTarget());
-            invoked += 1;
-          } catch (retry) {
-            if (isHazardThrow(retry)) throw retry;
+            svelte.flushSync();
+            resolve();
+          } catch (error) {
+            reject(error);
           }
-        }
-      }
-    });
-    svelte.flushSync();
-    await svelte.settled();
-    await new Promise<void>((resolve, reject) => {
-      setTimeout(() => {
-        try {
-          svelte.flushSync();
-          resolve();
-        } catch (error) {
-          reject(error);
-        }
-      }, 25);
-    });
-    stop();
-    svelte.flushSync();
-    return { ok: true, invoked };
-  } catch (error) {
-    return { ok: false, error: errorMessage(error) };
-  }
+        }, 25);
+      });
+      stop();
+      svelte.flushSync();
+      return { ok: true, invoked };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  });
 }
 
 function isHazardThrow(error: unknown): boolean {
@@ -462,51 +499,53 @@ function isHazardThrow(error: unknown): boolean {
 }
 
 async function mountComponent(repo: string, file: ParsedFile): Promise<IsolatedResult> {
-  await ensureDom();
-  await loadSvelte();
-  const shimHref = writeContextShim();
-  const { mount, unmount, flushSync } = (await import(shimHref)) as {
-    mount: typeof import('svelte').mount;
-    unmount: typeof import('svelte').unmount;
-    flushSync: typeof import('svelte').flushSync;
-  };
-  const target = document.createElement('div');
-  document.body.appendChild(target);
-  try {
-    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
-    const mod = (await import(href)) as { default: unknown };
-    const attempts: Record<string, unknown>[] = [{}, deepProps()];
-    let lastError: unknown;
-    for (const props of attempts) {
-      try {
-        const instance = mount(mod.default as never, {
-          target,
-          props: props as never,
-          context: fallbackContextMap() as never
-        });
-        flushSync();
-        await Promise.resolve();
-        flushSync();
-        unmount(instance);
-        flushSync();
-        target.remove();
-        return { ok: true, invoked: 1 };
-      } catch (error) {
-        lastError = error;
-        const message = errorMessage(error);
-        if (isHazardThrow(error)) {
+  return withSilencedConsole(async () => {
+    await ensureDom();
+    await loadSvelte();
+    const shimHref = writeContextShim();
+    const { mount, unmount, flushSync } = (await import(shimHref)) as {
+      mount: typeof import('svelte').mount;
+      unmount: typeof import('svelte').unmount;
+      flushSync: typeof import('svelte').flushSync;
+    };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
+      const mod = (await import(href)) as { default: unknown };
+      const attempts: Record<string, unknown>[] = [{}, deepProps()];
+      let lastError: unknown;
+      for (const props of attempts) {
+        try {
+          const instance = mount(mod.default as never, {
+            target,
+            props: props as never,
+            context: fallbackContextMap() as never
+          });
+          flushSync();
+          await Promise.resolve();
+          flushSync();
+          unmount(instance);
+          flushSync();
           target.remove();
-          return { ok: false, error: message };
+          return { ok: true, invoked: 1 };
+        } catch (error) {
+          lastError = error;
+          const message = errorMessage(error);
+          if (isHazardThrow(error)) {
+            target.remove();
+            return { ok: false, error: message };
+          }
+          if (!isMissingPropError(message) && props === attempts[attempts.length - 1]) break;
         }
-        if (!isMissingPropError(message) && props === attempts[attempts.length - 1]) break;
       }
+      target.remove();
+      return { ok: false, error: errorMessage(lastError ?? 'mount failed') };
+    } catch (error) {
+      target.remove();
+      return { ok: false, error: errorMessage(error) };
     }
-    target.remove();
-    return { ok: false, error: errorMessage(lastError ?? 'mount failed') };
-  } catch (error) {
-    target.remove();
-    return { ok: false, error: errorMessage(error) };
-  }
+  });
 }
 
 const CONFIRM_TIMEOUT_MS = 10_000;
@@ -1033,7 +1072,7 @@ async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Conf
     to: { url: new URL('https://example.test/next') }
   };
   try {
-    if (!/\bcancel\s*\(/.test(callback)) {
+    if (!callbackCallsCancel(fn)) {
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
         evidence: `runtime: ${file.file} async beforeNavigate never calls cancel(); Kit async-cancel trap does not apply`

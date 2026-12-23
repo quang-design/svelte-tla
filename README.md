@@ -7,18 +7,20 @@ Two audiences (see [docs/reframe.md](docs/reframe.md)):
 1. **App / library authors** — `svelte-tla verify --repo .` against the released pin.
 2. **Svelte / Kit core maintainers** — `svelte-tla conformance --svelte-path <packages/svelte>` as a regression oracle against an unreleased local checkout.
 
-Agent docs: [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), [skills/svelte-tla/SKILL.md](skills/svelte-tla/SKILL.md).
+Agent docs: [llms.txt](llms.txt) ([llmstxt.org](https://llmstxt.org/)), [AGENTS.md](AGENTS.md) ([agents.md](https://agents.md/)), [skills/svelte-tla/SKILL.md](skills/svelte-tla/SKILL.md) ([Agent Skills](https://agentskills.io/specification)).
 
-Tell your agent (app author):
-
-```
-Read skills/svelte-tla/SKILL.md and run svelte-tla verify --repo .
-```
-
-Tell your agent (core maintainer):
+### Agent prompt (app / library)
 
 ```
-Read skills/svelte-tla/SKILL.md and run svelte-tla conformance --svelte-path <packages/svelte>.
+Read skills/svelte-tla/SKILL.md. Run: svelte-tla verify --repo .
+Treat only CONFIRMED_BUG as a real bug. Paste file:line, hazard, evidence, and the control that clears it.
+```
+
+### Agent prompt (Svelte / Kit core)
+
+```
+Read skills/svelte-tla/SKILL.md. Run: svelte-tla conformance --svelte-path <packages/svelte>
+On exit 1, paste the counterexample (family, seed, observations) before changing models or the runtime.
 ```
 
 ## Install
