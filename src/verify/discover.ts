@@ -17,6 +17,7 @@ export type ParsedFile = {
   lineOffset: number;
   astOffset: number;
   programs: AstNode[];
+  template?: AstNode;
 };
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.svelte-kit', 'coverage', '.cache']);
@@ -78,12 +79,15 @@ function programsFromAst(ast: { instance?: { content?: unknown } | null; module?
   return programs;
 }
 
-function parseComponent(source: string, filename: string): AstNode[] {
+function parseComponent(source: string, filename: string): { programs: AstNode[]; template?: AstNode } {
   const ast = parse(source, { modern: true, filename }) as {
     instance?: { content?: unknown } | null;
     module?: { content?: unknown } | null;
+    fragment?: unknown;
   };
-  return programsFromAst(ast);
+  const out: { programs: AstNode[]; template?: AstNode } = { programs: programsFromAst(ast) };
+  if (isNode(ast.fragment)) out.template = ast.fragment;
+  return out;
 }
 
 function wrapModule(source: string, filename: string): { wrapped: string; lineOffset: number; astOffset: number } {
@@ -96,10 +100,14 @@ export function isKitRouteFile(path: string): boolean {
   return KIT_FILE.test(path.replaceAll('\\', '/'));
 }
 
-function parseSource(abs: string, source: string): { programs: AstNode[]; lineOffset: number; astOffset: number } | undefined {
+function parseSource(
+  abs: string,
+  source: string
+): { programs: AstNode[]; lineOffset: number; astOffset: number; template?: AstNode } | undefined {
   try {
     if (abs.endsWith('.svelte')) {
-      return { programs: parseComponent(source, abs), lineOffset: 0, astOffset: 0 };
+      const parsed = parseComponent(source, abs);
+      return { programs: parsed.programs, lineOffset: 0, astOffset: 0, ...(parsed.template ? { template: parsed.template } : {}) };
     }
     if (!SCRIPT_EXT.test(abs)) return undefined;
     if (
@@ -111,7 +119,8 @@ function parseSource(abs: string, source: string): { programs: AstNode[]; lineOf
       return undefined;
     }
     const { wrapped, lineOffset, astOffset } = wrapModule(source, abs);
-    return { programs: parseComponent(wrapped, abs), lineOffset, astOffset };
+    const parsed = parseComponent(wrapped, abs);
+    return { programs: parsed.programs, lineOffset, astOffset };
   } catch {
     return undefined;
   }
@@ -137,7 +146,8 @@ export function discoverRepo(root: string): ParsedFile[] {
         source,
         lineOffset: parsed.lineOffset,
         astOffset: parsed.astOffset,
-        programs: parsed.programs
+        programs: parsed.programs,
+        ...(parsed.template ? { template: parsed.template } : {})
       });
     } catch {
       continue;

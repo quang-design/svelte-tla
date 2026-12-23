@@ -425,21 +425,60 @@ function effectCallee(node: AstNode): boolean {
   return name === '$effect' || name === '$effect.pre';
 }
 
-function hasAsyncWork(fn: AstNode): boolean {
+function hasPromiseAsync(fn: AstNode): boolean {
   let found = Boolean(fn.async);
   walkAst(fn, (node) => {
     if (node.type === 'AwaitExpression') found = true;
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
-      if (name === 'fetch' || name === 'Promise' || name?.endsWith('.then') || name === 'then') found = true;
+      if (name === 'fetch' || name === 'Promise' || name === 'then' || name?.endsWith('.then') || name?.endsWith('.getUserMedia')) {
+        found = true;
+      }
     }
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'then') found = true;
+    if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'getUserMedia') found = true;
     if (node.type === 'NewExpression' && identName(asNode(node.callee)) === 'Promise') found = true;
   });
   return found;
 }
 
-function hasCancelGuard(fn: AstNode): boolean {
+function hasTimerAsync(fn: AstNode): boolean {
+  let found = false;
+  walkAst(fn, (node) => {
+    if (node.type !== 'CallExpression') return;
+    const name = calleeName(asNode(node.callee));
+    if (name === 'setTimeout' || name === 'setInterval' || name === 'requestAnimationFrame' || name === 'queueMicrotask') {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function hasAsyncWork(fn: AstNode): boolean {
+  return hasPromiseAsync(fn) || hasTimerAsync(fn);
+}
+
+function callsTimerCancel(node: AstNode): boolean {
+  let found = false;
+  walkAst(node, (part) => {
+    if (part.type !== 'CallExpression') return;
+    const name = calleeName(asNode(part.callee));
+    if (
+      name === 'clearTimeout' ||
+      name === 'clearInterval' ||
+      name === 'cancelAnimationFrame' ||
+      name === 'disconnect' ||
+      name?.endsWith('.disconnect') ||
+      name === 'removeEventListener' ||
+      name?.endsWith('.removeEventListener')
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function hasCancelGuard(fn: AstNode, program?: AstNode): boolean {
   const locals = localsDeclaredIn(fn);
   let found = false;
   walkAst(fn, (node) => {
@@ -458,7 +497,61 @@ function hasCancelGuard(fn: AstNode): boolean {
     }
     if (node.type === 'MemberExpression' && identName(asNode(node.property)) === 'aborted') found = true;
   });
-  return found;
+  if (found) return true;
+  if (hasPromiseAsync(fn)) return false;
+  if (!hasTimerAsync(fn)) return false;
+  const cleanups = cleanupFunctions(fn, program ?? fn);
+  return cleanups.some((cleanup) => callsTimerCancel(cleanup));
+}
+
+function functionNamedInPrograms(file: ParsedFile, name: string): AstNode | undefined {
+  for (const program of file.programs) {
+    let found: AstNode | undefined;
+    walkAst(program, (node) => {
+      if (found) return;
+      if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) {
+        found = node;
+        return;
+      }
+      if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+        const init = asNode(node.init);
+        if (init && FUNCTION_TYPES.has(init.type)) found = init;
+      }
+    });
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function attachmentBody(file: ParsedFile, expr: AstNode | undefined): AstNode | undefined {
+  if (!expr) return undefined;
+  if (expr.type === 'ArrowFunctionExpression' || expr.type === 'FunctionExpression') return expr;
+  if (expr.type === 'Identifier') {
+    const name = identName(expr);
+    return name ? functionNamedInPrograms(file, name) : undefined;
+  }
+  if (expr.type === 'LogicalExpression' || expr.type === 'ConditionalExpression') {
+    return (
+      attachmentBody(file, asNode(expr.right) ?? asNode(expr.consequent)) ??
+      attachmentBody(file, asNode(expr.alternate))
+    );
+  }
+  if (expr.type === 'CallExpression') {
+    const callee = asNode(expr.callee);
+    const factoryName = calleeName(callee);
+    if (!factoryName) return undefined;
+    const factory = functionNamedInPrograms(file, factoryName);
+    if (!factory) return undefined;
+    for (const value of collectReturns(factory)) {
+      if (FUNCTION_TYPES.has(value.type)) return value;
+      if (value.type === 'Identifier') {
+        const named = identName(value);
+        const resolved = named ? functionNamedInPrograms(file, named) : undefined;
+        if (resolved) return resolved;
+      }
+    }
+  }
+  return undefined;
 }
 
 function cleanupFunctions(fn: AstNode, program: AstNode): AstNode[] {
@@ -769,6 +862,27 @@ function detectEffectAsync(file: ParsedFile): HazardFinding[] {
       );
     });
   }
+  return findings;
+}
+
+function detectAttachAsync(file: ParsedFile): HazardFinding[] {
+  if (!file.template) return [];
+  const findings: HazardFinding[] = [];
+  walkAst(file.template, (node) => {
+    if (node.type !== 'AttachTag') return;
+    const expr = asNode(node.expression);
+    const body = attachmentBody(file, expr);
+    if (!body || !hasAsyncWork(body) || hasCancelGuard(body)) return;
+    findings.push(
+      finding(
+        file,
+        expr ?? node,
+        'attach-async-no-cancel',
+        'svelte/src/internal/client/dom/elements/attachments.js:28',
+        '{@attach} starts async work without a cancel, clear, or disconnect guard on teardown'
+      )
+    );
+  });
   return findings;
 }
 
@@ -1204,6 +1318,11 @@ export const DETECTORS: Detector[] = [
   { hazard: 'async-onmount-cleanup', contract: 'svelte/src/index-client.js:101', detect: detectAsyncOnMount },
   { hazard: 'effect-cycle', contract: 'effect', detect: detectEffectCycle },
   { hazard: 'effect-async-no-cancel', contract: 'effect', detect: detectEffectAsync },
+  {
+    hazard: 'attach-async-no-cancel',
+    contract: 'svelte/src/internal/client/dom/elements/attachments.js:28',
+    detect: detectAttachAsync
+  },
   { hazard: 'effect-cleanup-stale-ref', contract: 'effect', detect: detectCleanupStaleRef },
   { hazard: 'create-subscriber-lifecycle', contract: 'create-subscriber', detect: detectCreateSubscriber },
   { hazard: 'derived-side-effect', contract: 'svelte/src/internal/client/reactivity/sources.js:149', detect: detectDerivedSideEffect },

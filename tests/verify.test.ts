@@ -207,6 +207,96 @@ describe('verifyRepo', () => {
     expect(ofHazard(findings, 'effect-async-no-cancel')).toHaveLength(0);
   });
 
+  it('flags {@attach} async work without a cancel guard', async () => {
+    const root = fixture({
+      'src/LeakyAttach.svelte': `<script>
+  function paint(node) {
+    fetch('/frame').then(() => {
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict === 'CONFIRMED_BUG' || hits[0]?.verdict === 'NEEDS_RUNTIME_CHECK').toBe(true);
+  });
+
+  it('confirms {@attach} fetch leak that mutates after unmount', async () => {
+    const root = fixture({
+      'src/LeakyAttachFetch.svelte': `<script>
+  let { onStreamReady } = \$props();
+  function paint(_node) {
+    fetch('/frame').then(() => {
+      onStreamReady?.({ getTracks: () => [] });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('rules out {@attach} async work that cancels on teardown', async () => {
+    const root = fixture({
+      'src/SafeAttach.svelte': `<script>
+  function paint(node) {
+    let cancelled = false;
+    fetch('/frame').then(() => {
+      if (!cancelled) node.textContent = 'ok';
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('rules out {@attach} that clears timers on teardown', async () => {
+    const root = fixture({
+      'src/TimerAttach.svelte': `<script>
+  function tick(node) {
+    const id = setTimeout(() => {
+      node.textContent = 'tick';
+    }, 0);
+    return () => clearTimeout(id);
+  }
+</script>
+<div {@attach tick}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'attach-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('confirms {@attach} timer leak after unmount', async () => {
+    const root = fixture({
+      'src/TimerLeak.svelte': `<script>
+  function tick(node) {
+    setTimeout(() => {
+      node.textContent = 'late';
+    }, 0);
+    return () => {};
+  }
+</script>
+<div {@attach tick}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'attach-async-no-cancel');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('does not confirm a carousel-like live-ref cleanup', async () => {
     const root = fixture({
       'src/Carousel.svelte': `<script>

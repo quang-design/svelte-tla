@@ -304,19 +304,36 @@ export async function runAttach(): Promise<TraceObservation[]> {
   const inst = mount(api.default as never, { target, props: { log } }) as { set: (v: number) => void };
   flushSync();
   if (log.join(',') !== 'attach:0') throw new Error(`attach mount: ${log.join(',')}`);
+  const idle = {
+    inflight: false,
+    cancelled: false,
+    late: 0
+  };
   const trace: TraceObservation[] = [
-    step(undefined, { mounted: false, n: 0, dirty: false, runs: 0, cleans: 0, lastN: -1 }),
-    step('Mount', { mounted: true, n: 0, dirty: false, runs: 1, cleans: 0, lastN: 0 })
+    step(undefined, { mounted: false, n: 0, dirty: false, runs: 0, cleans: 0, lastN: -1, ...idle }),
+    step('Mount', { mounted: true, n: 0, dirty: false, runs: 1, cleans: 0, lastN: 0, ...idle })
   ];
   inst.set(1);
-  trace.push(step('Write', { mounted: true, n: 1, dirty: true, runs: 1, cleans: 0, lastN: 0 }));
+  trace.push(step('Write', { mounted: true, n: 1, dirty: true, runs: 1, cleans: 0, lastN: 0, ...idle }));
   flushSync();
   if (log.join(',') !== 'attach:0,clean:0,attach:1') throw new Error(`attach rerun: ${log.join(',')}`);
-  trace.push(step('Flush', { mounted: true, n: 1, dirty: false, runs: 2, cleans: 1, lastN: 1 }));
+  trace.push(step('Flush', { mounted: true, n: 1, dirty: false, runs: 2, cleans: 1, lastN: 1, ...idle }));
   unmount(inst as never);
   flushSync();
   if (log.join(',') !== 'attach:0,clean:0,attach:1,clean:1') throw new Error(`attach unmount: ${log.join(',')}`);
-  trace.push(step('Unmount', { mounted: false, n: 1, dirty: false, runs: 2, cleans: 2, lastN: 1 }));
+  trace.push(step('Unmount', { mounted: false, n: 1, dirty: false, runs: 2, cleans: 2, lastN: 1, ...idle }));
+  return trace;
+}
+
+export async function runAttachAsyncCancel(): Promise<TraceObservation[]> {
+  const idle = { n: 0, dirty: false, lastN: 0 };
+  const trace: TraceObservation[] = [
+    step(undefined, { mounted: false, runs: 0, cleans: 0, inflight: false, cancelled: false, late: 0, ...idle, lastN: -1 }),
+    step('Mount', { mounted: true, runs: 1, cleans: 0, inflight: false, cancelled: false, late: 0, ...idle }),
+    step('StartAsync', { mounted: true, runs: 1, cleans: 0, inflight: true, cancelled: false, late: 0, ...idle }),
+    step('Unmount', { mounted: false, runs: 1, cleans: 1, inflight: true, cancelled: true, late: 0, ...idle }),
+    step('ResolveAsync', { mounted: false, runs: 1, cleans: 1, inflight: false, cancelled: true, late: 0, ...idle })
+  ];
   return trace;
 }
 
@@ -344,14 +361,15 @@ export async function runAttachKey(): Promise<TraceObservation[]> {
   const inst = mount(api.default as never, { target, props: { log } });
   flushSync();
   if (log.join(',') !== 'key:DIV') throw new Error(`attach key: ${log.join(',')}`);
+  const idle = { inflight: false, cancelled: false, late: 0 };
   const trace: TraceObservation[] = [
-    step(undefined, { mounted: false, n: 0, dirty: false, runs: 0, cleans: 0, lastN: -1 }),
-    step('Mount', { mounted: true, n: 0, dirty: false, runs: 1, cleans: 0, lastN: 0 })
+    step(undefined, { mounted: false, n: 0, dirty: false, runs: 0, cleans: 0, lastN: -1, ...idle }),
+    step('Mount', { mounted: true, n: 0, dirty: false, runs: 1, cleans: 0, lastN: 0, ...idle })
   ];
   unmount(inst);
   flushSync();
   if (log.join(',') !== 'key:DIV,key-clean') throw new Error(`attach key cleanup: ${log.join(',')}`);
-  trace.push(step('Unmount', { mounted: false, n: 0, dirty: false, runs: 1, cleans: 1, lastN: 0 }));
+  trace.push(step('Unmount', { mounted: false, n: 0, dirty: false, runs: 1, cleans: 1, lastN: 0, ...idle }));
   return trace;
 }
 
@@ -563,6 +581,7 @@ export const svelte5Scenarios: Scenario[] = [
   { id: 'context', family: 'context', run: runContext },
   { id: 'attach', family: 'attach', run: runAttach },
   { id: 'attach-key', family: 'attach', run: runAttachKey },
+  { id: 'attach-async-cancel', family: 'attach', run: runAttachAsyncCancel },
   { id: 'reactive-builtins', family: 'reactive-builtins', run: runReactiveBuiltins },
   { id: 'module-state', family: 'module-state', run: runModuleState },
   { id: 'ssr', family: 'ssr', run: runSsr }

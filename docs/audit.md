@@ -1,4 +1,6 @@
-# Public verify audit (0.6.0)
+# Public verify audit (0.7.0)
+
+`attach-async-no-cancel` (0.7.0) flags `{@attach}` bodies that start async work without cancel/clear/disconnect on teardown ([`{@attach}`](https://svelte.dev/docs/svelte/@attach)).
 
 Pinned runtimes: `svelte@5.59.2`, `@sveltejs/kit@2.70.4`.
 

@@ -379,11 +379,14 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
   let runs = 0;
   let cleans = 0;
   let lastN = -1;
+  let inflight = false;
+  let cancelled = false;
+  let late = 0;
   let instance: { set: (v: number) => void } | undefined;
-  const snap = (): Snap => ({ mounted, n, dirty, runs, cleans, lastN });
+  const snap = (): Snap => ({ mounted, n, dirty, runs, cleans, lastN, inflight, cancelled, late });
   const trace: TraceObservation[] = [step(undefined, snap())];
   for (let i = 0; i < steps; i += 1) {
-    const op = pick(rand, ['Mount', 'Write', 'Flush', 'Unmount'] as const);
+    const op = pick(rand, ['Mount', 'Write', 'Flush', 'Unmount', 'StartAsync', 'ResolveAsync'] as const);
     if (op === 'Mount' && !mounted && runs < 2) {
       const log: string[] = [];
       const target = document.createElement('div');
@@ -394,18 +397,25 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
       dirty = false;
       runs += 1;
       lastN = n;
+      inflight = false;
+      cancelled = false;
       trace.push(step('Mount', snap()));
     } else if (op === 'Write' && mounted) {
       n = 1 - n;
       instance!.set(n);
       dirty = true;
       trace.push(step('Write', snap()));
+    } else if (op === 'StartAsync' && mounted && !inflight) {
+      inflight = true;
+      cancelled = false;
+      trace.push(step('StartAsync', snap()));
     } else if (op === 'Flush' && mounted && dirty && runs < 2) {
       flushSync();
       dirty = false;
       runs += 1;
       cleans += 1;
       lastN = n;
+      if (inflight) cancelled = true;
       trace.push(step('Flush', snap()));
     } else if (op === 'Unmount' && mounted) {
       unmount(instance as never);
@@ -413,7 +423,12 @@ export async function fuzzAttach(seed: number, steps: number): Promise<TraceObse
       mounted = false;
       dirty = false;
       cleans += 1;
+      if (inflight) cancelled = true;
       trace.push(step('Unmount', snap()));
+    } else if (op === 'ResolveAsync' && inflight) {
+      inflight = false;
+      if (!mounted && !cancelled) late += 1;
+      trace.push(step('ResolveAsync', snap()));
     }
   }
   if (mounted) unmount(instance as never);

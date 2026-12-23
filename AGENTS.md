@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in svelte-tla 0.6.0.
+Instructions for coding agents in svelte-tla 0.7.0.
 
 ## Runtime
 
@@ -22,16 +22,21 @@ bun run ci
 ## Commands
 
 ```sh
-bun --conditions=browser src/cli.ts verify --repo .
+bun --conditions=browser src/cli.ts verify --repo . --json
 bun --conditions=browser src/cli.ts conformance
 bun --conditions=browser src/cli.ts conformance --svelte-path ../svelte/packages/svelte
 bun src/cli.ts skill
 bun src/cli.ts --skill-path
 ```
 
+## Exhaustive audit (apps under test)
+
+1. **Layer 1:** `svelte-tla verify --repo . --json` — modeled Svelte 5 / Kit / `{@attach}` hazards with runtime confirmation. Report only `CONFIRMED_BUG`.
+2. **Layer 2:** Inventory every stateful surface; model intended product invariants with [tla-ts](https://github.com/aidenybai/tla-ts) (`bun x tla <model>.tla.ts -noTE`). Hardest flows first. No tautological invariants. Trace counterexamples to source, reproduce with a clean control, classify lifecycle vs app race, note `verify` detector gaps. Record modeled and skipped flows.
+
 ## Architecture
 
-- `src/verify/` — discovery, AST hazards, runtime confirmation, report
+- `src/verify/` — discovery (scripts + template `{@attach}`), AST hazards, runtime confirmation, report
 - `src/harness/` — compile, mount, fuzz, Kit/Svelte probes
 - `models/` — 19 TLA+ families, `.cfg` bounds, mutants
 - `src/cli.ts` — CLI boundary (flag validation, exit codes)

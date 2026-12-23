@@ -309,10 +309,47 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
+function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): () => void {
+  const originalTimeout = globalThis.setTimeout.bind(globalThis);
+  const originalInterval = globalThis.setInterval.bind(globalThis);
+  const originalRaf =
+    typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
+  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+    return originalTimeout(() => {
+      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+      if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
+    }, timeout);
+  }) as unknown as typeof setTimeout;
+  globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+    return originalInterval(() => {
+      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+      if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
+    }, timeout);
+  }) as unknown as typeof setInterval;
+  if (originalRaf) {
+    globalThis.requestAnimationFrame = ((handler: FrameRequestCallback) => {
+      counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+      return originalRaf((time) => {
+        if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+        handler(time);
+      });
+    }) as typeof requestAnimationFrame;
+  }
+  return () => {
+    globalThis.setTimeout = originalTimeout as typeof setTimeout;
+    globalThis.setInterval = originalInterval as typeof setInterval;
+    if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+  };
+}
+
 async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount: boolean): Promise<AsyncPass> {
   const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
   const counts: Record<string, number> = {};
   const unmounted = { value: false };
+  const wantsTimers = /\b(?:setTimeout|setInterval|requestAnimationFrame)\s*\(/.test(file.source);
+  const restoreTimers = wantsTimers ? installTimerIntercepts(unmounted, counts) : () => {};
   await loadSvelte();
   const shimHref = writeContextShim();
   const { mount, unmount, flushSync } = (await import(shimHref)) as {
@@ -361,7 +398,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     return {
       ok: true,
       gumCalls: intercepts.gumCalls,
-      fetchCalls: intercepts.fetchCalls,
+      fetchCalls: intercepts.fetchCalls + (counts.timerCalls ?? 0),
       stopCalls: intercepts.stopCalls,
       streamDelivered: intercepts.streamDelivered,
       fetchDelivered: intercepts.fetchDelivered,
@@ -374,6 +411,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   } finally {
     target.remove();
     intercepts.restore();
+    restoreTimers();
   }
 }
 
@@ -416,10 +454,11 @@ export async function confirmEffectAsync(
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
+  const label = finding.hazard === 'attach-async-no-cancel' ? '{@attach}' : '$effect';
   if (tracksLeaked || callbackRan || mutated) {
     return {
       verdict: 'CONFIRMED_BUG',
-      evidence: `runtime: ${file.file}:${finding.line} async $effect continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, controlStopCalls=${control.stopCalls})`
+      evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, controlStopCalls=${control.stopCalls})`
     };
   }
   if (experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1) {
@@ -1207,7 +1246,7 @@ async function confirmOne(
       }
     );
   }
-  if (finding.hazard === 'effect-async-no-cancel') {
+  if (finding.hazard === 'effect-async-no-cancel' || finding.hazard === 'attach-async-no-cancel') {
     return confirmEffectAsync(repo, file, finding);
   }
   if (finding.hazard === 'effect-cleanup-stale-ref') {

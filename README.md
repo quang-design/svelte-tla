@@ -9,11 +9,12 @@ Two audiences (see [docs/reframe.md](docs/reframe.md)):
 
 Agent docs: [llms.txt](llms.txt) ([llmstxt.org](https://llmstxt.org/)), [AGENTS.md](AGENTS.md) ([agents.md](https://agents.md/)), [skills/svelte-tla/SKILL.md](skills/svelte-tla/SKILL.md) ([Agent Skills](https://agentskills.io/specification)).
 
-### Agent prompt (app / library)
+### Agent prompt (app / library — exhaustive)
 
 ```
-Read skills/svelte-tla/SKILL.md. Run: svelte-tla verify --repo .
-Treat only CONFIRMED_BUG as a real bug. Paste file:line, hazard, evidence, and the control that clears it.
+Read skills/svelte-tla/SKILL.md.
+Layer 1: svelte-tla verify --repo . --json. Treat only CONFIRMED_BUG as a real Svelte/Kit lifecycle bug.
+Layer 2: inventory every stateful surface; model intended product invariants with tla-ts (bun x tla <model>.tla.ts -noTE; no tautologies). Hardest flows first. Trace counterexamples to source, discard models, reproduce survivors with a clean control. Classify lifecycle vs app race; note verify detector gaps. Record every flow modeled or skipped with justification.
 ```
 
 ### Agent prompt (Svelte / Kit core)
@@ -25,16 +26,16 @@ On exit 1, paste the counterexample (family, seed, observations) before changing
 
 ## Install
 
-This checkout documents `0.6.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
+This checkout documents `0.7.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Not published to npm yet; install from this GitHub repo or a packed tarball.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.6.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.7.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.6.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.7.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
@@ -82,7 +83,7 @@ Verdicts: `CONFIRMED_BUG` (runtime-proven only), `NEEDS_RUNTIME_CHECK`, `FALSE_P
 
 19 model families: six core reactivity families, eight additional Svelte 5 families (`state-raw`, `props`, `on-destroy`, `context`, `attach`, `reactive-builtins`, `module-state`, `ssr`), and five SvelteKit families (`kit-load`, `kit-ssr-isolation`, `kit-navigate`, `kit-forms`, `kit-control-flow`).
 
-Out of scope: async runes / experimental Async Svelte, attachments beyond `{@attach}` lifecycle, transitions, Remote Functions, and full Kit adapter hosting.
+Out of scope: async runes / experimental Async Svelte, transitions, Remote Functions, and full Kit adapter hosting.
 
 ## Develop
 

@@ -13,7 +13,7 @@ Checked at `MaxN=1`, `MaxRuns=2`.
 - `svelte/src/internal/client/index.js:1` `createAttachmentKey` as `attachment`
 - Docs: https://svelte.dev/docs/svelte/@attach and https://svelte.dev/docs/svelte/svelte-attachments
 
-An attachment runs when the element mounts. A reactive read inside the attachment reruns it after cleanup. Unmount runs the last cleanup. `createAttachmentKey` uses the same attach path when the key is spread onto an element.
+An attachment runs when the element mounts (inside an effect). A reactive read inside the attachment reruns it after cleanup. Unmount runs the last cleanup. Async work (`fetch`, timers, animation frames, promises) started in the attachment must cancel or gate on that cleanup; otherwise a late continuation can run after teardown (`NoLateAfterDestroy`).
 
 ## Implied, pruned from `.cfg`
 
@@ -21,4 +21,4 @@ An attachment runs when the element mounts. A reactive read inside the attachmen
 
 ## Invariants
 
-TypeOK, CleanSeesN, LiveCleans, DestroyCleans.
+TypeOK, CleanSeesN, LiveCleans, DestroyCleans, NoLateAfterDestroy, UnmountCancelsInflight.

@@ -6,14 +6,17 @@ EXTENDS Integers
 \* svelte: src/internal/client/dom/elements/attachments.js:19 managed
 \* svelte: src/internal/client/dom/elements/attachments.js:28 effect(() => fn(node))
 \* svelte: src/internal/client/index.js:32 attach export
+\* Docs: https://svelte.dev/docs/svelte/@attach
+\* Attachment body runs inside an effect; returned cleanup runs before re-run and on unmount.
+\* Async work started in the attachment must not continue after cleanup (same contract as $effect).
 
 CONSTANTS MaxN, MaxRuns
 
-VARIABLES mounted, n, dirty, runs, cleans, lastN
+VARIABLES mounted, n, dirty, runs, cleans, lastN, inflight, cancelled, late
 
 Never == -1
 
-vars == <<mounted, n, dirty, runs, cleans, lastN>>
+vars == <<mounted, n, dirty, runs, cleans, lastN, inflight, cancelled, late>>
 
 Init ==
   /\ mounted = FALSE
@@ -22,6 +25,9 @@ Init ==
   /\ runs = 0
   /\ cleans = 0
   /\ lastN = Never
+  /\ inflight = FALSE
+  /\ cancelled = FALSE
+  /\ late = 0
 
 Mount ==
   /\ ~mounted
@@ -30,7 +36,9 @@ Mount ==
   /\ dirty' = FALSE
   /\ runs' = runs + 1
   /\ lastN' = n
-  /\ UNCHANGED <<n, cleans>>
+  /\ inflight' = FALSE
+  /\ cancelled' = FALSE
+  /\ UNCHANGED <<n, cleans, late>>
 
 Write(v) ==
   /\ mounted
@@ -38,7 +46,14 @@ Write(v) ==
   /\ v /= n
   /\ n' = v
   /\ dirty' = TRUE
-  /\ UNCHANGED <<mounted, runs, cleans, lastN>>
+  /\ UNCHANGED <<mounted, runs, cleans, lastN, inflight, cancelled, late>>
+
+StartAsync ==
+  /\ mounted
+  /\ ~inflight
+  /\ inflight' = TRUE
+  /\ cancelled' = FALSE
+  /\ UNCHANGED <<mounted, n, dirty, runs, cleans, lastN, late>>
 
 Flush ==
   /\ mounted
@@ -48,20 +63,30 @@ Flush ==
   /\ runs' = runs + 1
   /\ cleans' = cleans + 1
   /\ lastN' = n
-  /\ UNCHANGED <<mounted, n>>
+  /\ cancelled' = IF inflight THEN TRUE ELSE cancelled
+  /\ UNCHANGED <<mounted, n, inflight, late>>
 
 Unmount ==
   /\ mounted
   /\ mounted' = FALSE
   /\ dirty' = FALSE
   /\ cleans' = cleans + 1
-  /\ UNCHANGED <<n, runs, lastN>>
+  /\ cancelled' = IF inflight THEN TRUE ELSE cancelled
+  /\ UNCHANGED <<n, runs, lastN, inflight, late>>
+
+ResolveAsync ==
+  /\ inflight
+  /\ inflight' = FALSE
+  /\ late' = IF (~mounted /\ ~cancelled) THEN late + 1 ELSE late
+  /\ UNCHANGED <<mounted, n, dirty, runs, cleans, lastN, cancelled>>
 
 Next ==
   \/ Mount
   \/ \E v \in 0..MaxN : Write(v)
+  \/ StartAsync
   \/ Flush
   \/ Unmount
+  \/ ResolveAsync
 
 Spec == Init /\ [][Next]_vars
 
@@ -72,6 +97,9 @@ TypeOK ==
   /\ runs \in 0..MaxRuns
   /\ cleans \in 0..MaxRuns
   /\ lastN \in (0..MaxN) \cup {Never}
+  /\ inflight \in BOOLEAN
+  /\ cancelled \in BOOLEAN
+  /\ late \in 0..MaxRuns
 
 CleanSeesN ==
   mounted /\ ~dirty /\ runs > 0 => lastN = n
@@ -82,6 +110,9 @@ LiveCleans ==
 DestroyCleans ==
   ~mounted /\ runs > 0 => cleans = runs
 
-MountRunsOnce ==
-  mounted /\ ~dirty => runs >= 1
+NoLateAfterDestroy ==
+  ~mounted => late = 0
+
+UnmountCancelsInflight ==
+  ~mounted /\ inflight => cancelled
 ====

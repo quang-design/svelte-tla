@@ -6,8 +6,8 @@
   },
   {
     "invariant": "CleanSeesN",
-    "find": "/\\ lastN' = n\n  /\\ UNCHANGED <<mounted, n>>",
-    "replace": "/\\ lastN' = 0\n  /\\ UNCHANGED <<mounted, n>>"
+    "find": "/\\ lastN' = n\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>",
+    "replace": "/\\ lastN' = 0\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<mounted, n, inflight, late>>"
   },
   {
     "invariant": "LiveCleans",
@@ -16,7 +16,17 @@
   },
   {
     "invariant": "DestroyCleans",
-    "find": "/\\ cleans' = cleans + 1\n  /\\ UNCHANGED <<n, runs, lastN>>",
-    "replace": "/\\ cleans' = cleans\n  /\\ UNCHANGED <<n, runs, lastN>>"
+    "find": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
+    "replace": "/\\ cleans' = cleans\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
+  },
+  {
+    "invariant": "NoLateAfterDestroy",
+    "find": "/\\ late' = IF (~mounted /\\ ~cancelled) THEN late + 1 ELSE late",
+    "replace": "/\\ late' = IF ~mounted THEN late + 1 ELSE late"
+  },
+  {
+    "invariant": "UnmountCancelsInflight",
+    "find": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = IF inflight THEN TRUE ELSE cancelled\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>",
+    "replace": "/\\ cleans' = cleans + 1\n  /\\ cancelled' = FALSE\n  /\\ UNCHANGED <<n, runs, lastN, inflight, late>>"
   }
 ]

@@ -39,6 +39,7 @@ export type HazardKind =
   | 'async-onmount-cleanup'
   | 'effect-cycle'
   | 'effect-async-no-cancel'
+  | 'attach-async-no-cancel'
   | 'effect-cleanup-stale-ref'
   | 'create-subscriber-lifecycle'
   | 'derived-side-effect'

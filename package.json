@@ -1,6 +1,6 @@
 {
   "name": "svelte-tla",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Bounded TLA+ models and AST verify for Svelte 5 and SvelteKit",
   "type": "module",
   "license": "MIT",

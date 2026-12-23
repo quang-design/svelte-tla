@@ -82,7 +82,7 @@ const SUMMARIES: Record<string, string> = {
   props: '$props flow down. $bindable writes flow back. A plain prop write stays local until the parent writes.',
   'on-destroy': 'onDestroy runs on unmount after the onMount cleanup.',
   context: 'setContext is visible to descendants. A child setContext overrides the parent for that child.',
-  attach: '{@attach} runs on mount, reruns after cleanup when deps change, and cleans up on unmount.',
+  attach: '{@attach} runs inside an effect on mount, reruns after cleanup when deps change, cleans up on unmount, and must cancel async work started in the attachment.',
   'reactive-builtins': 'SvelteMap, SvelteSet, SvelteURL, and SvelteDate mutations retrigger readers.',
   'module-state': 'compileModule makes module $state and class field $state reactive across readers.',
   ssr: 'render() skips $effect and onMount. onDestroy runs. Module $state leaks across renders.',
