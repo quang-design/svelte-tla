@@ -1733,4 +1733,115 @@ export function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'form-half-apply')).toHaveLength(0);
   });
+
+  it('still flags a form when an unrelated catch restores cells after helper writes', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    const reset = () => {
+      first = 0;
+      second = 0;
+    };
+    void reset;
+    try {
+      console.log('prep');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    await fetch('/save');
+    first = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      return;
+    }
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('still flags a then load that returns on match and writes on mismatch', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export function load() {
+  const mine = ++seq;
+  return fetch('/x').then((data) => {
+    if (mine === seq) return cached;
+    cached = data;
+    return cached;
+  });
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('does not treat a later shadowed write as an unguarded cache write', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export async function load() {
+  const mine = ++seq;
+  const data = await fetch('/x');
+  if (mine === seq) cached = data;
+  {
+    let cached = 0;
+    cached = 1;
+    void cached;
+  }
+  return 1;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not flag a named then handler that returns on token mismatch', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+
+export function load() {
+  const mine = ++seq;
+  function apply(data) {
+    if (mine !== seq) return cached;
+    cached = data;
+    return cached;
+  }
+  return fetch('/x').then(apply);
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('still flags a load that reads the module cache as a for-of iterable', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached = [1];
+
+export function load() {
+  for (const cached of cached) {
+    void cached;
+  }
+  return {};
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });

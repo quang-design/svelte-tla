@@ -1050,13 +1050,6 @@ function scopeBindings(node: AstNode): string[] {
     for (const param of params) names.push(...patternNames(asNode(param)));
   }
   if (node.type === 'CatchClause') names.push(...patternNames(asNode(node.param)));
-  if (node.type === 'ForOfStatement' || node.type === 'ForInStatement' || node.type === 'ForStatement') {
-    const left = asNode(node.type === 'ForStatement' ? node.init : node.left);
-    if (left?.type === 'VariableDeclaration') {
-      const declarations = Array.isArray(left.declarations) ? left.declarations : [];
-      for (const entry of declarations) names.push(...patternNames(asNode(asNode(entry)?.id)));
-    }
-  }
   if (node.type === 'BlockStatement' || node.type === 'Program') {
     const body = Array.isArray(node.body) ? node.body : [];
     for (const stmt of body) {
@@ -1085,12 +1078,71 @@ function shadowed(scopes: Set<string>[], name: string): boolean {
   return scopes.some((scope) => scope.has(name));
 }
 
+function loopBindings(node: AstNode): string[] {
+  if (node.type !== 'ForOfStatement' && node.type !== 'ForInStatement' && node.type !== 'ForStatement') return [];
+  const left = asNode(node.type === 'ForStatement' ? node.init : node.left);
+  if (left?.type !== 'VariableDeclaration') return [];
+  const names: string[] = [];
+  const declarations = Array.isArray(left.declarations) ? left.declarations : [];
+  for (const entry of declarations) names.push(...patternNames(asNode(asNode(entry)?.id)));
+  return names;
+}
+
+function walkScoped(
+  root: AstNode,
+  visit: (node: AstNode, parent: AstNode | undefined, isShadowed: (name: string) => boolean) => void
+): void {
+  const walk = (node: AstNode, parent: AstNode | undefined, scopes: Set<string>[]): void => {
+    const next = [...scopes, new Set(scopeBindings(node))];
+    visit(node, parent, (name) => shadowed(next, name));
+    const loop = loopBindings(node);
+    const withLoop = loop.length > 0 ? [...next, new Set(loop)] : next;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      const childScopes =
+        ((node.type === 'ForOfStatement' || node.type === 'ForInStatement') && key === 'right') ||
+        (node.type === 'ForStatement' && key === 'init')
+          ? next
+          : withLoop;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child, node, childScopes);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child, node, childScopes);
+      }
+    }
+  };
+  walk(root, undefined, []);
+}
+
+function walkOwn(fn: AstNode, visit: (node: AstNode) => void): void {
+  const walk = (node: AstNode): void => {
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) return;
+    visit(node);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child);
+      }
+    }
+  };
+  walk(fn);
+}
+
 function loadUsesModuleCache(fn: AstNode, names: Set<string>): boolean {
   if (names.size === 0) return false;
   let found = false;
-  const visit = (node: AstNode, parent: AstNode | undefined, scopes: Set<string>[]): void => {
-    const next = [...scopes, new Set(scopeBindings(node))];
-    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name) && !shadowed(next, node.name)) {
+  walkScoped(fn, (node, parent, isShadowed) => {
+    if (node.type === 'Identifier' && typeof node.name === 'string' && names.has(node.name) && !isShadowed(node.name)) {
       const skip =
         (parent?.type === 'MemberExpression' && asNode(parent.property) === node && !parent.computed) ||
         (parent?.type === 'Property' && asNode(parent.key) === node && !parent.computed) ||
@@ -1100,22 +1152,9 @@ function loadUsesModuleCache(fn: AstNode, names: Set<string>): boolean {
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       const root = identName(target) ?? memberRoot(target);
-      if (root && names.has(root) && !shadowed(next, root)) found = true;
+      if (root && names.has(root) && !isShadowed(root)) found = true;
     }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
-      if (Array.isArray(value)) {
-        for (const item of value) {
-          const child = asNode(item);
-          if (child) visit(child, node, next);
-        }
-      } else {
-        const child = asNode(value);
-        if (child) visit(child, node, next);
-      }
-    }
-  };
-  visit(fn, undefined, []);
+  });
   return found;
 }
 
@@ -1124,16 +1163,40 @@ function awaitCompletions(fn: AstNode): number[] {
   walkAst(fn, (node) => {
     if (node.type === 'AwaitExpression') ends.push(node.end);
     if (node.type === 'ForOfStatement' && node.await) ends.push(node.end);
-    if (node.type === 'CallExpression') {
-      const callee = asNode(node.callee);
-      if (callee?.type === 'MemberExpression' && identName(asNode(callee.property)) === 'then') {
-        const args = Array.isArray(node.arguments) ? node.arguments : [];
-        const cb = asNode(args[0]);
-        if (cb) ends.push(cb.start);
-      }
-    }
   });
   return ends;
+}
+
+function functionIn(fn: AstNode, name: string): AstNode | undefined {
+  let found: AstNode | undefined;
+  walkAst(fn, (node) => {
+    if (found) return;
+    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
+    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+      const init = asNode(node.init);
+      if (init && FUNCTION_TYPES.has(init.type)) found = init;
+    }
+  });
+  return found;
+}
+
+function thenCallbacks(fn: AstNode): AstNode[] {
+  const found: AstNode[] = [];
+  walkAst(fn, (node) => {
+    if (node.type !== 'CallExpression') return;
+    const callee = asNode(node.callee);
+    if (callee?.type !== 'MemberExpression' || identName(asNode(callee.property)) !== 'then') return;
+    const args = Array.isArray(node.arguments) ? node.arguments : [];
+    const arg = asNode(args[0]);
+    if (!arg) return;
+    if (FUNCTION_TYPES.has(arg.type)) found.push(arg);
+    else {
+      const name = identName(arg);
+      const resolved = name ? functionIn(fn, name) : undefined;
+      if (resolved) found.push(resolved);
+    }
+  });
+  return found;
 }
 
 function compareNames(node: AstNode): { left: string | undefined; right: string | undefined; op: string } | undefined {
@@ -1205,14 +1268,31 @@ function nodeContains(parent: AstNode, child: AstNode): boolean {
   return found;
 }
 
-function cacheWritesAfter(fn: AstNode, names: Set<string>, after: number): AstNode[] {
+function inThenCallback(node: AstNode, callbacks: AstNode[]): boolean {
+  return callbacks.some((cb) => node.start >= cb.start && node.end <= cb.end);
+}
+
+function mismatchExits(guard: AstNode): boolean {
+  if (!ownershipCompare(asNode(guard.test))) return false;
+  const match = matchSide(asNode(guard.test));
+  if (!match) return false;
+  const mismatch = match === 'consequent' ? 'alternate' : 'consequent';
+  return branchExits(asNode(guard[mismatch]));
+}
+
+function cacheWritesAfter(
+  fn: AstNode,
+  names: Set<string>,
+  after: number,
+  callbacks: AstNode[]
+): AstNode[] {
   const writes: AstNode[] = [];
-  walkAst(fn, (node) => {
-    if (node.start < after) return;
+  walkScoped(fn, (node, _parent, isShadowed) => {
+    if (node.start < after && !inThenCallback(node, callbacks)) return;
     if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       const root = identName(target) ?? memberRoot(target);
-      if (root && names.has(root)) writes.push(node);
+      if (root && names.has(root) && !isShadowed(root)) writes.push(node);
     }
   });
   return writes;
@@ -1220,17 +1300,16 @@ function cacheWritesAfter(fn: AstNode, names: Set<string>, after: number): AstNo
 
 function hasLoadTokenGuard(fn: AstNode, names: Set<string>): boolean {
   const ends = awaitCompletions(fn);
-  if (ends.length === 0) return false;
-  const after = Math.min(...ends);
+  const callbacks = thenCallbacks(fn);
+  if (ends.length === 0 && callbacks.length === 0) return false;
+  const after = ends.length > 0 ? Math.min(...ends) : Number.POSITIVE_INFINITY;
   const guards: AstNode[] = [];
   walkAst(fn, (node) => {
-    if (node.start < after) return;
+    if (node.start < after && !inThenCallback(node, callbacks)) return;
     if (node.type === 'IfStatement' && tokenCompare(asNode(node.test))) guards.push(node);
   });
-  if (guards.some((guard) => branchExits(asNode(guard.consequent)) || branchExits(asNode(guard.alternate)))) {
-    return true;
-  }
-  const writes = cacheWritesAfter(fn, names, after);
+  if (guards.some((guard) => mismatchExits(guard))) return true;
+  const writes = cacheWritesAfter(fn, names, after, callbacks);
   if (writes.length === 0) return false;
   return writes.every((write) =>
     guards.some((guard) => {
@@ -1290,41 +1369,45 @@ function catchWrites(body: AstNode, names: Set<string>): Set<string> {
   return rolled;
 }
 
-function writesCellsBefore(fn: AstNode, names: Set<string>, before: number): boolean {
-  let found = false;
-  walkAst(fn, (part) => {
-    if (part.start >= before) return;
+function cellWriteNodes(fn: AstNode, names: Set<string>): AstNode[] {
+  const awaits = awaitStarts(fn);
+  const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
+  const writes: AstNode[] = [];
+  walkOwn(fn, (part) => {
+    if (part.start < after) return;
     if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
       const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
       const root = identName(target) ?? memberRoot(target);
-      if (root && names.has(root.replace(/^\$/, ''))) found = true;
+      if (root && names.has(root.replace(/^\$/, ''))) writes.push(part);
     }
     if (part.type === 'CallExpression') {
       const callee = asNode(part.callee);
       if (callee?.type === 'MemberExpression' && !callee.computed) {
         const object = identName(asNode(callee.object));
         const method = identName(asNode(callee.property));
-        if (object && names.has(object) && (method === 'set' || method === 'update')) found = true;
+        if (object && names.has(object) && (method === 'set' || method === 'update')) writes.push(part);
       }
     }
   });
-  return found;
+  return writes;
 }
 
 function hasCompensation(fn: AstNode, cells: string[]): boolean {
   if (cells.length === 0) return false;
   const names = new Set(cells);
+  const writes = cellWriteNodes(fn, names);
+  if (writes.length === 0) return false;
   let found = false;
-  walkAst(fn, (node) => {
+  walkOwn(fn, (node) => {
     if (found || node.type !== 'TryStatement') return;
     const handler = asNode(node.handler);
     const body = asNode(handler?.body);
     if (!body) return;
-    if (!writesCellsBefore(fn, names, node.start) && !writesCellsBefore(asNode(node.block) ?? node, names, body.start)) {
-      return;
-    }
     const rolled = catchWrites(body, names);
-    if (cells.every((name) => rolled.has(name))) found = true;
+    if (!cells.every((name) => rolled.has(name))) return;
+    if (!writes.every((write) => write.start < node.end)) return;
+    if (!writes.some((write) => write.start < body.start)) return;
+    found = true;
   });
   return found;
 }
