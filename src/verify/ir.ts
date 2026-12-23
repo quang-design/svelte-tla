@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from 'svelte/compiler';
 import { positionOf, walkAst, type AstNode, type ParsedFile } from './discover.ts';
-import { containsAwait, literalInit, printStmts, writesIn, type PrintCtx } from './print.ts';
+import { containsAwait, literalInit, printExpr, printStmts, writesIn, type PrintCtx } from './print.ts';
 
 export type Bounds = {
   maxGen: number;
@@ -602,7 +602,7 @@ function inlineLocalCalls(stmts: AstNode[], program: AstNode, seen = new Set<Ast
           : undefined;
     const callee = asNode(call?.callee);
     const local = identName(callee) ? functionFromArg(program, callee) : undefined;
-    if (local && !seen.has(local) && seen.size < 6) {
+    if (local && !seen.has(local) && seen.size < 6 && !hasAsyncWork(local, program)) {
       seen.add(local);
       out.push(...inlineLocalCalls(bodyOf(local).filter((item) => item.type !== 'ReturnStatement'), program, seen));
       continue;
@@ -948,8 +948,69 @@ function printCtx(
     ...(nodeParam ? { nodeParam } : {}),
     ...(abortFlag ? { abortFlag } : {}),
     ...(imports ? { imports } : {}),
-    ...(hostCells ? { hostCells } : {})
+    ...(hostCells ? { hostCells } : {}),
+    bindings: new Set<string>()
   };
+}
+
+function importedModelCells(file: ParsedFile, files: ParsedFile[], scope: AstNode, cells: CellIr[]): ModelCell[] {
+  const imported: ModelCell[] = [];
+  for (const binding of importBindings(scope)) {
+    if (isExternalSource(binding.source) || binding.source.startsWith('$')) continue;
+    const target = resolveLocalFile(file.abs, binding.source, files);
+    if (!target) continue;
+    for (const cell of cells) {
+      if (cell.file !== target.file) continue;
+      if (binding.local !== cell.name && binding.imported !== cell.name) continue;
+      imported.push({ name: binding.local, init: cell.init });
+    }
+  }
+  return imported;
+}
+
+function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
+  if (!ctx.bindings) ctx.bindings = new Set();
+  for (const cell of cells) ctx.bindings.add(cell.name);
+  for (const name of ctx.stores) ctx.bindings.add(name);
+  if (!scope) return;
+  for (const item of namedFunctions(scope)) ctx.bindings.add(item.name);
+}
+
+function calledFunctionCells(nodes: AstNode[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
+  const cells: ModelCell[] = [];
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    walkAst(node, (part) => {
+      if (part.type !== 'CallExpression') return;
+      const name = identName(asNode(part.callee));
+      if (!name || seen.has(name)) return;
+      const fn = functionFromArg(scope, asNode(part.callee));
+      if (!fn || fn.async || hasAsyncWork(fn, scope)) return;
+      seen.add(name);
+      cells.push({ name, init: printFunctionCell(fn, ctx) });
+    });
+  }
+  return cells;
+}
+
+function printFunctionCell(fn: AstNode, ctx: PrintCtx): string {
+  const printed = printExpr(fn.type === 'FunctionDeclaration' ? { ...fn, type: 'FunctionExpression' } : fn, ctx);
+  return printed;
+}
+
+function importedMutable(file: ParsedFile, files: ParsedFile[], program: AstNode, ctx: PrintCtx): ModelCell[] {
+  const cells: ModelCell[] = [];
+  for (const binding of importBindings(program)) {
+    if (!binding.source.startsWith('.')) continue;
+    const target = resolveLocalFile(file.abs, binding.source, files);
+    const targetProgram = target?.programs[0];
+    if (!targetProgram) continue;
+    for (const cell of moduleMutable(targetProgram, ctx)) {
+      if (cell.name !== binding.imported && cell.name !== binding.local) continue;
+      cells.push({ name: binding.local, init: cell.init });
+    }
+  }
+  return cells;
 }
 
 function exportedInit(program: AstNode, name: string): AstNode | undefined {
@@ -998,6 +1059,19 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
         const prop = node.computed ? undefined : identName(asNode(node.property));
         if (prop) props.add(prop);
       });
+      let arrayReceiver = false;
+      walkAst(fn, (node) => {
+        if (node.type !== 'CallExpression') return;
+        const callee = asNode(node.callee);
+        const method = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : undefined;
+        if (method !== 'forEach' && method !== 'map' && method !== 'filter' && method !== 'reduce' && method !== 'some' && method !== 'every' && method !== 'find') return;
+        if (identName(asNode(callee?.type === 'MemberExpression' ? callee.object : undefined)) === name) arrayReceiver = true;
+      });
+      if (arrayReceiver) {
+        cells.push({ name, init: '[0]' });
+        binds.push(`  ${name} = [0];`);
+        continue;
+      }
       if (props.size === 0 && !indexed) {
         cells.push({ name, init: '0' });
         binds.push(`  ${name} = 0;`);
@@ -1259,7 +1333,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     fn: AstNode | undefined,
     scope: AstNode,
     stores: Set<string>,
-    index: number
+    index: number,
+    cells: CellIr[]
   ): void => {
     if (!fn || !hasAsyncWork(fn, scope)) return;
     const split = continuationOf(fn, scope);
@@ -1267,12 +1342,17 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const cleanupFn = site === 'onmount' && fn.async ? undefined : cleanupFunctions(fn, scope)[0];
     const hostCells = new Map<string, string>();
     const imports = importValues(file, files, scope, printCtx(bounds, stores));
-    const fileCells = topLevelCells(scope, printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells));
+    const imported = importedModelCells(file, files, scope, cells);
+    const fileCells = uniqueCells([
+      ...topLevelCells(scope, printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells)),
+      ...imported
+    ]);
     const localsGuess = localsIn(fn, printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells));
     const aborted = usesAbort([fn, cleanupFn, ...split.resolve])
       ? abortName([...fileCells, ...localsGuess])
       : undefined;
     const ctx = printCtx(bounds, stores, split.nodeParam, aborted, imports, hostCells);
+    bindNames(ctx, [...fileCells, ...localsGuess], scope);
     const locals = localsIn(fn, ctx);
     const writes = writesIn(split.resolve, ctx);
     const modelCells = uniqueCells([
@@ -1297,7 +1377,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const line = lineOf(file, node);
     const before = errors.length;
     const prefixPrint = safePrint(
-      inlineLocalCalls(split.prefix, scope).filter((stmt) => !isAsyncKickoff(stmt) && stmt.type !== 'VariableDeclaration'),
+      inlineLocalCalls(split.prefix, scope).filter(
+        (stmt) => !isAsyncKickoff(stmt) && !callsAsyncHelper(stmt, scope) && stmt.type !== 'VariableDeclaration'
+      ),
       ctx,
       errors,
       file.file,
@@ -1324,7 +1406,10 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       file: file.file,
       line: lineOf(file, node),
       site,
-      cells: withHostCells(uniqueCells([...modelCells, ...nested.cells]), hostCells),
+      cells: withHostCells(
+        uniqueCells([...modelCells, ...nested.cells, ...calledFunctionCells([fn, ...split.resolve, ...(cleanupFn ? [cleanupFn] : [])], scope, ctx)]),
+        hostCells
+      ),
       start: action(base, startBody, locals),
       cleanup: action(`${base}Cleanup`, cleanupBody, [], cleanupCancelsTimer(cleanupFn, continuationIsTimer)),
       resolve: action(`${base}Then`, resolveBody),
@@ -1345,12 +1430,12 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const name = calleeName(asNode(node.callee));
         if (name === '$effect' || name === '$effect.pre') {
           const args = Array.isArray(node.arguments) ? node.arguments : [];
-          considerLifecycle(file, 'effect', node, functionFromArg(scope, asNode(args[0])), scope, stores, effectIndex);
+          considerLifecycle(file, 'effect', node, functionFromArg(scope, asNode(args[0])), scope, stores, effectIndex, cells);
           effectIndex += 1;
         }
         if (name && onMounts.has(name)) {
           const args = Array.isArray(node.arguments) ? node.arguments : [];
-          considerLifecycle(file, 'onmount', node, functionFromArg(scope, asNode(args[0])), scope, stores, 0);
+          considerLifecycle(file, 'onmount', node, functionFromArg(scope, asNode(args[0])), scope, stores, 0, cells);
         }
       });
     }
@@ -1358,7 +1443,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       walkAst(file.template, (node) => {
         if (node.type !== 'AttachTag') return;
         const expr = asNode(node.expression);
-        considerLifecycle(file, 'attach', expr ?? node, attachmentBody(file, expr), program, stores, 0);
+        considerLifecycle(file, 'attach', expr ?? node, attachmentBody(file, expr), program, stores, 0, cells);
       });
     }
 
@@ -1392,7 +1477,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const imports = importValues(file, files, scope, printCtx(sliceBounds, stores));
         const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(sliceBounds, stores, undefined, undefined, imports, hostCells))) : undefined;
         const ctx = printCtx(sliceBounds, stores, undefined, aborted, imports, hostCells);
-        const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...(aborted ? [abortCell(aborted)] : [])]);
+        const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...importedCells, ...(aborted ? [abortCell(aborted)] : [])]);
+        bindNames(ctx, fileCells, scope);
         for (const cell of names) {
           if (!writesName(fn, cell) && !writesIn(split.resolve, ctx).includes(cell)) continue;
           const editors: ActionIr[] = [];
@@ -1432,7 +1518,17 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             cellName: cell,
             file: file.file,
             line,
-            cells: withHostCells(uniqueCells([...fileCells, ...importedCells, ...prefixLocals, ...paramCells(fn), ...editorParams]), hostCells),
+            cells: withHostCells(
+              uniqueCells([
+                ...fileCells,
+                ...importedCells,
+                ...prefixLocals,
+                ...paramCells(fn),
+                ...editorParams,
+                ...calledFunctionCells([fn, ...split.resolve], scope, ctx)
+              ]),
+              hostCells
+            ),
             start: action(ident(name, 'startAsync'), startBody, prefixLocals),
             resolve: action(`${ident(name, 'startAsync')}Resolve`, resolveBody),
             editors: uniqueEditors,
@@ -1452,7 +1548,10 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             id: `${file.file}:${line}:form`,
             file: file.file,
             line,
-            cells: withHostCells(uniqueCells([...fileCells, ...formLocals, ...paramCells(fn)]), hostCells),
+            cells: withHostCells(
+              uniqueCells([...fileCells, ...formLocals, ...paramCells(fn), ...calledFunctionCells([fn, ...split.resolve], scope, ctx)]),
+              hostCells
+            ),
             start: action(ident(name, 'save'), startBody, formLocals),
             resolve: action(`${ident(name, 'save')}Resolve`, resolveBody),
             watch: written
@@ -1478,7 +1577,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     );
     const parentProgram = edit.parent.programs[0];
     if (!parentProgram) continue;
-    const fileCells = topLevelCells(parentProgram, ctx);
+    const fileCells = uniqueCells([...topLevelCells(parentProgram, ctx), ...importedModelCells(edit.parent, files, parentProgram, cells)]);
+    bindNames(ctx, fileCells, parentProgram);
     for (const cell of edit.cells) {
       const childFn = call.fn;
       const split = childFn ? continuationOf(childFn, edit.child.programs[0] ?? parentProgram) : { prefix: [], resolve: [] };
@@ -1540,7 +1640,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       navHost
     );
     for (const program of file.programs) {
-      const mutable = moduleMutable(program, ctx);
+      const mutable = uniqueCells([...moduleMutable(program, ctx), ...importedMutable(file, files, program, ctx)]);
+      bindNames(ctx, mutable, program);
       for (const fn of loadFunctions(program)) {
         const writes = mutable.some((cell) => writesName(fn, cell.name));
         if (!writes) continue;
@@ -1557,7 +1658,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           id: `${file.file}:${line}:nav`,
           file: file.file,
           line,
-          cells: withHostCells(uniqueCells([...mutable, ...loadLocals]), navHost),
+          cells: withHostCells(uniqueCells([...mutable, ...loadLocals, ...calledFunctionCells([fn, ...resolveStmts], program, ctx)]), navHost),
           start: action('load', startBody, loadLocals),
           resolve: action('loadResolve', resolveBody),
           navigate: action('navigate', [])
@@ -1616,6 +1717,19 @@ function templateEditors(file: ParsedFile, cell: string, ctx: PrintCtx, errors: 
     );
   });
   return editors;
+}
+
+function callsAsyncHelper(stmt: AstNode, program: AstNode): boolean {
+  const expr = stmt.type === 'ExpressionStatement' ? asNode(stmt.expression) : undefined;
+  const call =
+    expr?.type === 'CallExpression'
+      ? expr
+      : expr?.type === 'ChainExpression' && asNode(expr.expression)?.type === 'CallExpression'
+        ? asNode(expr.expression)
+        : undefined;
+  const callee = asNode(call?.callee);
+  const local = identName(callee) ? functionFromArg(program, callee) : undefined;
+  return Boolean(local && hasAsyncWork(local, program));
 }
 
 function isAsyncKickoff(stmt: AstNode): boolean {

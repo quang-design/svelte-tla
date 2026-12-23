@@ -2554,4 +2554,343 @@ export async function load({ fetch }) {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'stale-async-write')[0]?.verdict).toBe('CONFIRMED_BUG');
   });
+
+  it('confirms a late write that happens inside forEach', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      [1].forEach(() => { node.textContent = 'late'; });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps a user method named remove from verifying a late write away', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const bag = { remove() { return true; } };
+    fetch('/x').then(() => {
+      if (!bag.remove()) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps a state cell named window from verifying a late write away', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let window = $state(1);
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (!window) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a late write that reads a for-of item', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const items = [{ skip: false }];
+    fetch('/x').then(() => {
+      for (const item of items) {
+        if (item.skip) continue;
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not treat an empty continuation as a late write', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => { console.log('done'); });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(false);
+  });
+
+  it('confirms a late write that an async helper performs after await', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const run = async () => {
+      await fetch('/x');
+      node.textContent = 'late';
+    };
+    run();
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a late write guarded by an imported store', async () => {
+    const root = fixture({
+      'src/flag.ts': `import { writable } from 'svelte/store';
+export const FLAG = writable(true);`,
+      'src/Card.svelte': `<script>
+  import { FLAG } from './flag.ts';
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (!$FLAG) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps a user querySelector guard and a then local named document', async () => {
+    const queryRoot = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const bag = { querySelector() { return true; } };
+    fetch('/x').then(() => {
+      if (!bag.querySelector()) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const queryReport = await verifyRepo(queryRoot);
+    expect(reported(queryReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const documentRoot = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      const document = 1;
+      if (!document) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const documentReport = await verifyRepo(documentRoot);
+    expect(reported(documentReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms a late write from the second for-of item and from reduce', async () => {
+    const loopRoot = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const items = [{ skip: true }, { skip: false }];
+    fetch('/x').then(() => {
+      for (const item of items) {
+        if (item.skip) continue;
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const loopReport = await verifyRepo(loopRoot);
+    expect(reported(loopReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+
+    const reduceRoot = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    fetch('/x').then(() => {
+      [1].reduce(() => { node.textContent = 'late'; }, 0);
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const reduceReport = await verifyRepo(reduceRoot);
+    expect(reported(reduceReport.findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not confirm a write that a return inside the loop skips', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const items = [1];
+    fetch('/x').then(() => {
+      for (const item of items) {
+        return;
+      }
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(false);
+  });
+
+  it('confirms late writes the printer used to drop or fold', async () => {
+    const cases = [
+      `<script>
+  function paint(node) {
+    const bag = { items: [1] };
+    fetch('/x').then(() => {
+      bag.items.forEach(() => { node.textContent = 'late'; });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const items = [1];
+    fetch('/x').then(() => {
+      items.filter(() => true).forEach(() => { node.textContent = 'late'; });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function remove() { return true; }
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (!remove()) return;
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const items = [1];
+    fetch('/x').then(() => {
+      for (const window of items) {
+        if (!window) continue;
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const rows = [[1]];
+    fetch('/x').then(() => {
+      rows.forEach((row) => { row.forEach(() => { node.textContent = 'late'; }); });
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const items = [{ skip: false }];
+    fetch('/x').then(() => {
+      for (const { skip } of items) {
+        if (skip) continue;
+        node.textContent = 'late';
+      }
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`,
+      `<script>
+  function paint(node) {
+    const run = async () => {
+      node.dataset.started = '1';
+      await fetch('/x');
+      node.textContent = 'late';
+    };
+    run();
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    ];
+    for (const source of cases) {
+      const root = fixture({ 'src/Card.svelte': source });
+      const { findings } = await verifyRepo(root);
+      expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+    }
+  });
+
+  it('declares an imported module let so a load model can run', async () => {
+    const root = fixture({
+      'src/flag.ts': `export let applied = 0;\n`,
+      'src/routes/+page.server.ts': `import { applied } from '../flag.ts';
+let cache = 0;
+export async function load({ fetch }) {
+  const data = await fetch('/x');
+  if (!applied) cache = 1;
+  return { cache, data };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    const hit = reported(findings, 'kit-stale-load')[0];
+    expect(hit?.evidence).not.toContain('applied is not defined');
+    expect(hit?.trace?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('keeps a for-of continue from skipping the write after the loop', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    const items = [{ skip: true }];
+    fetch('/x').then(() => {
+      for (const item of items) {
+        if (item.skip) continue;
+      }
+      node.textContent = 'late';
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
 });
