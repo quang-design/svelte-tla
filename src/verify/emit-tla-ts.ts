@@ -159,8 +159,11 @@ function resolveName(base: string, slot: number): string {
 }
 
 function abortReset(cells: ModelCell[]): string[] {
-  const flag = cells.find((cell) => cell.name === 'aborted' || cell.name === 'obs_aborted' || /^_+obs_aborted$/.test(cell.name));
-  return flag ? [`  ${flag.name} = false;`] : [];
+  const names = new Set(cells.map((cell) => cell.name));
+  const flag = names.has('obs_aborted')
+    ? 'obs_aborted'
+    : [...names].find((name) => /^_+obs_aborted$/.test(name)) ?? (names.has('aborted') ? 'aborted' : undefined);
+  return flag ? [`  ${flag} = false;`] : [];
 }
 
 function bumpedWriteCells(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string[] {

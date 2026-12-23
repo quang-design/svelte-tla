@@ -2212,6 +2212,30 @@ export async function load({ fetch }) {
     expect(start.includes('isAborted = false')).toBe(false);
   });
 
+  it('resets the synthetic abort observer when the source cell is named aborted', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let aborted = \$state(false);
+  function paint(node) {
+    const controller = new AbortController();
+    fetch('/x', { signal: controller.signal }).then(() => {
+      if (controller.signal.aborted) return;
+      node.textContent = 'late';
+    });
+    return () => { controller.abort(); };
+  }
+</script>
+<div {@attach paint}></div>
+<p>{aborted}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const start = source.slice(source.indexOf('export const paint ='), source.indexOf('export const paintCleanup'));
+    expect(start.split('\n')).toContain('  obs_aborted = false;');
+    expect(start.split('\n')).not.toContain('  aborted = false;');
+  });
+
   it('does not click a longer form action when matching a shorter name', async () => {
     const root = fixture({
       'src/Form.svelte': `<script>
