@@ -1961,4 +1961,116 @@ export function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'form-half-apply')).toHaveLength(0);
   });
+
+  it('does not flag a form whose catch rolls back helper writes too', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    const extra = () => { first = 1; };
+    extra();
+    try { throw new Error('mid'); } catch { first = 0; second = 0; }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
+
+  it('does not flag a form whose catch rolls back through a nested helper', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try { throw new Error('mid'); } catch {
+      const reset = () => { first = 0; second = 0; };
+      reset();
+    }
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply')).toHaveLength(0);
+  });
+
+  it('does not flag a load whose helper returns on token mismatch', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+function apply(data, mine) {
+  if (mine !== seq) return cached;
+  cached = data;
+  return cached;
+}
+export async function load() {
+  const mine = ++seq;
+  const data = await fetch('https://example.test/x');
+  return apply(data, mine);
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not treat an uncalled nested helper as a cache write', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+let seq = 0;
+function apply() {
+  cached = { n: 0 };
+}
+export async function load() {
+  const unused = () => { apply(); };
+  void unused;
+  const mine = ++seq;
+  const data = await fetch('https://example.test/x');
+  if (mine === seq) cached = data;
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not treat an uncalled nested read as a module cache load', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached = { n: 1 };
+export function load() {
+  const unused = () => cached;
+  void unused;
+  return { n: 1 };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
+
+  it('does not crash verify when load starts a floating fetch', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export function load() {
+  fetch('/x');
+  cached = { n: 1 };
+  return cached;
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
 });

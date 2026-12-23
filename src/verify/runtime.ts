@@ -1407,20 +1407,53 @@ async function confirmFormHalfApply(
   }
 }
 
+let staleLoadFetchGuards = 0;
+let staleLoadFetch: typeof fetch | undefined;
+
+function guardStaleLoadFetch(): () => void {
+  if (staleLoadFetchGuards === 0 && typeof globalThis.fetch === 'function') {
+    staleLoadFetch = globalThis.fetch;
+    const inner = staleLoadFetch;
+    globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+      const pending = inner.apply(globalThis, args);
+      void Promise.resolve(pending).catch(() => {});
+      return pending;
+    }) as typeof fetch;
+  }
+  staleLoadFetchGuards += 1;
+  return () => {
+    staleLoadFetchGuards -= 1;
+    if (staleLoadFetchGuards === 0 && staleLoadFetch) {
+      globalThis.fetch = staleLoadFetch;
+      staleLoadFetch = undefined;
+    }
+  };
+}
+
+async function invokeLoad(
+  load: (event: Record<string, unknown>) => unknown,
+  event: Record<string, unknown>
+): Promise<unknown> {
+  const result = load(event);
+  void Promise.resolve(result).catch(() => {});
+  return await result;
+}
+
 async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Promise<Confirm> {
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale load check' };
   }
   const swallow = (): void => {};
   process.on('unhandledRejection', swallow);
+  const restoreFetch = guardStaleLoadFetch();
   try {
     const href = createCompiler(repo).emit(file.abs);
     const mod = (await import(href)) as { load?: (event: Record<string, unknown>) => unknown };
     if (typeof mod.load !== 'function') {
       return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: `runtime: ${file.file} has no load()` };
     }
-    const first = await mod.load(mockLoadEvent());
-    const second = await mod.load({ ...mockLoadEvent(), url: new URL('https://example.test/?q=2') });
+    const first = await invokeLoad(mod.load, mockLoadEvent());
+    const second = await invokeLoad(mod.load, { ...mockLoadEvent(), url: new URL('https://example.test/?q=2') });
     if (JSON.stringify(first) === JSON.stringify(second) && file.source.includes('let ')) {
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
@@ -1437,6 +1470,9 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined): Pro
       evidence: `runtime: could not execute ${file.file}: ${errorMessage(error)}`
     };
   } finally {
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    restoreFetch();
     process.off('unhandledRejection', swallow);
   }
 }
@@ -1579,27 +1615,35 @@ export async function confirmFindings(
   userFileRuns.clear();
   const byFile = new Map(files.map((file) => [file.file, file]));
   const confirmed: HazardFinding[] = [];
+  const swallow = (): void => {};
+  process.on('unhandledRejection', swallow);
 
-  for (const finding of findings) {
-    const file = byFile.get(finding.file);
-    let result: Confirm | undefined;
-    try {
-      result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
-    } catch (error) {
-      result = {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
-      };
+  try {
+    for (const finding of findings) {
+      const file = byFile.get(finding.file);
+      let result: Confirm | undefined;
+      try {
+        result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
+      } catch (error) {
+        result = {
+          verdict: 'NEEDS_RUNTIME_CHECK',
+          evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
+        };
+      }
+      if (!result) {
+        confirmed.push(finding);
+        continue;
+      }
+      confirmed.push({
+        ...finding,
+        verdict: result.verdict,
+        evidence: finding.evidence ? `${finding.evidence} | ${result.evidence}` : result.evidence
+      });
     }
-    if (!result) {
-      confirmed.push(finding);
-      continue;
-    }
-    confirmed.push({
-      ...finding,
-      verdict: result.verdict,
-      evidence: finding.evidence ? `${finding.evidence} | ${result.evidence}` : result.evidence
-    });
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return confirmed;
+  } finally {
+    process.off('unhandledRejection', swallow);
   }
-  return confirmed;
 }

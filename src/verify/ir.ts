@@ -1093,6 +1093,7 @@ function walkScoped(
   visit: (node: AstNode, parent: AstNode | undefined, isShadowed: (name: string) => boolean) => void
 ): void {
   const walk = (node: AstNode, parent: AstNode | undefined, scopes: Set<string>[]): void => {
+    if (node !== root && FUNCTION_TYPES.has(node.type)) return;
     const next = [...scopes, new Set(scopeBindings(node))];
     visit(node, parent, (name) => shadowed(next, name));
     const loop = loopBindings(node);
@@ -1170,10 +1171,30 @@ function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): Ast
   return functionIn(fn, name) ?? functionFromArg(program, arg);
 }
 
+function walkInvoked(fn: AstNode, visit: (node: AstNode) => void): void {
+  const walk = (node: AstNode): void => {
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) return;
+    visit(node);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child);
+      }
+    }
+  };
+  walk(fn);
+}
+
 function promiseCallbacks(fn: AstNode, program: AstNode): AstNode[] {
   const found: AstNode[] = [];
   const seen = new Set<AstNode>();
-  walkAst(fn, (node) => {
+  walkInvoked(fn, (node) => {
     if (node.type !== 'CallExpression') return;
     const callee = asNode(node.callee);
     if (callee?.type !== 'MemberExpression' || !PROMISE_METHODS.has(identName(asNode(callee.property)) ?? '')) return;
@@ -1196,7 +1217,7 @@ function loadReachable(fn: AstNode, program: AstNode): AstNode[] {
     seen.add(node);
     found.push(node);
     for (const callback of promiseCallbacks(node, program)) add(callback);
-    walkAst(node, (part) => {
+    walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
       const resolved = resolveFn(program, fn, callee);
@@ -1366,7 +1387,7 @@ function callSites(
 ): Array<{ node: AstNode; owner: AstNode; root: AstNode }> {
   const sites: Array<{ node: AstNode; owner: AstNode; root: AstNode }> = [];
   for (const root of loadReachable(load, program)) {
-    walkAst(root, (node) => {
+    walkInvoked(root, (node) => {
       if (node.type !== 'CallExpression') return;
       const resolved = resolveFn(program, load, asNode(node.callee));
       if (resolved !== target) return;
@@ -1401,8 +1422,8 @@ function hasLoadTokenGuard(fn: AstNode, names: Set<string>, program: AstNode): b
   const after = ends.length > 0 ? Math.min(...ends) : Number.POSITIVE_INFINITY;
   const guards: AstNode[] = [];
   for (const root of loadReachable(fn, program)) {
-    walkAst(root, (node) => {
-      if (node.start < after && !inPromiseCallback(node, callbacks)) return;
+    walkInvoked(root, (node) => {
+      if (root === fn && node.start < after && !inPromiseCallback(node, callbacks)) return;
       if (node.type === 'IfStatement' && tokenCompare(asNode(node.test))) guards.push(node);
     });
   }
@@ -1440,6 +1461,32 @@ function findNavigateSites(files: ParsedFile[]): Array<{ file: string; line: num
   return sites;
 }
 
+function inCatchClause(root: AstNode, node: AstNode): boolean {
+  let found = false;
+  const walk = (current: AstNode, inCatch: boolean): void => {
+    if (found) return;
+    const nextCatch = inCatch || current.type === 'CatchClause';
+    if (current === node) {
+      found = nextCatch;
+      return;
+    }
+    for (const [key, value] of Object.entries(current)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child, nextCatch);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child, nextCatch);
+      }
+    }
+  };
+  walk(root, false);
+  return found;
+}
+
 function catchWrites(body: AstNode, names: Set<string>): Set<string> {
   const rolled = new Set<string>();
   walkAst(body, (part) => {
@@ -1465,7 +1512,7 @@ function cellWriteNodes(fn: AstNode, names: Set<string>): AstNode[] {
   const after = awaits.length > 0 ? Math.min(...awaits) : fn.start;
   const writes: AstNode[] = [];
   walkAst(fn, (part) => {
-    if (part.start < after) return;
+    if (part.start < after || inCatchClause(fn, part)) return;
     if (part.type === 'AssignmentExpression' || part.type === 'UpdateExpression') {
       const target = part.type === 'AssignmentExpression' ? asNode(part.left) : asNode(part.argument);
       const root = identName(target) ?? memberRoot(target);
@@ -1495,7 +1542,7 @@ function hasCompensation(fn: AstNode, cells: string[]): boolean {
     const body = asNode(handler?.body);
     if (!body) return;
     const owner = ownerFunction(fn, node);
-    if (!writes.every((write) => ownerFunction(fn, write) === owner)) return;
+    if (!writes.every((write) => containsNode(owner, write))) return;
     const rolled = catchWrites(body, names);
     if (!cells.every((name) => rolled.has(name))) return;
     if (!writes.every((write) => write.start < node.end)) return;
