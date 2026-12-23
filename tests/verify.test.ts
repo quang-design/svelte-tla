@@ -2605,4 +2605,79 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('flags a load whose object method identifier can still be a var writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+function inert() {}
+function write(data) {
+  cached = data;
+}
+export async function load(event) {
+  var apply = inert;
+  if (event.flag) {
+    var apply = write;
+  }
+  const api = { apply };
+  const data = await fetch('/x');
+  api.apply(data);
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('flags a load whose nested helper still calls an earlier var writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  var api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  const helper = () => {
+    api.apply(data);
+  };
+  const data = await fetch('/x');
+  helper();
+  var api = { apply() {} };
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
+  });
+
+  it('does not flag a load by pairing one var object method with another receiver', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load(event) {
+  var api = {
+    run() {
+      this.extra();
+    },
+    extra() {}
+  };
+  if (event.flag) {
+    var api = {
+      run() {},
+      extra() {
+        cached = 1;
+      }
+    };
+  }
+  const data = await fetch('/x');
+  api.run();
+  void data;
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
 });

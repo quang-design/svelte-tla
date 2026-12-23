@@ -1153,6 +1153,7 @@ function awaitCompletions(fn: AstNode): number[] {
 type NameBinding =
   | { kind: 'object'; node: AstNode }
   | { kind: 'function'; node: AstNode }
+  | { kind: 'alias'; node: AstNode }
   | { kind: 'opaque' }
   | { kind: 'unbound' };
 
@@ -1178,6 +1179,7 @@ const CONDITIONAL_TYPES = new Set([
 function bindingFromInit(init: AstNode | undefined): NameBinding {
   if (init?.type === 'ObjectExpression') return { kind: 'object', node: init };
   if (init && FUNCTION_TYPES.has(init.type)) return { kind: 'function', node: init };
+  if (init?.type === 'Identifier') return { kind: 'alias', node: init };
   return { kind: 'opaque' };
 }
 
@@ -1293,7 +1295,11 @@ function lookupNamesInFunction(fn: AstNode, name: string, at: AstNode): NameBind
   for (const item of vars) {
     sawVar = true;
     if (!item.hasInit) continue;
-    if (!nested && item.start > at.start) continue;
+    if (nested) {
+      maybes.push(item.binding);
+      continue;
+    }
+    if (item.start > at.start) continue;
     if (item.conditional) maybes.push(item.binding);
     else {
       definite = item.binding;
@@ -1306,6 +1312,42 @@ function lookupNamesInFunction(fn: AstNode, name: string, at: AstNode): NameBind
   return [];
 }
 
+function expandBindings(
+  program: AstNode,
+  fn: AstNode,
+  found: NameBinding[],
+  seen: Set<string>
+): NameBinding[] {
+  const out: NameBinding[] = [];
+  for (const item of found) {
+    if (item.kind !== 'alias') {
+      out.push(item);
+      continue;
+    }
+    const name = identName(item.node);
+    if (!name || seen.has(name)) {
+      out.push({ kind: 'opaque' });
+      continue;
+    }
+    seen.add(name);
+    const chain = functionChain(program, fn);
+    let next: NameBinding[] = [];
+    for (let i = chain.length - 1; i >= 0; i--) {
+      next = lookupNamesInFunction(chain[i]!, name, item.node);
+      if (next.length > 0) break;
+    }
+    if (next.length === 0) {
+      const topFn = topLevelFunction(program, name);
+      const topObj = topLevelObject(program, name);
+      if (topFn) next = [{ kind: 'function', node: topFn }];
+      else if (topObj) next = [{ kind: 'object', node: topObj }];
+      else next = [{ kind: 'opaque' }];
+    }
+    out.push(...expandBindings(program, fn, next, seen));
+  }
+  return out;
+}
+
 function resolveFns(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode[] {
   if (!arg) return [];
   if (FUNCTION_TYPES.has(arg.type)) return [arg];
@@ -1315,14 +1357,12 @@ function resolveFns(program: AstNode, fn: AstNode, arg: AstNode | undefined): As
   for (let i = chain.length - 1; i >= 0; i--) {
     const found = lookupNamesInFunction(chain[i]!, name, arg);
     if (found.length === 0) continue;
-    return found.filter((item): item is { kind: 'function'; node: AstNode } => item.kind === 'function').map((item) => item.node);
+    return expandBindings(program, fn, found, new Set([name]))
+      .filter((item): item is { kind: 'function'; node: AstNode } => item.kind === 'function')
+      .map((item) => item.node);
   }
   const top = topLevelFunction(program, name);
   return top ? [top] : [];
-}
-
-function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
-  return resolveFns(program, fn, arg)[0];
 }
 
 function topLevelFunction(program: AstNode, name: string): AstNode | undefined {
@@ -1399,32 +1439,30 @@ function objectsFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined)
   for (let i = chain.length - 1; i >= 0; i--) {
     const found = lookupNamesInFunction(chain[i]!, name, arg);
     if (found.length === 0) continue;
-    return found.filter((item): item is { kind: 'object'; node: AstNode } => item.kind === 'object').map((item) => item.node);
+    return expandBindings(program, fn, found, new Set([name]))
+      .filter((item): item is { kind: 'object'; node: AstNode } => item.kind === 'object')
+      .map((item) => item.node);
   }
   const top = topLevelObject(program, name);
   return top ? [top] : [];
-}
-
-function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
-  return objectsFromArg(program, fn, arg)[0];
 }
 
 function visitKey(node: AstNode, self?: AstNode): string {
   return `${node.start}:${node.end}:${self?.start ?? -1}:${self?.end ?? -1}`;
 }
 
-function methodInObject(object: AstNode | undefined, method: string, program: AstNode, fn: AstNode): AstNode | undefined {
-  if (!object || object.type !== 'ObjectExpression') return undefined;
+function methodsInObject(object: AstNode | undefined, method: string, program: AstNode, fn: AstNode): AstNode[] {
+  if (!object || object.type !== 'ObjectExpression') return [];
   const properties = Array.isArray(object.properties) ? object.properties : [];
   for (const item of properties) {
     const prop = asNode(item);
     if (!prop || prop.type !== 'Property' || prop.computed) continue;
     if (identName(asNode(prop.key)) !== method) continue;
     const value = asNode(prop.value);
-    if (value && FUNCTION_TYPES.has(value.type)) return value;
-    return resolveFn(program, fn, value);
+    if (value && FUNCTION_TYPES.has(value.type)) return [value];
+    return resolveFns(program, fn, value);
   }
-  return undefined;
+  return [];
 }
 
 const DEFERRED_CALLS = new Set(['setTimeout', 'setInterval', 'queueMicrotask', 'requestAnimationFrame', 'setImmediate']);
@@ -1456,20 +1494,45 @@ function resolveCalls(
   if (method === 'call' || method === 'apply') {
     for (const target of resolveFns(program, fn, object)) add(target);
   }
-  if (object?.type === 'ThisExpression' && self) add(methodInObject(self, method, program, fn));
-  else {
-    for (const item of objectsFromArg(program, fn, object)) add(methodInObject(item, method, program, fn));
+  if (object?.type === 'ThisExpression' && self) {
+    for (const item of methodsInObject(self, method, program, fn)) add(item);
+  } else {
+    for (const item of objectsFromArg(program, fn, object)) {
+      for (const resolved of methodsInObject(item, method, program, fn)) add(resolved);
+    }
   }
   return found;
 }
 
-function resolveCall(
+function resolveCallTargets(
   program: AstNode,
   fn: AstNode,
   callee: AstNode | undefined,
   self?: AstNode
-): AstNode | undefined {
-  return resolveCalls(program, fn, callee, self)[0];
+): Array<{ node: AstNode; self?: AstNode }> {
+  const direct = resolveFns(program, fn, callee);
+  if (direct.length > 0) return direct.map((node) => ({ node }));
+  if (callee?.type !== 'MemberExpression' || callee.computed) return [];
+  const method = identName(asNode(callee.property));
+  if (!method || PROMISE_METHODS.has(method)) return [];
+  const object = asNode(callee.object);
+  const found: Array<{ node: AstNode; self?: AstNode }> = [];
+  const add = (node: AstNode | undefined, receiver?: AstNode): void => {
+    if (!node) return;
+    if (found.some((item) => item.node === node && item.self === receiver)) return;
+    found.push(receiver ? { node, self: receiver } : { node });
+  };
+  if (method === 'call' || method === 'apply') {
+    for (const target of resolveFns(program, fn, object)) add(target);
+  }
+  if (object?.type === 'ThisExpression' && self) {
+    for (const item of methodsInObject(self, method, program, fn)) add(item, self);
+  } else {
+    for (const item of objectsFromArg(program, fn, object)) {
+      for (const resolved of methodsInObject(item, method, program, fn)) add(resolved, item);
+    }
+  }
+  return found;
 }
 
 function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
@@ -1488,15 +1551,7 @@ function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
       if (deferredCall(callee)) return;
-      for (const resolved of resolveCalls(program, node, callee, self)) {
-        const object = asNode(callee?.object);
-        if (object?.type === 'ThisExpression') add(resolved, self);
-        else {
-          const objects = objectsFromArg(program, node, object);
-          if (objects.length === 0) add(resolved);
-          else for (const item of objects) add(resolved, item);
-        }
-      }
+      for (const resolved of resolveCallTargets(program, node, callee, self)) add(resolved.node, resolved.self);
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
         for (const arg of resolveFns(program, node, asNode(item))) add(arg);
@@ -1562,15 +1617,7 @@ function loadReachable(fn: AstNode, program: AstNode): AstNode[] {
     walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
-      for (const resolved of resolveCalls(program, node, callee, self)) {
-        const object = asNode(callee?.object);
-        if (object?.type === 'ThisExpression') add(resolved, self);
-        else {
-          const objects = objectsFromArg(program, node, object);
-          if (objects.length === 0) add(resolved);
-          else for (const item of objects) add(resolved, item);
-        }
-      }
+      for (const resolved of resolveCallTargets(program, node, callee, self)) add(resolved.node, resolved.self);
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
         for (const arg of resolveFns(program, node, asNode(item))) add(arg);
@@ -1841,25 +1888,6 @@ function callsHelper(
   return args.some((item) => resolveFns(program, root, asNode(item)).includes(helper));
 }
 
-function invokedCallees(
-  program: AstNode,
-  root: AstNode,
-  call: AstNode,
-  self: AstNode | undefined,
-  deferred: boolean
-): AstNode[] {
-  const found: AstNode[] = [];
-  const callee = asNode(call.callee);
-  if (deferred || !deferredCall(callee)) {
-    for (const resolved of resolveCalls(program, root, callee, self)) found.push(resolved);
-  }
-  const args = Array.isArray(call.arguments) ? call.arguments : [];
-  for (const item of args) {
-    for (const arg of resolveFns(program, root, asNode(item))) found.push(arg);
-  }
-  return found;
-}
-
 function helperInvokedAfter(
   fn: AstNode,
   helper: AstNode,
@@ -1883,17 +1911,18 @@ function helperInvokedAfter(
         return;
       }
       const callee = asNode(part.callee);
-      const object = asNode(callee?.object);
-      const selves =
-        object?.type === 'ThisExpression'
-          ? current.self
-            ? [current.self]
-            : []
-          : objectsFromArg(program, current.node, object);
-      for (const next of invokedCallees(program, current.node, part, current.self, deferred)) {
-        if (next === helper) hit = true;
-        if (selves.length === 0) queue.push({ node: next, gated: false });
-        else for (const self of selves) queue.push({ node: next, gated: false, self });
+      if (deferred || !deferredCall(callee)) {
+        for (const next of resolveCallTargets(program, current.node, callee, current.self)) {
+          if (next.node === helper) hit = true;
+          queue.push(next.self ? { node: next.node, gated: false, self: next.self } : { node: next.node, gated: false });
+        }
+      }
+      const args = Array.isArray(part.arguments) ? part.arguments : [];
+      for (const item of args) {
+        for (const arg of resolveFns(program, current.node, asNode(item))) {
+          if (arg === helper) hit = true;
+          queue.push({ node: arg, gated: false });
+        }
       }
     });
     if (hit) return true;
