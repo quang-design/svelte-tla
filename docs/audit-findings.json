@@ -1,8 +1,18 @@
 {
   "command": "bun --conditions=browser src/cli.ts verify --repo <path> --json",
-  "analyzer": "0.2.0-post-precision",
+  "analyzer": "0.2.1",
   "svelte": "5.59.2",
   "kit": "2.70.4",
+  "before": {
+    "NEEDS_RUNTIME_CHECK": 8,
+    "CONFIRMED_BUG": 0,
+    "FALSE_POSITIVE_RULED_OUT": 8
+  },
+  "after": {
+    "NEEDS_RUNTIME_CHECK": 1,
+    "CONFIRMED_BUG": 1,
+    "FALSE_POSITIVE_RULED_OUT": 14
+  },
   "repos": [
     {
       "name": "runed",
@@ -11,6 +21,9 @@
       "filesScanned": 97,
       "path": "evals/.cache/runed",
       "exit": 0,
+      "counts": {
+        "FALSE_POSITIVE_RULED_OUT": 2
+      },
       "findings": [
         {
           "file": "packages/runed/src/lib/utilities/use-interval/use-interval.svelte.ts",
@@ -27,10 +40,10 @@
           "line": 11,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes becameVisibleCount, last",
           "column": 2,
-          "evidence": "runtime: could not execute sites/docs/src/lib/components/demos/is-document-visible.svelte: Export named 'IsDocumentVisible' not found in module '/tmp/svelte-tla-eval/b0dd83d896bb/stub-9f4a44b54f81.js'."
+          "evidence": "runtime: sites/docs/src/lib/components/demos/is-document-visible.svelte executed without effect_update_depth_exceeded"
         }
       ]
     },
@@ -41,56 +54,59 @@
       "filesScanned": 826,
       "path": "evals/.cache/bits-ui",
       "exit": 0,
+      "counts": {
+        "FALSE_POSITIVE_RULED_OUT": 5
+      },
       "findings": [
         {
           "file": "docs/src/lib/components/agent-control-demo.svelte",
           "line": 100,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable runToken, activeAbort, clearRing, fadeTimer",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/lib/components/agent-control-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-control-demo.svelte executed"
         },
         {
           "file": "docs/src/lib/components/agent-overview-demo.svelte",
           "line": 123,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable runToken, clearActiveRing",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/lib/components/agent-overview-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-overview-demo.svelte executed"
         },
         {
           "file": "docs/src/lib/components/agent-safety-demo.svelte",
           "line": 116,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable clearActiveRing",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/lib/components/agent-safety-demo.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+          "evidence": "runtime: cleanup reads a live ref; docs/src/lib/components/agent-safety-demo.svelte executed"
         },
         {
           "file": "docs/src/routes/(docs)/sink/webmcp/+page@.svelte",
           "line": 338,
           "hazard": "effect-cycle",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect reads and writes stepStates",
           "column": 2,
-          "evidence": "runtime: could not execute docs/src/routes/(docs)/sink/webmcp/+page@.svelte: Export named 'Button' not found in module '/tmp/svelte-tla-eval/e96284d0784e/bits.js'."
+          "evidence": "runtime: docs/src/routes/(docs)/sink/webmcp/+page@.svelte executed without effect_update_depth_exceeded"
         },
         {
           "file": "packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts",
           "line": 17,
           "hazard": "effect-cleanup-stale-ref",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "FALSE_POSITIVE_RULED_OUT",
           "message": "$effect cleanup reads mutable isUsingKeyboard",
           "column": 3,
-          "evidence": "runtime: could not execute packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts: Export named 'executeCallbacks' not found in module '/tmp/svelte-tla-eval/e96284d0784e/stub-cb6b79824d0b.js'."
+          "evidence": "runtime: cleanup reads a live ref; packages/bits-ui/src/lib/bits/utilities/is-using-keyboard/is-using-keyboard.svelte.ts executed"
         }
       ]
     },
@@ -101,6 +117,9 @@
       "filesScanned": 26,
       "path": "evals/.cache/mode-watcher",
       "exit": 0,
+      "counts": {
+        "NEEDS_RUNTIME_CHECK": 1
+      },
       "findings": [
         {
           "file": "packages/mode-watcher/src/lib/states.svelte.ts",
@@ -110,7 +129,7 @@
           "verdict": "NEEDS_RUNTIME_CHECK",
           "message": "$derived writes state or performs an external side effect",
           "column": 18,
-          "evidence": "runtime: could not execute packages/mode-watcher/src/lib/states.svelte.ts: Export named 'box' not found in module '/tmp/svelte-tla-eval/3ecd5cf1f9d5/stub-cb6b79824d0b.js'."
+          "evidence": "runtime: packages/mode-watcher/src/lib/states.svelte.ts executed without state_unsafe_mutation"
         }
       ]
     },
@@ -121,6 +140,7 @@
       "filesScanned": 60,
       "path": "evals/.cache/quang.design",
       "exit": 0,
+      "counts": {},
       "findings": []
     },
     {
@@ -130,6 +150,9 @@
       "filesScanned": 39,
       "path": "evals/.cache/bluesky-client",
       "exit": 0,
+      "counts": {
+        "FALSE_POSITIVE_RULED_OUT": 1
+      },
       "findings": [
         {
           "file": "src/lib/components/ui/carousel/carousel.svelte",
@@ -144,12 +167,13 @@
       ]
     },
     {
-      "name": "how-to-pass-reactive-props-to-a-svelte-app",
+      "name": "how-to-pass-reactive-props",
       "url": "https://github.com/quang-design/how-to-pass-reactive-props-to-a-svelte-app",
       "sha": "ae951d3ebb8b3449a48738f522bc0c6b0590d7d8",
       "filesScanned": 2,
       "path": "evals/.cache/how-to-pass-reactive-props",
       "exit": 0,
+      "counts": {},
       "findings": []
     },
     {
@@ -159,6 +183,7 @@
       "filesScanned": 37,
       "path": "evals/.cache/realworld",
       "exit": 0,
+      "counts": {},
       "findings": []
     },
     {
@@ -167,7 +192,11 @@
       "sha": "bca34ee5996de4a66df8be376961b09a1d95cdb2",
       "filesScanned": 2258,
       "path": "evals/.cache/shadcn-svelte",
-      "exit": 0,
+      "exit": 1,
+      "counts": {
+        "FALSE_POSITIVE_RULED_OUT": 6,
+        "CONFIRMED_BUG": 1
+      },
       "findings": [
         {
           "file": "docs/src/lib/registry/examples/create/elevenlabs/bar-visualizer.svelte",
@@ -214,9 +243,10 @@
           "line": 204,
           "hazard": "effect-async-no-cancel",
           "contract": "effect",
-          "verdict": "NEEDS_RUNTIME_CHECK",
+          "verdict": "CONFIRMED_BUG",
           "message": "$effect starts async work without a stale-run cancel or token guard",
-          "column": 2
+          "column": 2,
+          "evidence": "runtime: docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte:204 async $effect continued after unmount (stopCalls=0, streamDelivered=true, callbacksAfterUnmount=2, controlStopCalls=1)"
         },
         {
           "file": "docs/src/lib/registry/examples/create/elevenlabs/live-waveform.svelte",
@@ -242,11 +272,12 @@
     },
     {
       "name": "sveltekit-blog-starter",
-      "url": "https://github.com/josh-collinsworth/sveltekit-blog-starter",
+      "url": "https://github.com/rodneylab/sveltekit-blog-starter",
       "sha": "6a1873dca5c2912d49ce38ff76242bed9b513b4c",
       "filesScanned": 40,
       "path": "evals/.cache/sveltekit-blog-starter",
       "exit": 0,
+      "counts": {},
       "findings": []
     }
   ]

@@ -9,14 +9,14 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this checkout or a packed `svelte-tla-0.2.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
+Install from this checkout or a packed `svelte-tla-0.2.1.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.2.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.2.1.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.2.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Read the skill path printed by `--help`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.2.1.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Read the skill path printed by `--help`.
 
 ## One-prompt workflow
 
@@ -59,7 +59,7 @@ svelte-tla verify --repo . --json
 
 Hazards include async `onMount` cleanup traps, `$effect` cycles, async `$effect` without cancel, cleanup live-ref reads, `createSubscriber` lifecycle gaps, `$derived` side effects, Kit swallowed `redirect`/`error`, SSR shared module state, async `beforeNavigate`, stale loads, and module SSR leaks.
 
-A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation promotes `CONFIRMED_BUG` only when the real Svelte/Kit runtime reproduces the contract violation on the user file (or an AST extract of that file). Failed mounts stay `NEEDS_RUNTIME_CHECK`. Proven safe cleanups (for example a carousel `api.off` live-ref) become `FALSE_POSITIVE_RULED_OUT`.
+A static hit starts as `NEEDS_RUNTIME_CHECK`. Runtime confirmation promotes `CONFIRMED_BUG` only when the real Svelte/Kit runtime reproduces the contract violation on the user file (or an AST extract of that file). That includes `effect-async-no-cancel`: the confirmer mounts the real component, defers controllable async APIs (`getUserMedia` / `fetch`), unmounts, then resolves and checks for leaked tracks or post-unmount callbacks. Checkout packages (`runed`, `bits-ui`, …) compile from source so docs mounts work. Failed mounts stay `NEEDS_RUNTIME_CHECK`. Proven safe cleanups (for example a carousel `api.off` live-ref) become `FALSE_POSITIVE_RULED_OUT`.
 
 ## Conform a trace
 
@@ -107,7 +107,7 @@ Each `.cfg` sets small constants such as `MaxN` and `MaxRuns`. `CHECK_DEADLOCK F
 | kit-forms | enhance / applyAction | `forms.js`, `client.js:2595` |
 | kit-control-flow | redirect / error / isRedirect | `exports/index.js:75/90/112/129` |
 
-SYNC_COMMIT: d309f91907f4557fada442960e2a499cfa79e9e4
+SYNC_COMMIT: REPLACE_AFTER_PUSH
 
 Move `SYNC_COMMIT` forward only after you confirm the models still describe `svelte@5.59.2` and `@sveltejs/kit@2.70.4` at that commit.
 
