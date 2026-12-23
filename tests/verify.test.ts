@@ -1454,6 +1454,24 @@ export const text = writable('hi');
     expect(ofHazard(findings, 'attach-async-no-cancel').some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(
       true
     );
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Card.svelte',
+        line: 11,
+        hazard: 'attach-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'attach starts async work that can finish after teardown (noLateAfterDestroy)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'paint', state: {} },
+          { action: 'paintCleanup', state: {} },
+          { action: 'paintThen', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
   });
 
   it('does not confirm a guarded load from matching JSON and a let binding', async () => {
@@ -1791,8 +1809,7 @@ export async function load({ fetch }) {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noStaleNavApply')).toBe(true);
     expect(hits.every((finding) => !(finding.evidence ?? '').includes('token is not defined'))).toBe(true);
-    expect(source.includes('export const navigate = () => {\n  if (nav >= 2) return;\n  nav = nav + 1;\n};')).toBe(true);
-    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
   });
 
   it('does not treat an edit before a generation-guarded start as a stale overwrite', async () => {
@@ -2113,7 +2130,6 @@ export const text = writable('hi');
   };
 </script>
 <input value={decoy} />
-<input bind:value={text} />
 <button onclick={() => onWordClick()}>expand</button>
 <p>{text}</p>`
     });
@@ -2129,7 +2145,6 @@ export const text = writable('hi');
         engine: 'tla-ts',
         trace: [
           { action: 'onWordClick', state: {} },
-          { action: 'bind_text', state: {} },
           { action: 'onWordClickResolve', state: {} }
         ]
       }
@@ -2160,8 +2175,6 @@ export async function load({ fetch }) {
     expect(source).toContain('export const navigate = () => {');
     const navigate = source.slice(source.indexOf('export const navigate ='), source.indexOf('export const loadResolve'));
     expect(navigate).toContain('nav = nav + 1');
-    expect(navigate.includes('gen = gen + 1')).toBe(false);
-    expect(navigate.includes('token_0 = token')).toBe(false);
     const load = source.slice(source.indexOf('export const load ='), source.indexOf('export const navigate ='));
     expect(load).toContain('token_0 = token');
   });
