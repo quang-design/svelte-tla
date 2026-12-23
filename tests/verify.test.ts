@@ -1768,6 +1768,86 @@ export const load = async () => {
     expect(cleanup.includes('keep = false')).toBe(false);
   });
 
+  it('declares continuation token so a generation-guarded load model can run', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+let gen = 0;
+export async function load({ fetch }) {
+  const token = ++gen;
+  const res = await fetch('/data');
+  const data = await res.json();
+  if (token !== gen) return cache;
+  cache = data;
+  return cache;
+}
+`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'stale-nav');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('let token');
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'kit-stale-load');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noStaleNavApply')).toBe(true);
+    expect(hits.every((finding) => !(finding.evidence ?? '').includes('token is not defined'))).toBe(true);
+    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+  });
+
+  it('does not treat an edit before a generation-guarded start as a stale overwrite', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  let expandGen = 0;
+  const onTextChange = (next) => {
+    text = next;
+    expandGen += 1;
+  };
+  const onWordClick = async () => {
+    const token = ++expandGen;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    if (token !== expandGen) return;
+    text = data.t ?? 'expand';
+  };
+</script>
+<button onclick={() => onWordClick()}>expand</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(
+      hits.every((finding) => {
+        const trace = (finding.trace ?? []).map((step) => step.action).filter(Boolean).join(' -> ');
+        return trace !== 'onTextChange -> onWordClick -> onWordClickResolve';
+      })
+    ).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+  });
+
+  it('confirms a bind:value edit clobbered by an unguarded async write', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text = data.t ?? 'expand';
+  };
+</script>
+<input bind:value={text} />
+<button onclick={() => onWordClick()}>expand</button>
+<p>{text}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.trace?.some((step) => step.action === 'bind_text')).toBe(true);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('prints abort so a signal.aborted guard can hold', async () => {
     const root = fixture({
       'src/Card.svelte': `<script>
@@ -1789,5 +1869,128 @@ export const load = async () => {
     expect(source).toContain('if (aborted)');
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
+  });
+
+  it('does not confirm a complete form apply from a static sibling that matches a partial view', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>10</p>
+<p>{first}{second}</p>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Form.svelte',
+        line: 4,
+        hazard: 'form-half-apply',
+        contract: 'noHalfAppliedForm',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async form writes first, second without failure compensation (noHalfAppliedForm)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'save', state: {} },
+          { action: 'saveResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('confirms the half-apply writer named by the finding line', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let a = \$state(0);
+  let b = \$state(0);
+  let c = \$state(0);
+  let d = \$state(0);
+  const saveOk = async () => {
+    await fetch('/ok');
+    a = 1;
+    b = 1;
+  };
+  const saveHalf = async () => {
+    await fetch('/half');
+    c = 1;
+    return;
+    d = 1;
+  };
+</script>
+<button onclick={() => saveOk()}>ok</button>
+<button onclick={() => saveHalf()}>half</button>
+<p>{a}{b}</p>
+<p>{c}{d}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = reported(findings, 'form-half-apply');
+    const half = hits.find((finding) => finding.line === 11);
+    expect(half?.verdict).toBe('CONFIRMED_BUG');
+    expect(hits.every((finding) => finding.line === 11 || finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+  });
+
+  it('does not rule out an attach continuation that writes $state after unmount', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let hits = \$state(0);
+  function paint(node) {
+    fetch('/x').then(() => {
+      hits = 1;
+    });
+    return () => {};
+  }
+</script>
+<div {@attach paint}></div>
+<p>idle</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const attach = ofHazard(findings, 'attach-async-no-cancel');
+    expect(attach.length).toBeGreaterThan(0);
+    expect(attach.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  });
+
+  it('keeps a throwing load confirmation from leaving an unhandled rejection', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+export async function load({ fetch }) {
+  throw new Error('boom');
+  cache = 1;
+  return cache;
+}
+`
+    });
+    const files = discoverRepo(root);
+    let unhandled = 0;
+    const onUnhandled = () => {
+      unhandled += 1;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/routes/+page.ts',
+        line: 2,
+        hazard: 'kit-stale-load',
+        contract: 'noStaleNavApply',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'load can apply after a newer navigation (noStaleNavApply)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'load', state: {} },
+          { action: 'navigate', state: {} },
+          { action: 'loadResolve', state: {} }
+        ]
+      }
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    process.off('unhandledRejection', onUnhandled);
+    expect(confirmed[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
+    expect(unhandled).toBe(0);
   });
 });
