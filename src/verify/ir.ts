@@ -1171,16 +1171,61 @@ function resolveFn(program: AstNode, fn: AstNode, arg: AstNode | undefined): Ast
   return functionIn(fn, name) ?? functionFromArg(program, arg);
 }
 
-function objectInFunction(fn: AstNode, name: string): AstNode | undefined {
-  let found: AstNode | undefined;
-  walkInvoked(fn, (node) => {
-    if (found) return;
-    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
-      const init = asNode(node.init);
-      if (init?.type === 'ObjectExpression') found = init;
+type ObjectBinding = { kind: 'object'; node: AstNode } | { kind: 'opaque' } | { kind: 'unbound' };
+
+function containsPos(block: AstNode, at: AstNode): boolean {
+  return at.start >= block.start && at.end <= block.end;
+}
+
+function lookupObjectInFunction(fn: AstNode, name: string, at: AstNode): ObjectBinding {
+  const params = Array.isArray(fn.params) ? fn.params : [];
+  for (const param of params) {
+    if (patternNames(asNode(param)).includes(name)) return { kind: 'opaque' };
+  }
+  let best: { depth: number; binding: ObjectBinding } | undefined;
+  const walk = (node: AstNode, blocks: AstNode[], declKind: string | undefined): void => {
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) {
+      if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) {
+        const depth = blocks.length + 1;
+        if (!best || depth >= best.depth) best = { depth, binding: { kind: 'opaque' } };
+      }
+      return;
     }
-  });
-  return found;
+    const nextBlocks =
+      node.type === 'BlockStatement' || node.type === 'Program' || node === fn ? [...blocks, node] : blocks;
+    if (node.type === 'VariableDeclaration') {
+      const declarations = Array.isArray(node.declarations) ? node.declarations : [];
+      for (const item of declarations) {
+        const declarator = asNode(item);
+        if (declarator) walk(declarator, nextBlocks, String(node.kind ?? 'let'));
+      }
+      return;
+    }
+    if (node.type === 'VariableDeclarator' && patternNames(asNode(node.id)).includes(name)) {
+      const scope = declKind === 'var' ? fn : (nextBlocks[nextBlocks.length - 1] ?? fn);
+      if (scope === fn || containsPos(scope, at)) {
+        const init = asNode(node.init);
+        const binding: ObjectBinding =
+          init?.type === 'ObjectExpression' ? { kind: 'object', node: init } : { kind: 'opaque' };
+        const depth = declKind === 'var' ? 0 : nextBlocks.length;
+        if (!best || depth >= best.depth) best = { depth, binding };
+      }
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end' || key === 'range' || key === 'parent') continue;
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const child = asNode(item);
+          if (child) walk(child, nextBlocks, declKind);
+        }
+      } else {
+        const child = asNode(value);
+        if (child) walk(child, nextBlocks, declKind);
+      }
+    }
+  };
+  walk(fn, [], undefined);
+  return best?.binding ?? { kind: 'unbound' };
 }
 
 function topLevelObject(program: AstNode, name: string): AstNode | undefined {
@@ -1233,13 +1278,18 @@ function functionChain(program: AstNode, target: AstNode): AstNode[] {
 
 function objectFromArg(program: AstNode, fn: AstNode, arg: AstNode | undefined): AstNode | undefined {
   const name = identName(arg);
-  if (!name) return undefined;
+  if (!name || !arg) return undefined;
   const chain = functionChain(program, fn);
   for (let i = chain.length - 1; i >= 0; i--) {
-    const found = objectInFunction(chain[i]!, name);
-    if (found) return found;
+    const found = lookupObjectInFunction(chain[i]!, name, arg);
+    if (found.kind === 'unbound') continue;
+    return found.kind === 'object' ? found.node : undefined;
   }
   return topLevelObject(program, name);
+}
+
+function visitKey(node: AstNode, self?: AstNode): string {
+  return `${node.start}:${node.end}:${self?.start ?? -1}:${self?.end ?? -1}`;
 }
 
 function methodInObject(object: AstNode | undefined, method: string, program: AstNode, fn: AstNode): AstNode | undefined {
@@ -1288,21 +1338,24 @@ function resolveCall(
 
 function syncReachable(fn: AstNode, program: AstNode): AstNode[] {
   const found: AstNode[] = [];
-  const seen = new Set<AstNode>();
-  const selfOf = new Map<AstNode, AstNode>();
+  const seen = new Set<string>();
+  const listed = new Set<AstNode>();
   const add = (node: AstNode, self?: AstNode): void => {
-    if (seen.has(node)) return;
-    seen.add(node);
-    found.push(node);
-    if (self) selfOf.set(node, self);
+    const key = visitKey(node, self);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!listed.has(node)) {
+      listed.add(node);
+      found.push(node);
+    }
     walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
       if (deferredCall(callee)) return;
-      const resolved = resolveCall(program, node, callee, selfOf.get(node));
+      const resolved = resolveCall(program, node, callee, self);
       if (resolved) {
         const object = asNode(callee?.object);
-        add(resolved, object?.type === 'ThisExpression' ? selfOf.get(node) : objectFromArg(program, node, object));
+        add(resolved, object?.type === 'ThisExpression' ? self : objectFromArg(program, node, object));
       }
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
@@ -1355,21 +1408,24 @@ function promiseCallbacks(fn: AstNode, program: AstNode): AstNode[] {
 
 function loadReachable(fn: AstNode, program: AstNode): AstNode[] {
   const found: AstNode[] = [];
-  const seen = new Set<AstNode>();
-  const selfOf = new Map<AstNode, AstNode>();
+  const seen = new Set<string>();
+  const listed = new Set<AstNode>();
   const add = (node: AstNode, self?: AstNode): void => {
-    if (seen.has(node)) return;
-    seen.add(node);
-    found.push(node);
-    if (self) selfOf.set(node, self);
+    const key = visitKey(node, self);
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!listed.has(node)) {
+      listed.add(node);
+      found.push(node);
+    }
     for (const callback of promiseCallbacks(node, program)) add(callback);
     walkInvoked(node, (part) => {
       if (part.type !== 'CallExpression' && part.type !== 'NewExpression') return;
       const callee = asNode(part.callee);
-      const resolved = resolveCall(program, node, callee, selfOf.get(node));
+      const resolved = resolveCall(program, node, callee, self);
       if (resolved) {
         const object = asNode(callee?.object);
-        add(resolved, object?.type === 'ThisExpression' ? selfOf.get(node) : objectFromArg(program, node, object));
+        add(resolved, object?.type === 'ThisExpression' ? self : objectFromArg(program, node, object));
       }
       const args = Array.isArray(part.arguments) ? part.arguments : [];
       for (const item of args) {
@@ -1671,31 +1727,27 @@ function helperInvokedAfter(
   after: number,
   deferred: boolean
 ): boolean {
-  const seen = new Set<AstNode>();
-  const selfOf = new Map<AstNode, AstNode>();
-  const queue: Array<{ node: AstNode; gated: boolean }> = [{ node: fn, gated: true }];
+  const seen = new Set<string>();
+  const queue: Array<{ node: AstNode; gated: boolean; self?: AstNode }> = [{ node: fn, gated: true }];
   while (queue.length > 0) {
     const current = queue.shift()!;
-    if (!current.gated && seen.has(current.node)) continue;
-    if (!current.gated) seen.add(current.node);
+    const key = visitKey(current.node, current.self);
+    if (!current.gated && seen.has(key)) continue;
+    if (!current.gated) seen.add(key);
     let hit = false;
     walkInvoked(current.node, (part) => {
       if (hit || (part.type !== 'CallExpression' && part.type !== 'NewExpression')) return;
       if (current.gated && part.start < after) return;
-      if (part.type === 'CallExpression' && callsHelper(program, current.node, part, helper, selfOf.get(current.node))) {
+      if (part.type === 'CallExpression' && callsHelper(program, current.node, part, helper, current.self)) {
         hit = true;
         return;
       }
       const callee = asNode(part.callee);
       const object = asNode(callee?.object);
-      const self =
-        object?.type === 'ThisExpression'
-          ? selfOf.get(current.node)
-          : objectFromArg(program, current.node, object);
-      for (const next of invokedCallees(program, current.node, part, selfOf.get(current.node), deferred)) {
+      const self = object?.type === 'ThisExpression' ? current.self : objectFromArg(program, current.node, object);
+      for (const next of invokedCallees(program, current.node, part, current.self, deferred)) {
         if (next === helper) hit = true;
-        if (self) selfOf.set(next, self);
-        queue.push({ node: next, gated: false });
+        queue.push(self ? { node: next, gated: false, self } : { node: next, gated: false });
       }
     });
     if (hit) return true;

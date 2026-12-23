@@ -2406,4 +2406,56 @@ export async function load() {
     const { findings } = await verifyRepo(root);
     expect(reported(findings, 'kit-stale-load').length).toBeGreaterThan(0);
   });
+
+  it('still flags a form when a shared method later writes through this', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(0);
+  let second = \$state(0);
+  function run() { this.extra(); }
+  const idle = { extra() {}, run };
+  const writer = { extra() { first = 1; }, run };
+  const save = async () => {
+    await fetch('/save');
+    first = 1;
+    second = 1;
+    try {
+      throw new Error('mid');
+    } catch {
+      first = 0;
+      second = 0;
+    }
+    idle.run();
+    writer.run();
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'form-half-apply').length).toBeGreaterThan(0);
+  });
+
+  it('does not flag a load whose helper parameter shadows an enclosing cache writer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cached;
+export async function load() {
+  const api = {
+    apply(data) {
+      cached = data;
+    }
+  };
+  const helper = (api, data) => {
+    api.apply(data);
+  };
+  const data = await fetch('/x');
+  helper({ apply() {} }, data);
+  void api;
+  return { ok: true };
+}
+`
+    });
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'kit-stale-load')).toHaveLength(0);
+  });
 });
