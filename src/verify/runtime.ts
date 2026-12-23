@@ -440,15 +440,37 @@ function fieldShowsValue(snapshot: string, value: string): boolean {
   return snapshot.split('\n').includes(value);
 }
 
-function boundCells(file: ParsedFile): string[] {
-  const names: string[] = [];
+function bindName(node: AstNode): string | undefined {
+  const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+  for (const item of attrs) {
+    const attr = asNode(item);
+    if (attr?.type !== 'BindDirective') continue;
+    const bound = identName(asNode(attr.expression));
+    if (!bound) continue;
+    if (attr.name === 'value' || attr.name === 'checked' || attr.name === 'textContent' || attr.name === 'innerHTML') {
+      return bound.startsWith('$') ? bound.slice(1) : bound;
+    }
+  }
+  return undefined;
+}
+
+function fieldBinds(file: ParsedFile): Array<string | undefined> {
+  const names: Array<string | undefined> = [];
   const template = asNode(file.template);
   if (!template) return names;
   walkAst(template, (node) => {
-    if (node.type !== 'BindDirective') return;
-    const bound = identName(asNode(node.expression));
-    if (!bound) return;
-    names.push(bound.startsWith('$') ? bound.slice(1) : bound);
+    if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
+    const tag = typeof node.name === 'string' ? node.name : '';
+    const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+    const editable =
+      tag === 'input' ||
+      tag === 'textarea' ||
+      attrs.some((item) => {
+        const attr = asNode(item);
+        return attr?.type === 'Attribute' && attr.name === 'contenteditable';
+      });
+    if (!editable) return;
+    names.push(bindName(node));
   });
   return names;
 }
@@ -456,7 +478,7 @@ function boundCells(file: ParsedFile): string[] {
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
   if (!cell) return false;
   const fields = [...target.querySelectorAll('input, textarea, [contenteditable]')];
-  const binds = boundCells(file);
+  const binds = fieldBinds(file);
   const idx = binds.indexOf(cell);
   if (idx < 0 || binds.length !== fields.length) return false;
   const editable = fields[idx];
@@ -1435,24 +1457,40 @@ function enclosingFunction(file: ParsedFile, line: number): AstNode | undefined 
   return best;
 }
 
+function noteWrite(node: AstNode, flags: { textWrite: boolean; otherWrite: boolean }): void {
+  if (node.type !== 'AssignmentExpression') return;
+  const left = asNode(node.left);
+  if (left?.type === 'MemberExpression' && !left.computed) {
+    const prop = identName(asNode(left.property));
+    if (prop === 'textContent' || prop === 'innerHTML' || prop === 'innerText') {
+      flags.textWrite = true;
+      return;
+    }
+  }
+  flags.otherWrite = true;
+}
+
 function continuationWritesNodeText(file: ParsedFile, line: number): boolean {
   const fn = enclosingFunction(file, line);
   if (!fn) return false;
-  let textWrite = false;
-  let otherWrite = false;
+  const flags = { textWrite: false, otherWrite: false };
   walkAst(fn, (node) => {
-    if (node.type !== 'AssignmentExpression') return;
-    const left = asNode(node.left);
-    if (left?.type === 'MemberExpression' && !left.computed) {
-      const prop = identName(asNode(left.property));
-      if (prop === 'textContent' || prop === 'innerHTML' || prop === 'innerText') {
-        textWrite = true;
-        return;
+    if (node.type !== 'CallExpression') return;
+    const callee = asNode(node.callee);
+    const name =
+      callee?.type === 'MemberExpression' && !callee.computed
+        ? identName(asNode(callee.property))
+        : calleeName(callee);
+    if (name !== 'then' && name !== 'catch') return;
+    for (const arg of Array.isArray(node.arguments) ? node.arguments : []) {
+      const callback = asNode(arg);
+      if (callback?.type === 'FunctionExpression' || callback?.type === 'ArrowFunctionExpression') {
+        walkAst(callback, (part) => noteWrite(part, flags));
       }
     }
-    otherWrite = true;
   });
-  return textWrite && !otherWrite;
+  if (fn.async) walkAst(fn, (part) => noteWrite(part, flags));
+  return flags.textWrite && !flags.otherWrite;
 }
 
 function formFlows(file: ParsedFile): FormHalfApplyFlow[] {
