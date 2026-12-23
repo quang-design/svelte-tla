@@ -10,6 +10,7 @@ import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
 import { writeContextShim } from './context-shim.ts';
 import { deepProps, fallbackContextMap, isMissingPropError } from './deep-props.ts';
+import { extractAppModel } from './ir.ts';
 
 type Confirm = {
   verdict: HazardFinding['verdict'];
@@ -180,6 +181,7 @@ type AsyncPass = {
   callbacksAfterUnmount: number;
   htmlBefore: string;
   htmlAfter: string;
+  lateWrite: boolean;
 };
 
 function makeFakeStream(onStop: () => void): FakeStream {
@@ -305,7 +307,8 @@ function emptyAsyncPass(error?: string): AsyncPass {
     fetchDelivered: false,
     callbacksAfterUnmount: 0,
     htmlBefore: '',
-    htmlAfter: ''
+    htmlAfter: '',
+    lateWrite: false
   };
 }
 
@@ -381,6 +384,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     }
     if (instance === undefined) return emptyAsyncPass(errorMessage(lastError ?? 'mount failed'));
     await yieldRuntime(flushSync);
+    const nodes = [...target.querySelectorAll('*')];
     if (resolveBeforeUnmount) {
       resolveIntercepts(intercepts);
       await yieldTimer(flushSync);
@@ -389,12 +393,14 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     flushSync();
     unmounted.value = true;
     const htmlBefore = `${target.innerHTML}\n${document.body.innerHTML}`;
+    const detachedBefore = nodes.map((node) => node.textContent ?? '');
     if (!resolveBeforeUnmount) {
       resolveIntercepts(intercepts);
       await yieldTimer(flushSync);
     } else {
       await yieldRuntime(flushSync);
     }
+    const detachedAfter = nodes.map((node) => node.textContent ?? '');
     return {
       ok: true,
       gumCalls: intercepts.gumCalls,
@@ -404,7 +410,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       fetchDelivered: intercepts.fetchDelivered,
       callbacksAfterUnmount: counts.afterUnmount ?? 0,
       htmlBefore,
-      htmlAfter: `${target.innerHTML}\n${document.body.innerHTML}`
+      htmlAfter: `${target.innerHTML}\n${document.body.innerHTML}`,
+      lateWrite: detachedAfter.some((text, index) => text !== detachedBefore[index])
     };
   } catch (error) {
     return emptyAsyncPass(errorMessage(error));
@@ -570,22 +577,29 @@ export async function confirmEffectAsync(
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
+  const lateWrite = finding.hazard === 'attach-async-no-cancel' && experiment.lateWrite;
   const label =
     finding.hazard === 'attach-async-no-cancel'
       ? '{@attach}'
       : finding.hazard === 'onmount-async-no-cancel'
         ? 'onMount'
         : '$effect';
-  if (tracksLeaked || callbackRan || mutated) {
+  if (tracksLeaked || callbackRan || mutated || lateWrite) {
     return {
       verdict: 'CONFIRMED_BUG',
-      evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, controlStopCalls=${control.stopCalls})`
+      evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, lateWrite=${lateWrite}, controlStopCalls=${control.stopCalls})`
     };
   }
   if (experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1) {
     return {
       verdict: 'FALSE_POSITIVE_RULED_OUT',
       evidence: `runtime: ${file.file}:${finding.line} stopped late stream tracks (stopCalls=${experiment.stopCalls}, controlStopCalls=${control.stopCalls})`
+    };
+  }
+  if (finding.hazard === 'attach-async-no-cancel' && experiment.fetchDelivered && !experiment.lateWrite && !callbackRan) {
+    return {
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file}:${finding.line} late resolve did not write after unmount`
     };
   }
   return {
@@ -1262,6 +1276,114 @@ async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Conf
   }
 }
 
+function literalText(node: AstNode | undefined): string | undefined {
+  if (!node || node.type !== 'Literal') return undefined;
+  if (typeof node.value === 'string' || typeof node.value === 'number' || typeof node.value === 'boolean') {
+    return String(node.value);
+  }
+  return undefined;
+}
+
+function stateLiteralInits(file: ParsedFile): Map<string, string> {
+  const inits = new Map<string, string>();
+  for (const program of file.programs) {
+    walkAst(program, (node) => {
+      if (node.type !== 'VariableDeclarator') return;
+      const init = asNode(node.init);
+      if (init?.type !== 'CallExpression' || identName(asNode(init.callee)) !== '$state') return;
+      const name = identName(asNode(node.id));
+      const value = literalText(asNode(Array.isArray(init.arguments) ? init.arguments[0] : undefined));
+      if (name && value !== undefined) inits.set(name, value);
+    });
+  }
+  return inits;
+}
+
+function assignedLiterals(file: ParsedFile, names: string[]): Map<string, string> {
+  const writes = new Map<string, string>();
+  const watch = new Set(names);
+  for (const program of file.programs) {
+    walkAst(program, (node) => {
+      if (node.type !== 'AssignmentExpression') return;
+      const name = identName(asNode(node.left));
+      const value = literalText(asNode(node.right));
+      if (name && watch.has(name) && value !== undefined) writes.set(name, value);
+    });
+  }
+  return writes;
+}
+
+function joinWatch(watch: string[], values: Map<string, string>): string | undefined {
+  const parts: string[] = [];
+  for (const name of watch) {
+    const value = values.get(name);
+    if (value === undefined) return undefined;
+    parts.push(value);
+  }
+  return parts.join('');
+}
+
+function templateHasWatch(file: ParsedFile, watch: string[]): boolean {
+  const markup = file.source.slice(Math.max(0, file.source.lastIndexOf('</script>') + 9));
+  return watch.every((name) => markup.includes(`{${name}}`));
+}
+
+function decodeWatch(
+  observed: string,
+  watch: string[],
+  inits: Map<string, string>,
+  writes: Map<string, string>
+): { applied: string[]; unchanged: string[] } | undefined {
+  const n = watch.length;
+  if (n < 2 || n > 6) return undefined;
+  const matches: Array<{ applied: string[]; unchanged: string[] }> = [];
+  for (let mask = 0; mask < 1 << n; mask++) {
+    const values = new Map<string, string>();
+    const applied: string[] = [];
+    const unchanged: string[] = [];
+    let complete = true;
+    for (let i = 0; i < n; i++) {
+      const name = watch[i]!;
+      const useWrite = Boolean(mask & (1 << i));
+      const value = useWrite ? writes.get(name) : inits.get(name);
+      if (value === undefined) {
+        complete = false;
+        break;
+      }
+      values.set(name, value);
+      if (useWrite && writes.get(name) !== inits.get(name)) applied.push(name);
+      else unchanged.push(name);
+    }
+    if (!complete) continue;
+    if (joinWatch(watch, values) === observed) matches.push({ applied, unchanged });
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function observedWatchText(
+  target: HTMLElement,
+  watch: string[],
+  inits: Map<string, string>,
+  writes: Map<string, string>
+): string | undefined {
+  const nodes = [target, ...target.querySelectorAll('*')];
+  for (const node of nodes) {
+    const text = node.textContent ?? '';
+    if (decodeWatch(text, watch, inits, writes)) return text;
+  }
+  return undefined;
+}
+
+function jsonResponse(payload: unknown): Response {
+  return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+function payloadMark(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const mark = (value as { svelteTla?: unknown }).svelteTla;
+  return typeof mark === 'string' ? mark : undefined;
+}
+
 async function confirmFormHalfApply(
   repo: string,
   file: ParsedFile | undefined,
@@ -1274,6 +1396,16 @@ async function confirmFormHalfApply(
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file} is not a component, form half-apply was not mounted`
+    };
+  }
+  const flow = extractAppModel([file]).flows.find((item) => item.kind === 'form-half-apply');
+  const watch = flow?.kind === 'form-half-apply' ? flow.watch : [];
+  const inits = stateLiteralInits(file);
+  const writes = assignedLiterals(file, watch);
+  if (watch.length < 2 || !templateHasWatch(file, watch) || watch.some((name) => !inits.has(name))) {
+    return {
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: ${file.file}:${finding.line} form cells were not observable from source interpolations`
     };
   }
   await ensureDom();
@@ -1299,48 +1431,43 @@ async function confirmFormHalfApply(
     });
     flushSync();
     await yieldRuntime(flushSync);
-    const before = target.textContent ?? '';
     const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
+    const replay = actions.join(' -> ') || 'save -> saveResolve';
     const button = target.querySelector('button');
     if (button instanceof HTMLElement) button.click();
     flushSync();
-    if (actions.some((action) => String(action).endsWith('Resolve') || action === 'save' || action === 'saveResolve')) {
-      resolveIntercepts(intercepts);
-    } else {
-      resolveIntercepts(intercepts);
-    }
+    resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
-    const after = target.textContent ?? '';
+    const observed = observedWatchText(target, watch, inits, writes);
     unmount(instance as never);
     flushSync();
-    if (after !== before && /0/.test(after) && /1/.test(after)) {
+    const decoded = observed ? decodeWatch(observed, watch, inits, writes) : undefined;
+    if (!decoded) {
       return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: replayed tla-ts trace ${actions.join(' -> ') || 'save'}; ${file.file}:${finding.line} form applied some cells and left others unchanged (${before} -> ${after})`
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form apply was not observable`
       };
     }
-    if (after === before) {
+    if (decoded.applied.length > 0 && decoded.unchanged.length > 0) {
+      return {
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form applied ${decoded.applied.join(', ')} and left ${decoded.unchanged.join(', ')} unchanged`
+      };
+    }
+    if (decoded.applied.length === watch.length || decoded.applied.length === 0) {
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
-        evidence: `runtime: ${file.file}:${finding.line} form apply did not leave a half-written view`
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form apply did not leave a half-written view`
       };
     }
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: ${file.file}:${finding.line} mounted; form half-apply outcome inconclusive (${before} -> ${after})`
+      evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form half-apply outcome inconclusive`
     };
   } catch (error) {
-    const message = errorMessage(error);
-    const text = target.textContent ?? '';
-    if (/0/.test(text) && /1/.test(text)) {
-      return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: ${file.file}:${finding.line} form threw after a partial apply (${text})`
-      };
-    }
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: could not mount ${file.file}: ${message}`
+      evidence: `runtime: could not mount ${file.file}: ${errorMessage(error)}`
     };
   } finally {
     process.off('unhandledRejection', swallow);
@@ -1353,42 +1480,93 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale load check' };
   }
+  const pending: Array<(response: Response) => void> = [];
+  const originalFetch = globalThis.fetch;
+  const deferredFetch = ((..._args: Parameters<typeof fetch>) =>
+    new Promise<Response>((resolve) => {
+      pending.push(resolve);
+    })) as typeof fetch;
+  globalThis.fetch = deferredFetch;
   try {
     const href = createCompiler(repo).emit(file.abs);
-    const mod = (await import(href)) as { load?: (event: Record<string, unknown>) => unknown };
+    const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as {
+      load?: (event: Record<string, unknown>) => unknown;
+    };
     if (typeof mod.load !== 'function') {
       return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: `runtime: ${file.file} has no load()` };
     }
     const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
-    const firstEvent = mockLoadEvent();
-    const secondEvent = { ...mockLoadEvent(), url: new URL('https://example.test/?q=2') };
-    const firstPromise = Promise.resolve(mod.load(firstEvent));
-    const navigated = actions.includes('navigate') || actions.length === 0;
-    const secondPromise = navigated ? Promise.resolve(mod.load(secondEvent)) : firstPromise;
-    const first = await firstPromise;
-    const second = await secondPromise;
     const replay = actions.join(' -> ') || 'load -> navigate -> loadResolve';
-    if (JSON.stringify(first) === JSON.stringify(second) && /(?:^|\n)\s*let\s+/.test(file.source)) {
+    const firstEvent = { ...mockLoadEvent(), fetch: deferredFetch, url: new URL('https://example.test/?q=1') };
+    const secondEvent = { ...mockLoadEvent(), fetch: deferredFetch, url: new URL('https://example.test/?q=2') };
+    let firstSettled = false;
+    const firstPromise = Promise.resolve(mod.load(firstEvent)).then(
+      (value) => {
+        firstSettled = true;
+        return value;
+      },
+      (error) => {
+        firstSettled = true;
+        throw error;
+      }
+    );
+    for (let i = 0; i < 8 && pending.length === 0 && !firstSettled; i++) await Promise.resolve();
+    if (firstSettled || pending.length === 0) {
       return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() applied the same module cache after navigation`
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() did not stay in flight across navigation`
       };
     }
-    if (JSON.stringify(first) !== JSON.stringify(second)) {
+    const navigated = actions.includes('navigate') || actions.length === 0;
+    if (!navigated) {
+      pending.shift()?.(jsonResponse({ svelteTla: 'stale' }));
+      await firstPromise;
+      return {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; navigate was not in the trace`
+      };
+    }
+    const secondPromise = Promise.resolve(mod.load(secondEvent));
+    for (let i = 0; i < 8 && pending.length < 2; i++) await Promise.resolve();
+    if (pending.length < 2) {
+      pending.shift()?.(jsonResponse({ svelteTla: 'stale' }));
+      return {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; second load() did not stay in flight`
+      };
+    }
+    const freshResolve = pending[1];
+    const staleResolve = pending[0];
+    freshResolve?.(jsonResponse({ svelteTla: 'fresh' }));
+    const fresh = await secondPromise;
+    staleResolve?.(jsonResponse({ svelteTla: 'stale' }));
+    const late = await firstPromise;
+    const lateMark = payloadMark(late);
+    const freshMark = payloadMark(fresh);
+    if (lateMark === 'stale' && freshMark === 'fresh') {
+      return {
+        verdict: 'CONFIRMED_BUG',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} late load() applied the stale payload after navigation`
+      };
+    }
+    if (lateMark === 'fresh' && freshMark === 'fresh') {
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
-        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() returned distinct payloads across navigation`
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} late load() returned the newer payload`
       };
     }
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: replayed tla-ts trace ${replay}; executed ${file.file} load() twice`
+      evidence: `runtime: replayed tla-ts trace ${replay}; executed ${file.file} load() without an observable stale apply`
     };
   } catch (error) {
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: could not execute ${file.file}: ${errorMessage(error)}`
     };
+  } finally {
+    for (const resolve of pending.splice(0)) resolve(jsonResponse({ svelteTla: 'done' }));
+    globalThis.fetch = originalFetch;
   }
 }
 

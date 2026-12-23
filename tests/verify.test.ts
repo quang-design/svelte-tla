@@ -1370,6 +1370,7 @@ export const text = writable('hi');
     expect(hits[0]?.engine).toBe('tla-ts');
     expect(hits[0]?.contract).toBe('noHalfAppliedForm');
     expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
   it('emits source names and source conditions from the keep fixture', async () => {
@@ -1424,6 +1425,136 @@ export const text = writable('hi');
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]?.engine).toBe('tla-ts');
     expect(hits[0]?.contract).toBe('noLateAfterDestroy');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps cleanup writes out of paint start for a cancelled guard', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  function paint(node) {
+    let cancelled = false;
+    fetch('/x').then(() => {
+      if (cancelled) return;
+      node.textContent = 'late';
+    });
+    return () => { cancelled = true; };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const start = source.slice(source.indexOf('export const paint ='), source.indexOf('export const paintCleanup'));
+    const thenBody = source.slice(source.indexOf('export const paintThen'));
+    expect(thenBody).toContain('if (cancelled)');
+    expect(start.includes('cancelled = true')).toBe(false);
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel')).toHaveLength(0);
+    expect(ofHazard(findings, 'attach-async-no-cancel').some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(
+      true
+    );
+  });
+
+  it('does not confirm a guarded load from matching JSON and a let binding', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+let gen = 0;
+export async function load({ fetch }) {
+  const token = ++gen;
+  const res = await fetch('/data');
+  const data = await res.json();
+  if (token !== gen) return cache;
+  cache = data;
+  return cache;
+}
+`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/routes/+page.ts',
+        line: 3,
+        hazard: 'kit-stale-load',
+        contract: 'noStaleNavApply',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'load can apply after a newer navigation (noStaleNavApply)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'load', state: {} },
+          { action: 'navigate', state: {} },
+          { action: 'loadResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'kit-stale-load').every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+  });
+
+  it('does not confirm a load whose stale apply cannot be observed', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+export async function load({ fetch }) {
+  const res = await fetch('/data');
+  cache = await res.json();
+  return { ok: true };
+}
+`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/routes/+page.ts',
+        line: 2,
+        hazard: 'kit-stale-load',
+        contract: 'noStaleNavApply',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'load can apply after a newer navigation (noStaleNavApply)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'load', state: {} },
+          { action: 'navigate', state: {} },
+          { action: 'loadResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
+  });
+
+  it('does not confirm a compensated form from digits in the rendered text', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let first = \$state(2);
+  let second = \$state(3);
+  const save = async () => {
+    await fetch('/save');
+    first = 0;
+    second = 1;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{first}{second}</p>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Form.svelte',
+        line: 4,
+        hazard: 'form-half-apply',
+        contract: 'noHalfAppliedForm',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async form writes first, second without failure compensation (noHalfAppliedForm)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'save', state: {} },
+          { action: 'saveResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    const { findings } = await verifyRepo(root);
+    expect(ofHazard(findings, 'form-half-apply').every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
   });
 
   it('flags a load that writes module state after await', async () => {
@@ -1442,6 +1573,7 @@ export async function load({ fetch }) {
     expect(hits[0]?.engine).toBe('tla-ts');
     expect(hits[0]?.contract).toBe('noStaleNavApply');
     expect(hits[0]?.trace?.length).toBeGreaterThan(0);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   });
 
   it('reports extract failure when a continuation cannot be printed', async () => {

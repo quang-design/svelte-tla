@@ -638,21 +638,6 @@ function continuationOf(
   return { prefix: stmts.filter((stmt) => stmt.type !== 'ReturnStatement'), resolve: [], ...(nodeParam ? { nodeParam } : {}) };
 }
 
-function nestedAssigns(fn: AstNode, program: AstNode, ctx: PrintCtx): string[] {
-  const lines: string[] = [];
-  const seen = new Set<string>();
-  walkWithCallees(fn, program, (node) => {
-    if (node.type !== 'AssignmentExpression') return;
-    const left = asNode(node.left);
-    const name = identName(left);
-    if (!name || seen.has(name)) return;
-    seen.add(name);
-    lines.push(`${name} = true;`);
-  });
-  void ctx;
-  return lines;
-}
-
 function uniqueCells(cells: ModelCell[]): ModelCell[] {
   const seen = new Set<string>();
   const out: ModelCell[] = [];
@@ -988,13 +973,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       errors,
       `${file.file} ${base}`
     );
-    const nested = nestedAssigns(fn, scope, ctx).filter((line) => {
-      const name = line.trim().split(' ')[0];
-      const cell = modelCells.find((item) => item.name === name);
-      if (cell?.init !== 'false' && cell?.init !== 'true') return false;
-      return !prefixPrint.some((printed) => printed.includes(`${name} =`));
-    });
-    const startBody = [...nested, ...prefixPrint];
+    const startBody = prefixPrint;
     const cleanupBody = cleanupFn ? safePrint(bodyOf(cleanupFn), ctx, errors, `${file.file} ${base}Cleanup`) : [];
     const thenCtx = { ...ctx, editValue: ctx.awaitValue };
     const resolveBody = [
