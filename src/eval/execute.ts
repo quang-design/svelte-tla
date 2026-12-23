@@ -10,7 +10,7 @@ export type ExecuteResult = {
 };
 
 const NAMED: Record<string, Array<{ file: string; props?: Record<string, unknown> }>> = {
-  'quang.design': [
+  'fixture-site': [
     { file: 'src/routes/engineer/minesweeper/Minesweeper.svelte' },
     {
       file: 'src/lib/components/markdown/code-block.svelte',
@@ -22,7 +22,7 @@ const NAMED: Record<string, Array<{ file: string; props?: Record<string, unknown
       props: { text: 'hello world', onTextChange() {}, onWordClick() {} }
     },
     { file: 'src/routes/engineer/microscopic/text-editor.svelte', props: { initialText: 'hello' } },
-    { file: 'src/lib/components/layout/status-bar.svelte', props: { title: 'quang.design' } }
+    { file: 'src/lib/components/layout/status-bar.svelte', props: { title: 'fixture-site' } }
   ],
   'bluesky-client': [
     { file: 'src/routes/+page.svelte', props: { data: { feed: [] } } },
@@ -32,7 +32,7 @@ const NAMED: Record<string, Array<{ file: string; props?: Record<string, unknown
 };
 
 function repoKey(checkout: string): string | undefined {
-  if (checkout.includes('quang.design')) return 'quang.design';
+  if (checkout.includes('fixture-site')) return 'fixture-site';
   if (checkout.includes('bluesky-client')) return 'bluesky-client';
   if (checkout.includes('how-to-pass-reactive-props')) return 'how-to-pass-reactive-props-to-a-svelte-app';
   return undefined;

@@ -58,10 +58,10 @@ Core maintainers need a **differential / regression oracle**: the 19 families st
 
 For app authors, `svelte-tla` is a **soundy hybrid verifier** against a released pin. For Svelte core, it is a **seedable conformance / regression oracle**: run the 19 bounded models and fuzz traces against any local `packages/svelte` (and optionally Kit), print path + version, and fail with a minimal counterexample when the candidate runtime diverges.
 
-## Objective done criteria (0.5.0)
+## Objective done criteria
 
 1. `svelte-tla conformance [--svelte-path] [--kit-path] [--only] [--seed] [--json]` works on Bun 1.5.0 and Node ≥22 without requiring `bun test`.
-2. Default (no path) still uses pinned `svelte@5.59.2`; with `--svelte-path` prints resolved root + version and binds fuzz/runtime imports to that tree.
-3. End-to-end: shallow `evals/repos/svelte` (gitignored) passes; a synthetic broken copy fails exit `1` with a counterexample.
+2. Default (no path) uses pinned `svelte@5.59.2`; with `--svelte-path` prints resolved root + version and binds fuzz/runtime imports to that tree.
+3. Against a local `packages/svelte` checkout, conformance passes; a synthetic broken copy fails exit `1` with a counterexample.
 4. README / SKILL / package version agree; `SYNC_COMMIT` updated; no foreign source under `evals/` committed.
-5. `bun run ci` green + Bun/Node tarball smokes (including `conformance`) + GitHub Actions `ci` green on `main` at `0.5.0`.
+5. `bun run ci` green + Bun/Node tarball smokes (including `conformance`) + GitHub Actions `ci` green on `main`.

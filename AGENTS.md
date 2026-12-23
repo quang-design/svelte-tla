@@ -41,7 +41,7 @@ bun src/cli.ts --skill-path
 
 - Promote `CONFIRMED_BUG` only after real Svelte/Kit runtime reproduces the break, then a manual check of the user file. Static hits stay `NEEDS_RUNTIME_CHECK`.
 - Do not weaken an invariant to get a pass.
-- Never commit `evals/repos`. Never publish to npm. Do not install the public `svelte-tla` placeholder.
+- Never commit `evals/repos` or `evals/.cache`. Do not publish the unscoped npm name while it is an unrelated placeholder. Do not `bun add svelte-tla` / `npm install svelte-tla` from the public registry.
 - Reject Java / TLC / `tla2tools`; checker is everystate.
 
 ## Exit codes

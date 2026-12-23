@@ -13,11 +13,7 @@ export type RepoResult = {
   executed: ExecuteResult[];
 };
 
-const DEFAULT_REPOS = [
-  'https://github.com/quang-design/quang.design',
-  'https://github.com/quang-design/bluesky-client',
-  'https://github.com/quang-design/how-to-pass-reactive-props-to-a-svelte-app'
-];
+const DEFAULT_REPOS: string[] = [];
 
 function parseArgs(argv: string[]): { repos: string[]; cacheDir: string } {
   const repos: string[] = [];
@@ -88,6 +84,10 @@ function printTable(results: RepoResult[]): void {
 export async function runEval(argv: string[]): Promise<number> {
   const parsed = parseArgs(argv);
   const repos = parsed.repos.length > 0 ? parsed.repos : DEFAULT_REPOS;
+  if (repos.length === 0) {
+    console.error('usage: bun run eval -- --repo <url-or-path> [--repo ...] [--cache-dir <dir>]');
+    return 1;
+  }
   const cacheDir = parsed.cacheDir;
   mkdirSync(cacheDir, { recursive: true });
   const results: RepoResult[] = [];
