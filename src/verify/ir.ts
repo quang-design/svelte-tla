@@ -12,7 +12,7 @@ export type Bounds = {
 
 export const DEFAULT_BOUNDS: Bounds = { maxGen: 2, maxInflight: 2, maxNav: 2 };
 
-function navBounds(bounds: Bounds): Bounds {
+function writeBounds(bounds: Bounds): Bounds {
   return {
     ...bounds,
     maxGen: Math.max(bounds.maxGen, bounds.maxInflight + bounds.maxNav + 2)
@@ -565,6 +565,48 @@ function paramBinds(fn: AstNode, ctx: PrintCtx): string[] {
   return lines;
 }
 
+function paramCells(fn: AstNode | undefined, init = '1'): ModelCell[] {
+  if (!fn) return [];
+  const cells: ModelCell[] = [];
+  for (const param of Array.isArray(fn.params) ? fn.params : []) {
+    for (const name of patternNames(asNode(param))) cells.push({ name, init });
+  }
+  return cells;
+}
+
+function uniqueActions(actions: ActionIr[]): ActionIr[] {
+  const seen = new Set<string>();
+  const out: ActionIr[] = [];
+  for (const item of actions) {
+    if (seen.has(item.name)) continue;
+    seen.add(item.name);
+    out.push(item);
+  }
+  return out;
+}
+
+function inlineLocalCalls(stmts: AstNode[], program: AstNode, seen = new Set<AstNode>()): AstNode[] {
+  const out: AstNode[] = [];
+  for (const stmt of stmts) {
+    const expr = stmt.type === 'ExpressionStatement' ? asNode(stmt.expression) : undefined;
+    const call =
+      expr?.type === 'CallExpression'
+        ? expr
+        : expr?.type === 'ChainExpression' && asNode(expr.expression)?.type === 'CallExpression'
+          ? asNode(expr.expression)
+          : undefined;
+    const callee = asNode(call?.callee);
+    const local = identName(callee) ? functionFromArg(program, callee) : undefined;
+    if (local && !seen.has(local) && seen.size < 6) {
+      seen.add(local);
+      out.push(...inlineLocalCalls(bodyOf(local).filter((item) => item.type !== 'ReturnStatement'), program, seen));
+      continue;
+    }
+    out.push(stmt);
+  }
+  return out;
+}
+
 function propCells(program: AstNode, ctx: PrintCtx): ModelCell[] {
   const cells: ModelCell[] = [];
   walkAst(program, (node) => {
@@ -1074,6 +1116,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const writes = writesIn(split.resolve, ctx);
     const modelCells = uniqueCells([
       ...fileCells,
+      ...paramCells(fn),
       ...locals,
       ...writes.filter((name) => !name.includes('.')).map((name) => ({ name, init: name === 'textContent' ? '""' : '0' })),
       ...(aborted ? [abortCell(aborted)] : [])
@@ -1093,7 +1136,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const line = lineOf(file, node);
     const before = errors.length;
     const prefixPrint = safePrint(
-      split.prefix.filter((stmt) => !isAsyncKickoff(stmt) && stmt.type !== 'VariableDeclaration'),
+      inlineLocalCalls(split.prefix, scope).filter((stmt) => !isAsyncKickoff(stmt) && stmt.type !== 'VariableDeclaration'),
       ctx,
       errors,
       file.file,
@@ -1101,7 +1144,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       base
     );
     const startBody = prefixPrint;
-    const cleanupBody = cleanupFn ? safePrint(bodyOf(cleanupFn), ctx, errors, file.file, line, `${base}Cleanup`) : [];
+    const cleanupBody = cleanupFn
+      ? safePrint(inlineLocalCalls(bodyOf(cleanupFn), scope), ctx, errors, file.file, line, `${base}Cleanup`)
+      : [];
     const thenCtx = { ...ctx, editValue: ctx.awaitValue };
     const resolveBody = [
       ...(split.resolveFn ? paramBinds(split.resolveFn, thenCtx) : []),
@@ -1178,16 +1223,19 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const asyncish =
           Boolean(fn.async) || containsAwait(fn) || thenCallbacks(fn, scope).length > 0 || helperAsyncFns(fn, scope).length > 0;
         if (!asyncish) continue;
-        const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(bounds, stores))) : undefined;
-        const ctx = printCtx(bounds, stores, undefined, aborted);
+        const sliceBounds = writeBounds(bounds);
+        const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(sliceBounds, stores))) : undefined;
+        const ctx = printCtx(sliceBounds, stores, undefined, aborted);
         const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...(aborted ? [abortCell(aborted)] : [])]);
         for (const cell of names) {
           if (!writesName(fn, cell) && !writesIn(split.resolve, ctx).includes(cell)) continue;
           const editors: ActionIr[] = [];
+          const editorParams: ModelCell[] = [];
           for (const other of namedFunctions(scope)) {
             if (other.name === name) continue;
             if (other.fn.async || containsAwait(other.fn)) continue;
             if (!writesName(other.fn, cell)) continue;
+            editorParams.push(...paramCells(other.fn, ctx.editValue));
             const body = [
               ...paramBinds(other.fn, ctx),
               ...safePrint(bodyOf(other.fn), ctx, errors, file.file, lineOf(file, other.fn), other.name)
@@ -1195,7 +1243,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             editors.push(action(ident(other.name, 'edit'), body));
           }
           editors.push(...templateEditors(file, cell, ctx, errors));
-          if (editors.length === 0) continue;
+          const uniqueEditors = uniqueActions(editors).filter((editor) => editor.name !== ident(name, 'startAsync'));
+          if (uniqueEditors.length === 0) continue;
           const optOut = nearbyOptOut(file, fn);
           const resolveStmts =
             split.resolve.length > 0
@@ -1217,10 +1266,10 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             cellName: cell,
             file: file.file,
             line,
-            cells: uniqueCells([...fileCells, ...importedCells, ...prefixLocals]),
+            cells: uniqueCells([...fileCells, ...importedCells, ...prefixLocals, ...paramCells(fn), ...editorParams]),
             start: action(ident(name, 'startAsync'), startBody, prefixLocals),
             resolve: action(`${ident(name, 'startAsync')}Resolve`, resolveBody),
-            editors,
+            editors: uniqueEditors,
             optOutLastWriteWins: optOut
           });
         }
@@ -1237,10 +1286,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             id: `${file.file}:${line}:form`,
             file: file.file,
             line,
-            cells: uniqueCells([
-              ...fileCells.filter((item) => written.includes(item.name) || names.has(item.name)),
-              ...formLocals
-            ]),
+            cells: uniqueCells([...fileCells, ...formLocals, ...paramCells(fn)]),
             start: action(ident(name, 'save'), startBody, formLocals),
             resolve: action(`${ident(name, 'save')}Resolve`, resolveBody),
             watch: written
@@ -1255,19 +1301,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const call = childCallsProp(edit.child, edit.prop);
     if (!call) continue;
     const stores = storesOf(edit.parent, files, cells);
-    const ctx = printCtx(bounds, stores);
+    const ctx = printCtx(writeBounds(bounds), stores);
     const parentProgram = edit.parent.programs[0];
     if (!parentProgram) continue;
     const fileCells = topLevelCells(parentProgram, ctx);
     for (const cell of edit.cells) {
       const childFn = call.fn;
       const split = childFn ? continuationOf(childFn, edit.child.programs[0] ?? parentProgram) : { prefix: [], resolve: [] };
-      const editors: ActionIr[] = [
-        action(ident(edit.prop, 'onDone'), [
-          ...paramBinds(edit.callback, ctx),
-          ...safePrint(bodyOf(edit.callback), ctx, errors, edit.parent.file, edit.line, edit.prop)
-        ])
-      ];
+      const editors: ActionIr[] = [];
       for (const other of namedFunctions(parentProgram)) {
         if (other.fn.async) continue;
         if (!writesName(other.fn, cell)) continue;
@@ -1279,6 +1320,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         );
       }
       editors.push(...templateEditors(edit.parent, cell, ctx, errors));
+      const uniqueEditors = uniqueActions(editors).filter((editor) => editor.name !== ident(edit.prop, 'go'));
+      if (uniqueEditors.length === 0) continue;
       const thenCtx = { ...ctx, editValue: ctx.awaitValue };
       const before = errors.length;
       const resolveBody = [
@@ -1301,10 +1344,10 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         cellName: cell,
         file: edit.parent.file,
         line: edit.line,
-        cells: uniqueCells(fileCells),
+        cells: uniqueCells([...fileCells, ...paramCells(edit.callback, ctx.editValue)]),
         start: action(ident(edit.prop, 'go'), [], []),
         resolve: action(`${ident(edit.prop, 'go')}Resolve`, resolveBody),
-        editors,
+        editors: uniqueEditors,
         optOutLastWriteWins: nearbyOptOut(edit.parent, edit.callback) || nearbyOptOut(edit.child, childFn ?? edit.callback)
       });
     }
@@ -1313,7 +1356,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
   const navigateSites = findNavigateSites(files);
   for (const file of files) {
     if (!isLoadFile(file)) continue;
-    const ctx = printCtx(navBounds(bounds), new Set());
+    const ctx = printCtx(bounds, new Set());
     for (const program of file.programs) {
       const mutable = moduleMutable(program, ctx);
       for (const fn of loadFunctions(program)) {
@@ -1409,7 +1452,10 @@ function isAsyncKickoff(stmt: AstNode): boolean {
 export function slicesOf(model: AppModel): FlowSlice[] {
   return model.flows
     .filter((flow) => !(flow.kind === 'stale-write' && flow.optOutLastWriteWins))
-    .map((flow) => ({ ...flow, bounds: flow.kind === 'stale-nav' ? navBounds(model.bounds) : model.bounds }));
+    .map((flow) => ({
+      ...flow,
+      bounds: flow.kind === 'stale-write' || flow.kind === 'form-half-apply' ? writeBounds(model.bounds) : model.bounds
+    }));
 }
 
 export function emitSourceNames(flow: Flow): string[] {

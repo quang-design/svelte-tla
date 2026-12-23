@@ -440,8 +440,26 @@ function fieldShowsValue(snapshot: string, value: string): boolean {
   return snapshot.split('\n').includes(value);
 }
 
-function driveBoundEdit(target: HTMLElement, value: string): boolean {
-  const editable = target.querySelector('input, textarea, [contenteditable]');
+function boundCells(file: ParsedFile): string[] {
+  const names: string[] = [];
+  const template = asNode(file.template);
+  if (!template) return names;
+  walkAst(template, (node) => {
+    if (node.type !== 'BindDirective') return;
+    const bound = identName(asNode(node.expression));
+    if (!bound) return;
+    names.push(bound.startsWith('$') ? bound.slice(1) : bound);
+  });
+  return names;
+}
+
+function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
+  if (!cell) return false;
+  const fields = [...target.querySelectorAll('input, textarea, [contenteditable]')];
+  const binds = boundCells(file);
+  const idx = binds.indexOf(cell);
+  if (idx < 0 || binds.length !== fields.length) return false;
+  const editable = fields[idx];
   if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
     editable.value = value;
     editable.dispatchEvent(new Event('input', { bubbles: true }));
@@ -518,7 +536,10 @@ async function confirmStaleAsyncWrite(
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
     editBtn?.click();
-    const droveBind = driveBoundEdit(target, textAfterEdit);
+    const staleFlow = extractAppModel([file]).flows.find(
+      (item) => item.kind === 'stale-write' && item.line === finding.line
+    );
+    const droveBind = driveBoundEdit(target, textAfterEdit, file, staleFlow?.kind === 'stale-write' ? staleFlow.cellName : undefined);
     if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source)) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
@@ -623,7 +644,7 @@ export async function confirmEffectAsync(
     };
   }
   if (finding.hazard === 'attach-async-no-cancel' && experiment.fetchDelivered && !experiment.lateWrite && !callbackRan) {
-    if (!continuationWritesNodeText(file)) {
+    if (!continuationWritesNodeText(file, finding.line)) {
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: ${file.file}:${finding.line} late resolve did not change observed node text; continuation write was not observed`
@@ -1360,18 +1381,78 @@ function templateHasWatch(file: ParsedFile, watch: string[]): boolean {
   return watch.every((name) => markup.includes(`{${name}}`));
 }
 
-function continuationWritesNodeText(file: ParsedFile): boolean {
-  let hit = false;
+function lineOfNode(file: ParsedFile, node: AstNode): number {
+  return file.source.slice(0, node.start ?? 0).split('\n').length;
+}
+
+function functionNamed(file: ParsedFile, name: string): AstNode | undefined {
+  for (const program of file.programs) {
+    let found: AstNode | undefined;
+    walkAst(program, (node) => {
+      if (found) return;
+      if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
+      if (node.type !== 'VariableDeclarator' || identName(asNode(node.id)) !== name) return;
+      const init = asNode(node.init);
+      if (init?.type === 'FunctionExpression' || init?.type === 'ArrowFunctionExpression') found = init;
+    });
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function attachFunctionAtLine(file: ParsedFile, line: number): AstNode | undefined {
+  if (!file.template) return undefined;
+  let found: AstNode | undefined;
+  walkAst(file.template, (node) => {
+    if (found || node.type !== 'AttachTag') return;
+    if (lineOfNode(file, node) !== line) return;
+    const expr = asNode(node.expression);
+    const name = identName(expr);
+    if (name) found = functionNamed(file, name);
+    else if (expr?.type === 'FunctionExpression' || expr?.type === 'ArrowFunctionExpression') found = expr;
+  });
+  return found;
+}
+
+function enclosingFunction(file: ParsedFile, line: number): AstNode | undefined {
+  const attached = attachFunctionAtLine(file, line);
+  if (attached) return attached;
+  let best: AstNode | undefined;
+  let bestSpan = Number.POSITIVE_INFINITY;
   for (const program of file.programs) {
     walkAst(program, (node) => {
-      if (hit || node.type !== 'AssignmentExpression') return;
-      const left = asNode(node.left);
-      if (left?.type !== 'MemberExpression' || left.computed) return;
-      const prop = identName(asNode(left.property));
-      if (prop === 'textContent' || prop === 'innerHTML' || prop === 'innerText') hit = true;
+      if (node.type !== 'FunctionDeclaration' && node.type !== 'FunctionExpression' && node.type !== 'ArrowFunctionExpression') {
+        return;
+      }
+      const start = lineOfNode(file, node);
+      const end = file.source.slice(0, node.end ?? node.start ?? 0).split('\n').length;
+      if (start <= line && line <= end && end - start <= bestSpan) {
+        best = node;
+        bestSpan = end - start;
+      }
     });
   }
-  return hit;
+  return best;
+}
+
+function continuationWritesNodeText(file: ParsedFile, line: number): boolean {
+  const fn = enclosingFunction(file, line);
+  if (!fn) return false;
+  let textWrite = false;
+  let otherWrite = false;
+  walkAst(fn, (node) => {
+    if (node.type !== 'AssignmentExpression') return;
+    const left = asNode(node.left);
+    if (left?.type === 'MemberExpression' && !left.computed) {
+      const prop = identName(asNode(left.property));
+      if (prop === 'textContent' || prop === 'innerHTML' || prop === 'innerText') {
+        textWrite = true;
+        return;
+      }
+    }
+    otherWrite = true;
+  });
+  return textWrite && !otherWrite;
 }
 
 function formFlows(file: ParsedFile): FormHalfApplyFlow[] {
@@ -1386,11 +1467,17 @@ function formActionName(finding: HazardFinding, flow: FormHalfApplyFlow): string
 function buttonForAction(file: ParsedFile, target: HTMLElement, actionName: string): HTMLElement | undefined {
   const markup = file.source.slice(Math.max(0, file.source.lastIndexOf('</script>') + 9));
   const tags = [...markup.matchAll(/<button\b[\s\S]*?<\/button>/gi)];
-  const idx = tags.findIndex((match) => match[0].includes(actionName));
   const buttons = [...target.querySelectorAll('button')];
-  if (idx >= 0 && buttons[idx]) return buttons[idx];
   if (buttons.length === 1) return buttons[0];
-  return undefined;
+  if (tags.length !== buttons.length) return undefined;
+  const names = actionName === 'defaultAction' ? ['defaultAction', 'default'] : [actionName];
+  const hits = tags
+    .map((match, idx) =>
+      names.some((name) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(match[0])) ? idx : -1
+    )
+    .filter((idx) => idx >= 0);
+  if (hits.length !== 1) return undefined;
+  return buttons[hits[0]!];
 }
 
 function watchHostNodes(target: HTMLElement, initText: string): Element[] {
@@ -1446,6 +1533,32 @@ function observedHostText(
 
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+const TIMEOUT = Symbol('timeout');
+
+async function valueWithin<T>(task: Promise<T>, ms = 200): Promise<T | typeof TIMEOUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<typeof TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMEOUT), ms);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function settleWithin(task: Promise<unknown>, ms = 200): Promise<void> {
+  await valueWithin(
+    task.then(
+      () => undefined,
+      () => undefined
+    ),
+    ms
+  );
 }
 
 function payloadMark(value: unknown): string | undefined {
@@ -1608,7 +1721,7 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
     void firstPromise.catch(() => {});
     for (let i = 0; i < 8 && pending.length === 0 && !firstSettled; i++) await Promise.resolve();
     if (firstSettled || pending.length === 0) {
-      await firstPromise.catch(() => {});
+      await settleWithin(firstPromise);
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() did not stay in flight across navigation`
@@ -1628,7 +1741,7 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
     for (let i = 0; i < 8 && pending.length < 2; i++) await Promise.resolve();
     if (pending.length < 2) {
       pending.shift()?.(jsonResponse({ svelteTla: 'stale' }));
-      await Promise.allSettled([firstPromise, secondPromise]);
+      await settleWithin(Promise.allSettled([firstPromise, secondPromise]));
       return {
         verdict: 'NEEDS_RUNTIME_CHECK',
         evidence: `runtime: replayed tla-ts trace ${replay}; second load() did not stay in flight`
@@ -1637,9 +1750,15 @@ async function confirmStaleLoad(repo: string, file: ParsedFile | undefined, find
     const freshResolve = pending[1];
     const staleResolve = pending[0];
     freshResolve?.(jsonResponse({ svelteTla: 'fresh' }));
-    const fresh = await secondPromise;
+    const fresh = await valueWithin(secondPromise);
     staleResolve?.(jsonResponse({ svelteTla: 'stale' }));
-    const late = await firstPromise;
+    const late = await valueWithin(firstPromise);
+    if (fresh === TIMEOUT || late === TIMEOUT) {
+      return {
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file} load() did not settle after fetch`
+      };
+    }
     const lateMark = payloadMark(late);
     const freshMark = payloadMark(fresh);
     if (lateMark === 'stale' && freshMark === 'fresh') {

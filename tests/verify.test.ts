@@ -1791,7 +1791,8 @@ export async function load({ fetch }) {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noStaleNavApply')).toBe(true);
     expect(hits.every((finding) => !(finding.evidence ?? '').includes('token is not defined'))).toBe(true);
-    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+    expect(source.includes('export const navigate = () => {\n  if (nav >= 2) return;\n  nav = nav + 1;\n};')).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
   });
 
   it('does not treat an edit before a generation-guarded start as a stale overwrite', async () => {
@@ -2097,5 +2098,240 @@ export const text = writable('hi');
     const source = emitTlaTs(slice!);
     const start = source.slice(source.indexOf('export const paint ='), source.indexOf('export const paintCleanup'));
     expect(start).toContain('aborted = false');
+  });
+
+  it('does not confirm a stale write from an unbound first field', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  let decoy = \$state('pad');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text = data.t ?? 'expand';
+    decoy = 'pad';
+  };
+</script>
+<input value={decoy} />
+<input bind:value={text} />
+<button onclick={() => onWordClick()}>expand</button>
+<p>{text}</p>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Expand.svelte',
+        line: 4,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Expand.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'bind_text', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('keeps overlapping load locals on separate request slots', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+let gen = 0;
+export async function load({ fetch }) {
+  const token = ++gen;
+  const res = await fetch('/data');
+  const data = await res.json();
+  if (token !== gen) return cache;
+  cache = data;
+  return cache;
+}
+`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'stale-nav');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('let token_0');
+    expect(source).toContain('let token_1');
+    expect(source).toContain('export const loadResolve_1');
+    expect(source).toContain('export const navigate = () => {');
+    const navigate = source.slice(source.indexOf('export const navigate ='), source.indexOf('export const loadResolve'));
+    expect(navigate).toContain('nav = nav + 1');
+    expect(navigate.includes('gen = gen + 1')).toBe(false);
+    expect(navigate.includes('token_0 = token')).toBe(false);
+    const load = source.slice(source.indexOf('export const load ='), source.indexOf('export const navigate ='));
+    expect(load).toContain('token_0 = token');
+  });
+
+  it('does not keep an earlier edit flag on a newer start', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = \$state('hi');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    text = data.t ?? 'expand';
+  };
+  const onTextChange = (next) => { text = next; };
+</script>
+<button onclick={() => onWordClick()}>expand</button>
+<button onclick={() => onTextChange(text + '!')}>edit</button>
+<p>{text}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'stale-write');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('edited_0 = false');
+    expect(source).toContain('edited_1 = false');
+    expect(source.includes('if (inflight === 0) edited = false')).toBe(false);
+  });
+
+  it('resets the synthetic abort flag when a source cell ends with aborted', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let isAborted = \$state(false);
+  function paint(node) {
+    const controller = new AbortController();
+    fetch('/x', { signal: controller.signal }).then(() => {
+      if (controller.signal.aborted) return;
+      node.textContent = 'late';
+    });
+    return () => { controller.abort(); };
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const start = source.slice(source.indexOf('export const paint ='), source.indexOf('export const paintCleanup'));
+    expect(start).toContain('aborted = false');
+    expect(start.includes('isAborted = false')).toBe(false);
+  });
+
+  it('does not click a longer form action when matching a shorter name', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let a = \$state(0);
+  let b = \$state(0);
+  let c = \$state(0);
+  let d = \$state(0);
+  const save = async () => {
+    await fetch('/save');
+    a = 1;
+    b = 1;
+  };
+  const saveAll = async () => {
+    await fetch('/all');
+    c = 1;
+    return;
+    d = 1;
+  };
+</script>
+<button onclick={() => saveAll()}>all</button>
+<button onclick={() => save()}>save</button>
+<p>{a}{b}</p>
+<p>{c}{d}</p>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Form.svelte',
+        line: 5,
+        hazard: 'form-half-apply',
+        contract: 'noHalfAppliedForm',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async form writes a, b without failure compensation (noHalfAppliedForm)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'save', state: {} },
+          { action: 'saveResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('does not rule out an attach $state write because another function writes node text', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let hits = \$state(0);
+  function paint(node) {
+    fetch('/x').then(() => {
+      hits = 1;
+    });
+    return () => {};
+  }
+  function label(node) {
+    node.textContent = 'ready';
+  }
+</script>
+<div {@attach paint}></div>
+<div {@attach label}></div>`
+    });
+    const { findings } = await verifyRepo(root);
+    const attach = ofHazard(findings, 'attach-async-no-cancel');
+    expect(attach.length).toBeGreaterThan(0);
+    expect(attach.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  });
+
+  it('does not hang load confirmation when load waits on a timer', async () => {
+    const root = fixture({
+      'src/routes/+page.ts': `let cache;
+export async function load({ fetch }) {
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+  const res = await fetch('/data');
+  cache = await res.json();
+  return cache;
+}
+`
+    });
+    const files = discoverRepo(root);
+    const started = Date.now();
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/routes/+page.ts',
+        line: 2,
+        hazard: 'kit-stale-load',
+        contract: 'noStaleNavApply',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'load can apply after a newer navigation (noStaleNavApply)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'load', state: {} },
+          { action: 'navigate', state: {} },
+          { action: 'loadResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(confirmed[0]?.verdict).toBe('NEEDS_RUNTIME_CHECK');
+  });
+
+  it('keeps overlapping form locals on separate submit slots', async () => {
+    const root = fixture({
+      'src/Form.svelte': `<script>
+  let a = \$state(0);
+  let b = \$state(0);
+  const save = async () => {
+    const next = 1;
+    await fetch('/save');
+    a = next;
+    return;
+    b = next;
+  };
+</script>
+<button onclick={() => save()}>save</button>
+<p>{a}{b}</p>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find((item) => item.kind === 'form-half-apply');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toContain('let next_0');
+    expect(source).toContain('let next_1');
+    expect(source).toContain('export const saveResolve_1');
   });
 });

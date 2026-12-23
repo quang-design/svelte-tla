@@ -119,103 +119,163 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
   ].join('\n');
 }
 
+function slotsOf(bounds: Bounds): number {
+  return Math.max(1, cap(bounds, 'inflight'));
+}
+
+function slotCell(cells: ModelCell[], name: string, slot: number): string {
+  return obs(cells, `${name}_${slot}`);
+}
+
+function slotDecls(cells: ModelCell[], locals: ModelCell[], slots: number, extras: string[]): string[] {
+  const lines: string[] = [];
+  for (let slot = 0; slot < slots; slot++) {
+    lines.push(`let ${slotCell(cells, 'live', slot)} = false;`);
+    for (const extra of extras) lines.push(`let ${slotCell(cells, extra, slot)} = ${extra === 'edited' || extra === 'live' ? 'false' : '0'};`);
+    for (const local of locals) lines.push(`let ${slotCell(cells, local.name, slot)} = ${local.init};`);
+  }
+  return lines;
+}
+
+function occupySlot(cells: ModelCell[], locals: ModelCell[], slots: number, extras: Array<[string, string]>): string[] {
+  const lines: string[] = [];
+  for (let slot = 0; slot < slots; slot++) {
+    const live = slotCell(cells, 'live', slot);
+    lines.push(`${slot === 0 ? '  if' : '  else if'} (!${live}) {`);
+    lines.push(`    ${live} = true;`);
+    for (const [name, value] of extras) lines.push(`    ${slotCell(cells, name, slot)} = ${value};`);
+    for (const local of locals) lines.push(`    ${slotCell(cells, local.name, slot)} = ${local.name};`);
+    lines.push('  }');
+  }
+  return lines;
+}
+
+function restoreLocals(cells: ModelCell[], locals: ModelCell[], slot: number): string[] {
+  return locals.map((local) => `  ${local.name} = ${slotCell(cells, local.name, slot)};`);
+}
+
+function resolveName(base: string, slot: number): string {
+  return slot === 0 ? base : `${base}_${slot}`;
+}
+
+function abortReset(cells: ModelCell[]): string[] {
+  const flag = cells.find((cell) => cell.name === 'aborted' || cell.name === 'obs_aborted' || /^_+obs_aborted$/.test(cell.name));
+  return flag ? [`  ${flag.name} = false;`] : [];
+}
+
+function bumpedWriteCells(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string[] {
+  const locals = new Set(slice.start.reinit.map((cell) => cell.name));
+  const found = new Set<string>();
+  const lines = [...slice.start.body, ...slice.editors.flatMap((editor) => editor.body)];
+  for (const line of lines) {
+    for (const part of line.split('\n')) {
+      const bump = part.match(/if \(([A-Za-z_$][\w$]*) < \d+\) \1 = \1 \+ /);
+      if (bump?.[1] && !locals.has(bump[1])) found.add(bump[1]);
+    }
+  }
+  return [...found];
+}
+
 function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const inflight = obs(slice.cells, 'inflight');
-  const edited = obs(slice.cells, 'edited');
   const stale = obs(slice.cells, 'stale');
+  const slots = slotsOf(slice.bounds);
+  const locals = slice.start.reinit;
+  const genCap = cap(slice.bounds, 'gen');
+  const gens = bumpedWriteCells(slice);
   const startExtras = [
-    `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
-    `  if (${inflight} === 0) ${edited} = false;`,
+    `  if (${inflight} >= ${slots}) return;`,
+    ...gens.map((name) => `  if (${name} >= ${genCap}) return;`),
     ...abortReset(slice.cells),
-    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
+    ...locals.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
+    ...occupySlot(slice.cells, locals, slots, [['edited', 'false']]),
     `  ${inflight} = ${inflight} + 1;`
   ];
   const editors = slice.editors
     .map((editor) => {
-      const body = [...asState(editor.body, names), `  if (${inflight} > 0) ${edited} = true;`];
+      const marks = Array.from({ length: slots }, (_, slot) => {
+        const live = slotCell(slice.cells, 'live', slot);
+        const edited = slotCell(slice.cells, 'edited', slot);
+        return `  if (${live}) ${edited} = true;`;
+      });
+      const body = [...gens.map((name) => `  if (${name} >= ${genCap}) return;`), ...asState(editor.body, names), ...marks];
       return `export const ${editor.name} = () => {\n${body.join('\n')}\n};`;
     })
     .join('\n\n');
-  const resolveExtras = [
-    `  if (${inflight} <= 0) return;`,
-    `  ${inflight} = ${inflight} - 1;`,
-    `  const before = ${slice.cellName};`,
-    ...wrapApply(asState(slice.resolve.body, names)),
-    `  if (${slice.cellName} !== before && ${edited}) ${stale} = 1;`
-  ];
+  const resolves = Array.from({ length: slots }, (_, slot) => {
+    const live = slotCell(slice.cells, 'live', slot);
+    const edited = slotCell(slice.cells, 'edited', slot);
+    const body = [
+      `  if (!${live}) return;`,
+      `  ${live} = false;`,
+      `  ${inflight} = ${inflight} - 1;`,
+      ...restoreLocals(slice.cells, locals, slot),
+      `  const before = ${slice.cellName};`,
+      ...wrapApply(asState(slice.resolve.body, names)),
+      `  if (${slice.cellName} !== before && ${edited}) ${stale} = 1;`
+    ];
+    return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
+  }).join('\n\n');
   return [
     ...declared(slice.cells),
     `let ${inflight} = 0;`,
-    `let ${edited} = false;`,
+    ...slotDecls(slice.cells, locals, slots, ['edited']),
     `let ${stale} = 0;`,
     '',
     `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
     '',
     editors,
     '',
-    `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
+    resolves,
     '',
     `export const noStaleOverwrite = () => ${stale} === 0;`,
     ''
   ].join('\n');
 }
 
-function abortReset(cells: ModelCell[]): string[] {
-  const flag = cells.find((cell) => cell.name === 'aborted' || cell.name.endsWith('aborted'));
-  return flag ? [`  ${flag.name} = false;`] : [];
-}
-
-function bumpedModuleCells(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string[] {
-  const locals = new Set(slice.start.reinit.map((cell) => cell.name));
-  const found = new Set<string>();
-  for (const line of slice.start.body) {
-    const bump = line.match(/if \(([A-Za-z_$][\w$]*) < \d+\) \1 = \1 \+ /);
-    if (bump?.[1] && !locals.has(bump[1])) found.add(bump[1]);
-    const assign = line.match(/^\s*([A-Za-z_$][\w$]*) = \1 \+ /);
-    if (assign?.[1] && !locals.has(assign[1])) found.add(assign[1]);
-  }
-  return [...found];
-}
-
 function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const nav = obs(slice.cells, 'nav');
-  const loadNav = obs(slice.cells, 'loadNav');
   const inflight = obs(slice.cells, 'inflight');
   const stale = obs(slice.cells, 'stale');
+  const slots = slotsOf(slice.bounds);
+  const locals = slice.start.reinit;
   const writes = snapshotWrites(assignedNames(slice.resolve.body).filter((name) => names.has(name)));
-  const genCap = cap(slice.bounds, 'gen');
   const startExtras = [
-    `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
-    `  ${loadNav} = ${nav};`,
-    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
+    `  if (${inflight} >= ${slots}) return;`,
+    ...locals.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
+    ...occupySlot(slice.cells, locals, slots, [['loadNav', nav]]),
     `  ${inflight} = ${inflight} + 1;`
   ];
-  const resolveExtras = [
-    `  if (${inflight} <= 0) return;`,
-    `  ${inflight} = ${inflight} - 1;`,
-    ...writes.before,
-    ...wrapApply(asState(slice.resolve.body, names)),
-    `  if (${loadNav} !== ${nav} && (${writes.changed})) ${stale} = 1;`
-  ];
-  const navigateBumps = bumpedModuleCells(slice).map(
-    (name) => `  if (${name} < ${genCap}) ${name} = ${name} + 1;`
-  );
+  const resolves = Array.from({ length: slots }, (_, slot) => {
+    const live = slotCell(slice.cells, 'live', slot);
+    const loadNav = slotCell(slice.cells, 'loadNav', slot);
+    const body = [
+      `  if (!${live}) return;`,
+      `  ${live} = false;`,
+      `  ${inflight} = ${inflight} - 1;`,
+      ...restoreLocals(slice.cells, locals, slot),
+      ...writes.before,
+      ...wrapApply(asState(slice.resolve.body, names)),
+      `  if (${loadNav} !== ${nav} && (${writes.changed})) ${stale} = 1;`
+    ];
+    return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
+  }).join('\n\n');
   return [
     ...declared(slice.cells),
     `let ${nav} = 0;`,
-    `let ${loadNav} = 0;`,
     `let ${inflight} = 0;`,
+    ...slotDecls(slice.cells, locals, slots, ['loadNav']),
     `let ${stale} = 0;`,
     '',
     `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
     '',
-    `export const ${slice.navigate.name} = () => {\n  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;\n  ${nav} = ${nav} + 1;\n${navigateBumps.join('\n')}${navigateBumps.length ? '\n' : ''}};`,
+    `export const ${slice.navigate.name} = () => {\n  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;\n  ${nav} = ${nav} + 1;\n};`,
     '',
-    `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
+    resolves,
     '',
     `export const noStaleNavApply = () => ${stale} === 0;`,
     ''
@@ -227,10 +287,13 @@ function emitForm(slice: Extract<FlowSlice, { kind: 'form-half-apply' }>): strin
   const watch = slice.watch.filter((name) => names.has(name));
   const inflight = obs(slice.cells, 'inflight');
   const halfApply = obs(slice.cells, 'halfApply');
+  const slots = slotsOf(slice.bounds);
+  const locals = slice.start.reinit;
   const startExtras = [
-    `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
-    ...slice.start.reinit.map((cell) => `  ${cell.name} = ${cell.init};`),
+    `  if (${inflight} >= ${slots}) return;`,
+    ...locals.map((cell) => `  ${cell.name} = ${cell.init};`),
     ...asState(slice.start.body, names),
+    ...occupySlot(slice.cells, locals, slots, []),
     `  ${inflight} = ${inflight} + 1;`
   ];
   const before = watch.map((name) => `  const before_${name} = ${name};`);
@@ -238,23 +301,32 @@ function emitForm(slice: Extract<FlowSlice, { kind: 'form-half-apply' }>): strin
   const partial =
     changed.length >= 2 ? `(${changed.join(' || ')}) && !(${changed.join(' && ')})` : 'false';
   const resolveInner = asState(slice.resolve.body, names).map((line) => `    ${line.trim()}`);
+  const resolves = Array.from({ length: slots }, (_, slot) => {
+    const live = slotCell(slice.cells, 'live', slot);
+    return [
+      `export const ${resolveName(slice.resolve.name, slot)} = () => {`,
+      `  if (!${live}) return;`,
+      `  ${live} = false;`,
+      `  ${inflight} = ${inflight} - 1;`,
+      ...restoreLocals(slice.cells, locals, slot),
+      ...before,
+      '  const apply = () => {',
+      ...resolveInner,
+      '  };',
+      '  apply();',
+      `  if (${partial}) ${halfApply} = 1;`,
+      '};'
+    ].join('\n');
+  }).join('\n\n');
   return [
     ...declared(slice.cells),
     `let ${inflight} = 0;`,
+    ...slotDecls(slice.cells, locals, slots, []),
     `let ${halfApply} = 0;`,
     '',
     `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
     '',
-    `export const ${slice.resolve.name} = () => {`,
-    `  if (${inflight} <= 0) return;`,
-    `  ${inflight} = ${inflight} - 1;`,
-    ...before,
-    '  const apply = () => {',
-    ...resolveInner,
-    '  };',
-    '  apply();',
-    `  if (${partial}) ${halfApply} = 1;`,
-    '};',
+    resolves,
     '',
     `export const noHalfAppliedForm = () => ${halfApply} === 0;`,
     ''
