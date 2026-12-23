@@ -1,31 +1,35 @@
 # svelte-tla
 
-> svelte-tla 0.6.0 checks Svelte 5 and SvelteKit with bounded TLA+ models, seedable trace conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and a hybrid AST + runtime verifier. This is a private package: it is not published to npm. Install from this repo or a packed tarball. A pass is checked at bounds, not a proof of every program.
+> Private 0.6.0 tool: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and AST + runtime verify for Svelte 5 / SvelteKit. Not published to npm. A pass is checked at the `.cfg` bounds, not a proof of every program.
 
-svelte-tla has two audiences. App and library authors run `verify --repo`. Svelte and Kit core maintainers run `conformance --svelte-path` against a local checkout.
+App and library authors: `svelte-tla verify --repo .`
+Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`
 
-Verify verdicts:
+## Verdicts
 
-- `CONFIRMED_BUG`: runtime-proven on the user file (or an AST extract of that file)
-- `NEEDS_RUNTIME_CHECK`: static hit that still needs a runtime check
-- `FALSE_POSITIVE_RULED_OUT`: runtime showed the contract holds
-- `VERIFIED_AT_BOUNDS`: modeled contract held at the `.cfg` bounds
-- `OUT_OF_SCOPE`: outside modeled coverage
+- `CONFIRMED_BUG` — runtime reproduced the contract break on the user file (or an AST extract)
+- `NEEDS_RUNTIME_CHECK` — static hit, not yet confirmed
+- `FALSE_POSITIVE_RULED_OUT` — runtime showed the contract holds
+- `VERIFIED_AT_BOUNDS` — model held at `.cfg` bounds
+- `OUT_OF_SCOPE` — outside modeled coverage
 
-Exit codes: `0` clean (no confirmed bug; conformance pass). `1` confirmed bug or conformance fail.
+Exit codes: `0` = no `CONFIRMED_BUG` / conformance pass. `1` = confirmed bug or conformance fail. Usage and runtime errors also exit non-zero.
+
+`--json` on `verify` and `conformance` prints one JSON object on stdout (stable keys). No prompts.
 
 ## Docs
 
-- [README](README.md): Install, commands, audiences, and coverage
-- [Reframe](docs/reframe.md): Two problems and two audiences
-- [Agent skill](skills/svelte-tla/SKILL.md): Mid-task instructions for coding agents
-- [AGENTS.md](AGENTS.md): Build, test, architecture, and repo rules for agents
+- [README](README.md) — install, commands, audiences
+- [Reframe](docs/reframe.md) — two problems, two audiences
+- [SKILL.md](skills/svelte-tla/SKILL.md) — agent mid-task workflow
+- [AGENTS.md](AGENTS.md) — build, test, invariants for coding agents
 
 ## CLI
 
-- [verify](README.md): `svelte-tla verify --repo .` — AST + runtime scan of a Svelte 5 / Kit repo
-- [conformance](README.md): `svelte-tla conformance [--svelte-path <dir>]` — model checks and seedable fuzz against the pin or a local checkout
-- [check](README.md): `svelte-tla check [--only <family>]` — bounded model check
-- [explain](README.md): `svelte-tla explain <family-or-api>` — family, invariants, and model directory
-- [list](README.md): `svelte-tla list` — families and invariants
-- [find](README.md): `svelte-tla find <query>` — map an API name to a family
+- `svelte-tla verify --repo <path> [--svelte-path <dir>] [--json]`
+- `svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]`
+- `svelte-tla check [--only <family>]`
+- `svelte-tla explain <family-or-api>`
+- `svelte-tla list`
+- `svelte-tla find <query>`
+- `svelte-tla skill` / `svelte-tla --skill-path`
