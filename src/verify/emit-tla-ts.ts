@@ -167,6 +167,18 @@ function abortReset(cells: ModelCell[]): string[] {
   return flag ? [`  ${flag.name} = false;`] : [];
 }
 
+function bumpedModuleCells(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string[] {
+  const locals = new Set(slice.start.reinit.map((cell) => cell.name));
+  const found = new Set<string>();
+  for (const line of slice.start.body) {
+    const bump = line.match(/if \(([A-Za-z_$][\w$]*) < \d+\) \1 = \1 \+ /);
+    if (bump?.[1] && !locals.has(bump[1])) found.add(bump[1]);
+    const assign = line.match(/^\s*([A-Za-z_$][\w$]*) = \1 \+ /);
+    if (assign?.[1] && !locals.has(assign[1])) found.add(assign[1]);
+  }
+  return [...found];
+}
+
 function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const nav = obs(slice.cells, 'nav');
@@ -174,6 +186,7 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
   const inflight = obs(slice.cells, 'inflight');
   const stale = obs(slice.cells, 'stale');
   const writes = snapshotWrites(assignedNames(slice.resolve.body).filter((name) => names.has(name)));
+  const genCap = cap(slice.bounds, 'gen');
   const startExtras = [
     `  if (${inflight} >= ${cap(slice.bounds, 'inflight')}) return;`,
     `  ${loadNav} = ${nav};`,
@@ -188,6 +201,9 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
     ...wrapApply(asState(slice.resolve.body, names)),
     `  if (${loadNav} !== ${nav} && (${writes.changed})) ${stale} = 1;`
   ];
+  const navigateBumps = bumpedModuleCells(slice).map(
+    (name) => `  if (${name} < ${genCap}) ${name} = ${name} + 1;`
+  );
   return [
     ...declared(slice.cells),
     `let ${nav} = 0;`,
@@ -197,7 +213,7 @@ function emitNav(slice: Extract<FlowSlice, { kind: 'stale-nav' }>): string {
     '',
     `export const ${slice.start.name} = () => {\n${startExtras.join('\n')}\n};`,
     '',
-    `export const ${slice.navigate.name} = () => {\n  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;\n  ${nav} = ${nav} + 1;\n};`,
+    `export const ${slice.navigate.name} = () => {\n  if (${nav} >= ${cap(slice.bounds, 'nav')}) return;\n  ${nav} = ${nav} + 1;\n${navigateBumps.join('\n')}${navigateBumps.length ? '\n' : ''}};`,
     '',
     `export const ${slice.resolve.name} = () => {\n${resolveExtras.join('\n')}\n};`,
     '',

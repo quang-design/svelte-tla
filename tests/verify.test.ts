@@ -1791,7 +1791,7 @@ export async function load({ fetch }) {
     expect(hits.length).toBeGreaterThan(0);
     expect(hits.every((finding) => finding.message !== 'tla-ts check failed: noStaleNavApply')).toBe(true);
     expect(hits.every((finding) => !(finding.evidence ?? '').includes('token is not defined'))).toBe(true);
-    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
   });
 
   it('does not treat an edit before a generation-guarded start as a stale overwrite', async () => {
