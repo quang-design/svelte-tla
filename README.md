@@ -7,30 +7,38 @@ Two audiences (see [docs/reframe.md](docs/reframe.md)):
 1. **App / library authors** — `svelte-tla verify --repo .` against the released pin.
 2. **Svelte / Kit core maintainers** — `svelte-tla conformance --svelte-path <packages/svelte>` as a regression oracle against an unreleased local checkout.
 
-Tell your agent:
+Agent docs: [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), [skills/svelte-tla/SKILL.md](skills/svelte-tla/SKILL.md).
+
+Tell your agent (app author):
 
 ```
-Read skills/svelte-tla/SKILL.md and check this Svelte 5 / SvelteKit repo.
+Read skills/svelte-tla/SKILL.md and run svelte-tla verify --repo .
+```
+
+Tell your agent (core maintainer):
+
+```
+Read skills/svelte-tla/SKILL.md and run svelte-tla conformance --svelte-path <packages/svelte>.
 ```
 
 ## Install
 
-This checkout is `0.5.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
+This checkout documents `0.6.0`. The unscoped npm name `svelte-tla` currently points at an unrelated `0.0.0` placeholder owned by another maintainer. Do not install that package. Install from this private repo or a packed tarball. This project is not published to npm.
 
 ```sh
 # Bun
-bun add -d /path/to/svelte-tla-0.5.0.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.6.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 
 # Node 22+
 npm pack /path/to/svelte-tla
-npm install ./svelte-tla-0.5.0.tgz svelte@5.59.2
+npm install ./svelte-tla-0.6.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla help
 ```
 
 For SvelteKit route checks, keep `@sveltejs/kit@2.70.4` available (this package depends on it). Pin files `svelte.version` and `kit.version` record the proof pins.
 
-`--help` prints the installed `SKILL.md` path. The CLI re-execs with `--conditions=browser` so Svelte loads the client runtime.
+`skill` / `--skill-path` and `--help` print the installed `SKILL.md` path. The CLI re-execs with `--conditions=browser` so Svelte loads the client runtime.
 
 ## Commands
 
@@ -45,6 +53,8 @@ svelte-tla check --only kit-control-flow
 svelte-tla conform state --trace run.jsonl
 svelte-tla conformance [--svelte-path <dir>] [--kit-path <dir>] [--only <family>] [--seed <n>] [--json]
 svelte-tla verify --repo . [--svelte-path <dir>] [--json]
+svelte-tla skill
+svelte-tla --skill-path
 ```
 
 A pass is **checked at bounds** in each `.cfg`. It is not a proof of every Svelte program.

@@ -21,7 +21,9 @@
     "dist",
     "models",
     "skills",
-    "README.md"
+    "README.md",
+    "llms.txt",
+    "AGENTS.md"
   ],
   "scripts": {
     "build": "bun scripts/build.mjs",
