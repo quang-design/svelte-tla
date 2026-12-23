@@ -9,14 +9,14 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this checkout or a packed `svelte-tla-0.3.1.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
+Install from this checkout or a packed `svelte-tla-0.4.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. This project stays private and is not published to npm.
 
 ```sh
-bun add -d /path/to/svelte-tla-0.3.1.tgz svelte@5.59.2
+bun add -d /path/to/svelte-tla-0.4.0.tgz svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.3.1.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Read the skill path printed by `--help`.
+Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.4.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Read the skill path printed by `--help`.
 
 ## One-prompt workflow
 

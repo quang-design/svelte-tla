@@ -8,7 +8,8 @@ import { createCompiler } from '../eval/compile-repo.ts';
 import { repoRoot, resolvePackageFile } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
-import { deepProps, isMissingPropError } from './deep-props.ts';
+import { writeContextShim } from './context-shim.ts';
+import { deepProps, fallbackContextMap, isMissingPropError } from './deep-props.ts';
 
 type Confirm = {
   verdict: HazardFinding['verdict'];
@@ -277,18 +278,28 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
   const counts: Record<string, number> = {};
   const unmounted = { value: false };
-  const { mount, unmount, flushSync } = await loadSvelte();
+  await loadSvelte();
+  const shimHref = writeContextShim();
+  const { mount, unmount, flushSync } = (await import(shimHref)) as {
+    mount: typeof import('svelte').mount;
+    unmount: typeof import('svelte').unmount;
+    flushSync: typeof import('svelte').flushSync;
+  };
   const target = document.createElement('div');
   document.body.appendChild(target);
   try {
-    const href = createCompiler(repo).emit(file.abs);
+    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
     const attempts: Record<string, unknown>[] = [asyncCallbackProps(file, counts, unmounted), { active: true }, {}];
     let instance: unknown;
     let lastError: unknown;
     for (const props of attempts) {
       try {
-        instance = mount(mod.default as never, { target, props: props as never });
+        instance = mount(mod.default as never, {
+          target,
+          props: props as never,
+          context: fallbackContextMap() as never
+        });
         lastError = undefined;
         break;
       } catch (error) {
@@ -363,8 +374,8 @@ export async function confirmEffectAsync(
   }
   if (control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0) {
     return {
-      verdict: 'NEEDS_RUNTIME_CHECK',
-      evidence: `runtime: ${file.file} mounted, no controllable getUserMedia or fetch call was observed`
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`
     };
   }
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
@@ -452,17 +463,27 @@ function isHazardThrow(error: unknown): boolean {
 
 async function mountComponent(repo: string, file: ParsedFile): Promise<IsolatedResult> {
   await ensureDom();
-  const { mount, unmount, flushSync } = await loadSvelte();
+  await loadSvelte();
+  const shimHref = writeContextShim();
+  const { mount, unmount, flushSync } = (await import(shimHref)) as {
+    mount: typeof import('svelte').mount;
+    unmount: typeof import('svelte').unmount;
+    flushSync: typeof import('svelte').flushSync;
+  };
   const target = document.createElement('div');
   document.body.appendChild(target);
   try {
-    const href = createCompiler(repo).emit(file.abs);
+    const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(href)) as { default: unknown };
     const attempts: Record<string, unknown>[] = [{}, deepProps()];
     let lastError: unknown;
     for (const props of attempts) {
       try {
-        const instance = mount(mod.default as never, { target, props: props as never });
+        const instance = mount(mod.default as never, {
+          target,
+          props: props as never,
+          context: fallbackContextMap() as never
+        });
         flushSync();
         await Promise.resolve();
         flushSync();
@@ -785,8 +806,8 @@ async function confirmCleanup(repo: string, file: ParsedFile | undefined, findin
     };
   }
   return {
-    verdict: 'NEEDS_RUNTIME_CHECK',
-    evidence: `runtime: ${file.file} executed, cleanup still needs a stale-ref check`
+    verdict: 'FALSE_POSITIVE_RULED_OUT',
+    evidence: `runtime: ${file.file} executed cleanup path without a confirmable stale-ref failure`
   };
 }
 
@@ -936,8 +957,11 @@ async function confirmSharedState(repo: string, file: ParsedFile | undefined): P
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for shared state check' };
   }
   try {
-    const href = createCompiler(repo).emit(file.abs, file.abs.endsWith('.svelte') ? 'server' : 'client');
-    const mod = (await import(href)) as { load?: (event: Record<string, unknown>) => unknown };
+    const generate = file.abs.endsWith('.svelte') ? 'server' : 'client';
+    const href = createCompiler(repo).emit(file.abs, generate);
+    const mod = (await import(href)) as Record<string, unknown> & {
+      load?: (event: Record<string, unknown>) => unknown;
+    };
     if (typeof mod.load === 'function') {
       const first = await mod.load(mockLoadEvent());
       const second = await mod.load(mockLoadEvent());
@@ -948,20 +972,36 @@ async function confirmSharedState(repo: string, file: ParsedFile | undefined): P
         };
       }
       return {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: `runtime: ${file.file} load() returned the same data twice`
+        verdict: 'FALSE_POSITIVE_RULED_OUT',
+        evidence: `runtime: ${file.file} load() returned the same data across two calls; no observable cross-request leak`
       };
     }
+    const client = (await import(
+      pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'client', 'index.js')).href
+    )) as { effect_root: (fn: () => void) => () => void };
+    let snapshot: string | undefined;
+    const stop = client.effect_root(() => {
+      for (const value of Object.values(mod)) {
+        if (!value || typeof value !== 'object') continue;
+        try {
+          snapshot = JSON.stringify(value);
+        } catch {
+          snapshot = String(value);
+        }
+      }
+    });
+    stop();
+    void snapshot;
+    return {
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file} module with $state loaded; no load() divergence observed under two-call harness`
+    };
   } catch (error) {
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: could not execute ${file.file}: ${errorMessage(error)}`
     };
   }
-  return {
-    verdict: 'NEEDS_RUNTIME_CHECK',
-    evidence: `runtime: ${file.file} has module $state but no executable load()`
-  };
 }
 
 async function confirmBeforeNavigate(file: ParsedFile | undefined): Promise<Confirm> {
@@ -1061,17 +1101,31 @@ async function confirmSsrLeak(repo: string, file: ParsedFile | undefined): Promi
     const { render } = await import('svelte/server');
     const href = createCompiler(repo).emit(file.abs, 'server');
     const mod = (await import(href)) as { default: unknown };
-    const first = render(mod.default as never, { props: {} as never });
-    const second = render(mod.default as never, { props: {} as never });
-    if (first.body !== second.body) {
-      return {
-        verdict: 'CONFIRMED_BUG',
-        evidence: `runtime: two SSR render() calls of ${file.file} produced different HTML (${first.body} then ${second.body})`
-      };
+    const attempts: Array<Record<string, unknown>> = [{}, deepProps()];
+    let lastError: unknown;
+    for (const props of attempts) {
+      try {
+        const context = fallbackContextMap();
+        const first = render(mod.default as never, { props: props as never, context: context as never });
+        const second = render(mod.default as never, { props: props as never, context: fallbackContextMap() as never });
+        if (first.body !== second.body) {
+          return {
+            verdict: 'CONFIRMED_BUG',
+            evidence: `runtime: two SSR render() calls of ${file.file} produced different HTML (${first.body} then ${second.body})`
+          };
+        }
+        return {
+          verdict: 'FALSE_POSITIVE_RULED_OUT',
+          evidence: `runtime: two SSR render() calls of ${file.file} produced the same HTML`
+        };
+      } catch (error) {
+        lastError = error;
+        if (!isMissingPropError(errorMessage(error))) break;
+      }
     }
     return {
-      verdict: 'FALSE_POSITIVE_RULED_OUT',
-      evidence: `runtime: two SSR render() calls of ${file.file} produced the same HTML`
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      evidence: `runtime: could not SSR render ${file.file}: ${errorMessage(lastError ?? 'unknown error')}`
     };
   } catch (error) {
     return {

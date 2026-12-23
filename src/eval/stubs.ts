@@ -95,9 +95,43 @@ export const version = 'eval';
 export const prerendering = false;
 `;
 
-export const APP_SERVER = `function remote(fn) {
-  const run = async (arg) => (typeof fn === 'function' ? fn(arg) : undefined);
-  run.refresh = async () => {};
+export const APP_SERVER = `function deepData() {
+  const store = new Set();
+  const fn = function () {};
+  return new Proxy(fn, {
+    apply() { return Promise.resolve(deepData()); },
+    construct() { return deepData(); },
+    get(_t, prop) {
+      if (prop === 'then' || prop === '__esModule') return undefined;
+      if (prop === Symbol.toPrimitive) return () => 0;
+      if (prop === Symbol.iterator) return store[Symbol.iterator].bind(store);
+      if (prop === 'toString') return () => '';
+      if (prop === 'valueOf') return () => 0;
+      if (prop === 'length' || prop === 'size' || prop === 'width' || prop === 'height') return 0;
+      if (prop === 'type') return 'Topology';
+      if (prop === 'arcs') return [];
+      if (prop === 'geometries') return [];
+      if (prop === 'features') return [];
+      if (prop === 'coordinates') return [];
+      if (typeof prop === 'symbol') return undefined;
+      return deepData();
+    },
+    has() { return true; }
+  });
+}
+function remote(fn) {
+  const run = async (arg) => {
+    try {
+      if (typeof fn === 'function') {
+        const result = await fn(arg);
+        if (result !== undefined && result !== null) return result;
+      }
+    } catch {
+      /* network / filesystem unavailable in harness */
+    }
+    return deepData();
+  };
+  run.refresh = async () => deepData();
   run.set = () => {};
   run.withOverride = () => () => {};
   return run;
@@ -116,7 +150,7 @@ export function getRequestEvent() {
     params: {},
     url: new URL('https://example.test/'),
     route: { id: '/' },
-    fetch: async () => new Response('{}'),
+    fetch: async () => new Response(JSON.stringify({ type: 'Topology', objects: { countries: { type: 'GeometryCollection', geometries: [] }, states: { type: 'GeometryCollection', geometries: [] } }, arcs: [] }), { headers: { 'Content-Type': 'application/json' } }),
     locals: {},
     request: new Request('https://example.test/')
   };
@@ -680,12 +714,44 @@ export default { ${parts.join(', ')} };
 }
 
 const STUB_RUNTIME = `function noop() {}
+function collectionStub(kind, special) {
+  const store = kind === 'map' ? new Map() : new Set();
+  const self = {
+    add(value) { store.add(value); return self; },
+    delete(key) { return store.delete(key); },
+    has(key) { return store.has(key); },
+    clear() { store.clear(); },
+    forEach(cb) { store.forEach((value, key) => cb(value, key, self)); },
+    get(key) { return store instanceof Map ? store.get(key) : undefined; },
+    set(key, value) { if (store instanceof Map) store.set(key, value); return self; },
+    keys() { return store.keys(); },
+    values() { return store.values(); },
+    entries() { return store.entries(); },
+    get size() { return store.size; },
+    [Symbol.iterator]() { return store[Symbol.iterator](); }
+  };
+  return new Proxy(self, {
+    get(target, prop, recv) {
+      if (prop in target || typeof prop === 'symbol') return Reflect.get(target, prop, recv);
+      return stubValue(String(prop), special);
+    },
+    has() { return true; }
+  });
+}
 function deepStub(special) {
+  const store = new Set();
   const fn = function () {};
   return new Proxy(fn, {
-    apply(_t, _this, args) {
-      if (args.length === 0) return deepStub(special);
-      return deepStub(special);
+    apply(_t, _this, _args) {
+      const value = deepStub(special);
+      return new Proxy(value, {
+        get(target, prop, recv) {
+          if (prop === 'then') {
+            return (onFulfilled, onRejected) => Promise.resolve(target).then(onFulfilled, onRejected);
+          }
+          return Reflect.get(target, prop, recv);
+        }
+      });
     },
     construct() {
       return deepStub(special);
@@ -693,16 +759,29 @@ function deepStub(special) {
     get(_target, prop) {
       if (prop === 'then' || prop === '__esModule') return undefined;
       if (prop === Symbol.toPrimitive) return () => 0;
-      if (prop === Symbol.iterator) return function* () {};
+      if (prop === Symbol.iterator) return store[Symbol.iterator].bind(store);
       if (prop === Symbol.asyncIterator) return async function* () {};
       if (prop === 'toString') return () => '';
       if (prop === 'valueOf') return () => 0;
       if (prop === 'length') return 0;
-      if (prop === 'size') return 0;
+      if (prop === 'size') return store.size;
+      if (prop === 'add') return (value) => { store.add(value); return deepStub(special); };
+      if (prop === 'delete') return (value) => store.delete(value);
+      if (prop === 'has') return (value) => store.has(value);
+      if (prop === 'clear') return () => { store.clear(); };
+      if (prop === 'forEach') return (cb) => { store.forEach((value) => cb(value, value, deepStub(special))); };
+      if (prop === 'get') return () => deepStub(special);
+      if (prop === 'set') return () => deepStub(special);
+      if (prop === 'keys' || prop === 'values' || prop === 'entries') return () => store[prop]();
+      if (prop === 'fromArray') return () => deepStub(special);
+      if (prop === 'subscribe') return (run) => { try { run(deepStub(special)); } catch {} return () => {}; };
+      if (prop === 'update') return (fn) => { try { fn(deepStub(special)); } catch {} };
       if (typeof prop === 'symbol') return undefined;
       return stubValue(String(prop), special);
     },
-    has() { return true; }
+    has() { return true; },
+    set() { return true; },
+    defineProperty() { return true; }
   });
 }
 function stubValue(name, special) {
@@ -711,8 +790,16 @@ function stubValue(name, special) {
   if (/^[A-Z]/.test(name)) {
     const ctor = class {};
     return new Proxy(ctor, {
-      construct(target, args) {
-        try { return Reflect.construct(target, args); } catch { return deepStub(special); }
+      construct(_target, args) {
+        if (/Set$/.test(name)) return collectionStub('set', special);
+        if (/Map$/.test(name)) return collectionStub('map', special);
+        const instance = deepStub(special);
+        for (const arg of args) {
+          if (arg && typeof arg === 'object') {
+            try { Object.assign(instance, arg); } catch { /* optional */ }
+          }
+        }
+        return instance;
       },
       apply() { return deepStub(special); },
       get(target, prop, recv) {

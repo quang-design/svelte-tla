@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compile, compileModule } from 'svelte/compiler';
-import { repoRoot } from '../models.ts';
+import { repoRoot, resolvePackageFile } from '../models.ts';
 import {
   APP_ENV,
   APP_NAVIGATION,
@@ -135,6 +135,17 @@ function splitSpecifier(specifier: string): { name: string; subpath: string } {
   return { name: specifier.slice(0, slash), subpath: specifier.slice(slash + 1) };
 }
 
+function splitAssetQuery(specifier: string): { bare: string; query: string } {
+  const q = specifier.indexOf('?');
+  if (q === -1) return { bare: specifier, query: '' };
+  return { bare: specifier.slice(0, q), query: specifier.slice(q + 1) };
+}
+
+function hasQueryFlag(query: string, flag: string): boolean {
+  if (!query) return false;
+  return query.split('&').some((part) => part === flag || part.startsWith(flag + '='));
+}
+
 function exportTarget(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
   if (!value || typeof value !== 'object') return undefined;
@@ -190,10 +201,15 @@ function packageScore(root: string): number {
 
 export type CompilerOptions = {
   reactivityProbeHref?: string;
+  svelteClientHref?: string;
 };
 
 export function createCompiler(checkout: string, options: CompilerOptions = {}): CompileRepo {
-  const dir = join(tmpdir(), 'svelte-tla-eval', hash(checkout + (options.reactivityProbeHref ?? '')));
+  const dir = join(
+    tmpdir(),
+    'svelte-tla-eval',
+    hash(checkout + (options.reactivityProbeHref ?? '') + (options.svelteClientHref ?? ''))
+  );
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const emitted = new Map<string, string>();
@@ -312,6 +328,65 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     if (specifier === '@internationalized/date') return writeOut('dates.js', DATES);
     if (specifier === 'dequal' || specifier.startsWith('dequal/')) return writeOut('dequal.js', DEQUAL);
     if (specifier === 'lz-string') return writeOut('lz-string.js', LZ_STRING);
+    if (specifier === 'zod' || specifier.startsWith('zod/')) {
+      return writeOut(
+        'zod.js',
+        `function chain() {
+  const api = new Proxy({
+    optional() { return chain(); },
+    nullable() { return chain(); },
+    nullish() { return chain(); },
+    array() { return chain(); },
+    default() { return chain(); },
+    transform() { return chain(); },
+    refine() { return chain(); },
+    pipe() { return chain(); },
+    describe() { return chain(); },
+    catch() { return chain(); },
+    regex() { return chain(); },
+    min() { return chain(); },
+    max() { return chain(); },
+    length() { return chain(); },
+    email() { return chain(); },
+    url() { return chain(); },
+    uuid() { return chain(); },
+    nonempty() { return chain(); },
+    positive() { return chain(); },
+    negative() { return chain(); },
+    int() { return chain(); },
+    finite() { return chain(); },
+    parse(v) { return v; },
+    safeParse(v) { return { success: true, data: v }; },
+    parseAsync(v) { return Promise.resolve(v); }
+  }, {
+    get(target, prop, recv) {
+      if (prop in target) return Reflect.get(target, prop, recv);
+      if (typeof prop === 'string') return (..._args) => chain();
+      return undefined;
+    }
+  });
+  return api;
+}
+export const z = {
+  string: () => chain(),
+  number: () => chain(),
+  boolean: () => chain(),
+  object: () => chain(),
+  array: () => chain(),
+  enum: () => chain(),
+  literal: () => chain(),
+  union: () => chain(),
+  record: () => chain(),
+  any: () => chain(),
+  unknown: () => chain(),
+  void: () => chain(),
+  date: () => chain(),
+  coerce: { string: () => chain(), number: () => chain(), boolean: () => chain() }
+};
+export default z;
+`
+      );
+    }
     if (specifier.endsWith('.css')) return writeOut('empty-css.js', 'export default {};\n');
     const empty = emitVirtual('empty.svelte', EMPTY_SVELTE, 'svelte');
     const names = importNames(statement);
@@ -553,21 +628,54 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     return resolvePackageEntry(root, json, subpath);
   }
 
+  function emitAssetModule(absPath: string | undefined, query: string, label: string): string {
+    if (hasQueryFlag(query, 'raw')) {
+      const source = absPath && isFile(absPath) ? readFileSync(absPath, 'utf8') : '';
+      return writeOut(`asset-raw-${hash(label)}.js`, `export default ${JSON.stringify(source)};\n`);
+    }
+    return writeOut(`asset-url-${hash(label)}.js`, `export default ${JSON.stringify('data:,')};\n`);
+  }
+
+  function resolveSvelteHref(specifier: string, generate: CompileGenerate): string | undefined {
+    if (generate === 'server') {
+      if (specifier === 'svelte') return pathToFileURL(resolvePackageFile('svelte', 'src', 'index-server.js')).href;
+      if (specifier === 'svelte/internal') return pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'index.js')).href;
+      if (specifier === 'svelte/internal/server') {
+        return pathToFileURL(resolvePackageFile('svelte', 'src', 'internal', 'server', 'index.js')).href;
+      }
+      if (specifier === 'svelte/legacy') return pathToFileURL(resolvePackageFile('svelte', 'src', 'legacy', 'legacy-server.js')).href;
+      if (specifier.startsWith('svelte/')) return installedHref(specifier);
+      return pathToFileURL(resolvePackageFile('svelte', 'src', 'index-server.js')).href;
+    }
+    if (specifier === 'svelte' && options.svelteClientHref) return options.svelteClientHref;
+    return installedHref(specifier);
+  }
+
   function resolveSpecifier(fromFile: string, specifier: string, generate: CompileGenerate, statement: string): string {
     if (specifier.startsWith('node:')) return specifier;
     if (specifier === 'svelte/reactivity' && options.reactivityProbeHref) {
       return options.reactivityProbeHref;
     }
     if (specifier === 'svelte' || specifier.startsWith('svelte/')) {
-      const href = installedHref(specifier);
+      const href = resolveSvelteHref(specifier, generate);
       return href ?? stubHref(specifier, statement);
     }
     if (specifier.includes('$types')) return stubHref(specifier, statement);
+    const { bare, query } = splitAssetQuery(specifier);
+    const isAsset = hasQueryFlag(query, 'url') || hasQueryFlag(query, 'raw');
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
-      const base = specifier.startsWith('/') ? specifier : join(dirname(fromFile), specifier);
+      const base = bare.startsWith('/') ? bare : join(dirname(fromFile), bare);
       const found = resolveFile(base);
+      if (isAsset) return emitAssetModule(found, query, `${fromFile}:${specifier}`);
       if (!found) throw new Error(`missing relative import ${specifier} from ${fromFile}`);
       return emit(found, generate);
+    }
+    if (isAsset) {
+      const aliased = resolveAlias(fromFile, bare);
+      if (aliased) return emitAssetModule(aliased, query, `${fromFile}:${specifier}`);
+      const workspace = resolveWorkspace(bare);
+      if (workspace) return emitAssetModule(workspace, query, `${fromFile}:${specifier}`);
+      return emitAssetModule(undefined, query, `${fromFile}:${specifier}`);
     }
     const aliased = resolveAlias(fromFile, specifier);
     if (aliased) return emit(aliased, generate);
@@ -602,10 +710,12 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     const source = readFileSync(absPath, 'utf8');
     const outName = `${generate}-${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
     emitted.set(cacheKey, pathToFileURL(join(dir, outName)).href);
-    let js = source;
     if (absPath.endsWith('.json')) {
-      js = `export default ${source};\n`;
-    } else if (absPath.endsWith('.svelte')) {
+      writeFileSync(join(dir, outName), `export default ${source};\n`);
+      return pathToFileURL(join(dir, outName)).href;
+    }
+    let js = source;
+    if (absPath.endsWith('.svelte')) {
       js = compile(source, { generate, filename: absPath, dev: false }).js.code;
     } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
       const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
