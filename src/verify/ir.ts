@@ -1701,8 +1701,8 @@ function hostPropInit(prop: string): string {
     prop === 'disabled' ||
     prop === 'hidden' ||
     prop === 'open' ||
-    prop.startsWith('is') ||
-    prop.startsWith('has')
+    /^is[A-Z]/.test(prop) ||
+    /^has[A-Z]/.test(prop)
   ) {
     return 'false';
   }

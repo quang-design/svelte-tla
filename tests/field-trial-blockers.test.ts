@@ -555,6 +555,47 @@ $effect(() => {
     expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
   });
 
+  it('stores deepProps writes on the same stub without leaking across siblings', async () => {
+    const { deepProps } = await import('../src/verify/deep-props.ts');
+    const props = deepProps();
+    const importer = async () => function Comp() {};
+    props.this = importer;
+    expect(props.this).toBe(importer);
+    const sibling = props.other as Record<string, unknown>;
+    sibling.this = 1;
+    expect(props.this).toBe(importer);
+    expect(sibling.this).toBe(1);
+    props.missing = undefined;
+    expect(props.missing).toBeUndefined();
+  });
+
+  it('does not treat hash/issues as boolean host fields', async () => {
+    const root = fixture({
+      'src/Hash.svelte': `<script>
+  let open = $state(false);
+  $effect(() => {
+    const onNav = (event) => {
+      if (event.hash === '#x' || event.issues > 0) open = true;
+    };
+    const id = setTimeout(() => onNav({ hash: '#x', issues: 1 }), 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{open}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const hash = slice!.cells.find((cell) => cell.name.includes('hash'));
+    const issues = slice!.cells.find((cell) => cell.name.includes('issues'));
+    expect(hash?.init).not.toBe('false');
+    expect(issues?.init).not.toBe('false');
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/host_\w+hashOn\s*=/);
+    expect(source).not.toMatch(/host_\w+issuesOn\s*=/);
+  });
+
   it('does not emit boolean toggles for host_ event cells', async () => {
     const root = fixture({
       'src/Swipe.svelte': `<script>
@@ -626,8 +667,17 @@ export default defineConfig({
       'src/Defined.svelte': `<script>
   import WorkerCtor from './worker.js?worker';
   import SharedCtor from './worker.js?sharedworker';
+  // don't confuse the scanner with an apostrophe
   let label = $state(APP_VERSION);
   const note = 'APP_VERSION stays literal';
+  const stamped = \`build \${APP_BUILD_HASH}\`;
+  const slash = /[/*]/;
+  const escaped = /\\/\\//g;
+  let count = 4;
+  const total = 2;
+  const ratio = count++ / total;
+  const obj = { in: 8 };
+  const member = obj.in / 2;
   const worker = new WorkerCtor();
   worker.postMessage(APP_BUILD_HASH);
   const shared = new SharedCtor();
@@ -635,7 +685,9 @@ export default defineConfig({
   shared.port.postMessage('hi');
 </script>
 <p>{label}</p>
-<span>{note}</span>`
+<span>{note}</span>
+<em>{stamped}</em>
+<small>{ratio}{member}</small>`
     });
     const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
@@ -645,6 +697,12 @@ export default defineConfig({
     const emitted = await Bun.file(new URL(href)).text();
     expect(emitted).toContain('APP_VERSION stays literal');
     expect(emitted).not.toMatch(/\.APP_VERSION\b/);
+    expect(emitted).toContain('build ${"deadbeef"}');
+    expect(emitted).toContain('/[/*]/');
+    expect(emitted).toContain('/\\/\\//g');
+    expect(emitted).toContain('count++ / total');
+    expect(emitted).toContain('obj.in / 2');
+    expect(emitted).toContain('$.proxy("9.9.9")');
     const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
     expect(typeof mod.default).toBe('function');
     const target = document.createElement('div');
@@ -654,10 +712,232 @@ export default defineConfig({
       flushSync();
       expect(target.textContent).toContain('9.9.9');
       expect(target.textContent).toContain('APP_VERSION stays literal');
+      expect(target.textContent).toContain('build deadbeef');
       unmount(instance as never);
     } finally {
       target.remove();
     }
+  });
+
+  it('replaces shorthand and dotted Vite defines without corrupting emit', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Defined.svelte': `<script>
+  const packed = { APP_VERSION };
+  const env = process.env.NODE_ENV;
+  const foo = { process: { env: { NODE_ENV: 'keep-member' } } };
+  const member = foo.process.env.NODE_ENV;
+  const note = 'process.env.NODE_ENV stays literal';
+</script>
+<p>{packed.APP_VERSION}</p>
+<span>{env}</span>
+<em>{note}</em>
+<small>{member}</small>`
+    });
+    const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const { mount, unmount, flushSync } = await loadSvelte();
+    const href = createCompiler(root).emit(join(root, 'src/Defined.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('APP_VERSION: "9.9.9"');
+    expect(emitted).toContain('"production"');
+    expect(emitted).toContain('process.env.NODE_ENV stays literal');
+    expect(emitted).toContain('foo.process.env.NODE_ENV');
+    expect(emitted).not.toContain('env = process.env.NODE_ENV');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    expect(typeof mod.default).toBe('function');
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const instance = mount(mod.default as never, { target });
+      flushSync();
+      expect(target.textContent).toContain('9.9.9');
+      expect(target.textContent).toContain('production');
+      expect(target.textContent).toContain('process.env.NODE_ENV stays literal');
+      expect(target.textContent).toContain('keep-member');
+      unmount(instance as never);
+    } finally {
+      target.remove();
+    }
+  });
+
+  it('keeps local, assigned, and commented Vite defines from rewriting emit', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    // DEV_FLAG: JSON.stringify('no'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Defined.svelte': `<script>
+  const env = process.env.NODE_ENV;
+  function localEnv() {
+    const process = { env: { NODE_ENV: 'local-env' } };
+    return process.env.NODE_ENV;
+  }
+  function localVer() {
+    const APP_VERSION = 'local-ver';
+    return APP_VERSION;
+  }
+  function assignEnv() {
+    process.env.NODE_ENV = 'mutated';
+    return process.env.NODE_ENV;
+  }
+  const flag = typeof DEV_FLAG === 'undefined' ? 'no-flag' : DEV_FLAG;
+</script>
+<p>{env}</p>
+<span>{localEnv()}</span>
+<em>{localVer()}</em>
+<small>{flag}</small>
+<i>{assignEnv()}</i>`
+    });
+    const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const { mount, unmount, flushSync } = await loadSvelte();
+    const href = createCompiler(root).emit(join(root, 'src/Defined.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('"production"');
+    expect(emitted).toContain("NODE_ENV: 'local-env'");
+    expect(emitted).toContain("APP_VERSION = 'local-ver'");
+    expect(emitted).toContain("process.env.NODE_ENV = 'mutated'");
+    expect(emitted).toContain('DEV_FLAG');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    expect(typeof mod.default).toBe('function');
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const instance = mount(mod.default as never, { target });
+      flushSync();
+      expect(target.textContent).toContain('production');
+      expect(target.textContent).toContain('local-env');
+      expect(target.textContent).toContain('local-ver');
+      expect(target.textContent).toContain('no-flag');
+      unmount(instance as never);
+    } finally {
+      target.remove();
+    }
+  });
+
+  it('ignores commented Vite define keys', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    // 'DEV_FLAG': JSON.stringify('no'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Flag.svelte': `<script>
+  const flag = typeof DEV_FLAG === 'undefined' ? 'no-flag' : DEV_FLAG;
+</script>
+<p>{flag}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Flag.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('DEV_FLAG');
+    expect(emitted).not.toContain('"no"');
+  });
+
+  it('keeps nested define scopes and assignment reads aligned with Vite', async () => {
+    const root = fixture({
+      'vite.config.ts': `export default { define: { APP_VERSION: JSON.stringify('9.9.9'), 'process.env.NODE_ENV': JSON.stringify('production') } };\n`,
+      'src/scopes.js': `export const before = APP_VERSION;
+{
+  function APP_VERSION() { return 'inner'; }
+  const inside = APP_VERSION;
+}
+export const after = APP_VERSION;
+export function computed(obj) {
+  obj[APP_VERSION] = process.env.NODE_ENV;
+  return obj;
+}
+export function def(a = APP_VERSION) {
+  var APP_VERSION = 'local';
+  return a;
+}
+export function sw(n) {
+  switch (n) {
+    case 1:
+      let APP_VERSION = 'local';
+      return APP_VERSION;
+  }
+  return APP_VERSION;
+}
+export class C {
+  static {
+    let APP_VERSION = 'local';
+    this.v = APP_VERSION;
+  }
+}
+export const K = class APP_VERSION {
+  method() { return APP_VERSION; }
+};
+export const free = APP_VERSION;
+export function assignShort(next) {
+  ({ APP_VERSION } = next);
+  return next;
+}
+export function assignShortDef(next) {
+  ({ APP_VERSION = 0 } = next);
+  return next;
+}
+export function disc(n) {
+  switch (APP_VERSION) {
+    case '9.9.9':
+      let APP_VERSION = 'local';
+      return APP_VERSION;
+  }
+  return n;
+}
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/scopes.js'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('export const before = "9.9.9"');
+    expect(emitted).toContain('export const after = "9.9.9"');
+    expect(emitted).toContain('export const free = "9.9.9"');
+    expect(emitted).toContain('const inside = APP_VERSION');
+    expect(emitted).toContain('obj["9.9.9"] = "production"');
+    expect(emitted).toContain('a = "9.9.9"');
+    expect(emitted).toContain("return APP_VERSION;");
+    expect(emitted).toContain('this.v = APP_VERSION');
+    expect(emitted).toContain('method() { return APP_VERSION; }');
+    expect(emitted).toContain('({ APP_VERSION } = next)');
+    expect(emitted).toContain('({ APP_VERSION = 0 } = next)');
+    expect(emitted).toContain('switch ("9.9.9")');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as {
+      before: string;
+      after: string;
+      free: string;
+      def: (a?: string) => string;
+      sw: (n: number) => string;
+      computed: (obj: Record<string, string>) => Record<string, string>;
+      disc: (n: string) => string;
+    };
+    expect(mod.before).toBe('9.9.9');
+    expect(mod.after).toBe('9.9.9');
+    expect(mod.free).toBe('9.9.9');
+    expect(mod.def()).toBe('9.9.9');
+    expect(mod.sw(1)).toBe('local');
+    expect(mod.sw(0)).toBe('9.9.9');
+    expect(mod.computed({})['9.9.9']).toBe('production');
+    expect(mod.disc('no')).toBe('local');
   });
 
   it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
