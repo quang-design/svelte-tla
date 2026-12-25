@@ -641,8 +641,10 @@ function localsIn(fn: AstNode, ctx: PrintCtx): ModelCell[] {
 
 function paramBinds(fn: AstNode, ctx: PrintCtx): string[] {
   const lines: string[] = [];
+  if (!ctx.bindings) ctx.bindings = new Set();
   for (const param of Array.isArray(fn.params) ? fn.params : []) {
     for (const name of patternNames(asNode(param))) {
+      ctx.bindings.add(name);
       lines.push(`const ${name} = ${ctx.editValue};`);
     }
   }
@@ -1853,7 +1855,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         for (const cell of cells) {
           if (cell.file !== target.file) continue;
           if (binding.local !== cell.name && binding.imported !== cell.name) continue;
-          imported.add(binding.local);
+          if (!libRelPath(binding.source)) imported.add(binding.local);
           importedCells.push({ name: binding.local, init: safeImportedInit(cell.init) });
         }
       }
