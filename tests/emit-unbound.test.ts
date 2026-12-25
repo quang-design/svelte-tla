@@ -358,7 +358,32 @@ export const user = writable(seed);
     const source = sliceSource(root, 'lifecycle-async');
     expect(source).toMatch(/\blet n = max\b/);
     expect(source).toMatch(/\blet alias = bump\b/);
+    expect(source).toMatch(/\blet bump = /);
     expect(source).not.toMatch(/\blet alias = 0\b/);
+    const check = await runTlaTs(source, 'alias-init.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/ReferenceError|is not defined/);
+  });
+
+  it('declares destructured locals used in lifecycle slices', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const user = { role: 'admin' };
+  const { role } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (role) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet role = /);
+    const check = await runTlaTs(source, 'destructure-local.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/ReferenceError/);
   });
 
   it('does not emit undeclared free identifier writes', async () => {
