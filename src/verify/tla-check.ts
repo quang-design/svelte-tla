@@ -23,37 +23,55 @@ function asState(state: Record<string, unknown> | undefined): Record<string, Tra
   return out;
 }
 
-export async function runTlaTs(source: string, fileName = 'slice.tla.ts'): Promise<TlaTsResult> {
+let tlaGate: Promise<void> = Promise.resolve();
+
+async function withTlaLock<T>(work: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const previous = tlaGate;
+  tlaGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
   try {
-    const compiled = await compile({ source, fileName });
-    const result = await check({
-      source: compiled.source,
-      config: compiled.config,
-      loadModule: compiled.loadModule,
-      preparedModules: compiled.preparedModules,
-      onPrint: () => {}
-    });
-    if (result.status === 'success') return { status: 'ok', trace: [] };
-    if (result.status === 'invariant-violation' && result.violation) {
-      const trace: TraceStep[] = result.violation.trace.map((step) => {
-        const mapped: TraceStep = { state: asState(step.state as Record<string, unknown>) };
-        if (step.action) mapped.action = step.action;
-        return mapped;
-      });
-      return { status: 'violation', name: result.violation.name, trace };
-    }
-    return {
-      status: 'error',
-      trace: [],
-      message: result.failure?.message ?? result.status
-    };
-  } catch (error) {
-    return {
-      status: 'error',
-      trace: [],
-      message: error instanceof Error ? error.message : String(error)
-    };
+    return await work();
+  } finally {
+    release();
   }
+}
+
+export async function runTlaTs(source: string, fileName = 'slice.tla.ts'): Promise<TlaTsResult> {
+  return withTlaLock(async () => {
+    try {
+      const compiled = await compile({ source, fileName });
+      const result = await check({
+        source: compiled.source,
+        config: compiled.config,
+        loadModule: compiled.loadModule,
+        preparedModules: compiled.preparedModules,
+        onPrint: () => {}
+      });
+      if (result.status === 'success') return { status: 'ok', trace: [] };
+      if (result.status === 'invariant-violation' && result.violation) {
+        const trace: TraceStep[] = result.violation.trace.map((step) => {
+          const mapped: TraceStep = { state: asState(step.state as Record<string, unknown>) };
+          if (step.action) mapped.action = step.action;
+          return mapped;
+        });
+        return { status: 'violation', name: result.violation.name, trace };
+      }
+      return {
+        status: 'error',
+        trace: [],
+        message: result.failure?.message ?? result.status
+      };
+    } catch (error) {
+      return {
+        status: 'error',
+        trace: [],
+        message: error instanceof Error ? error.message : String(error)
+      };
+    }
+  });
 }
 
 export function formatTrace(trace: TraceStep[]): string {

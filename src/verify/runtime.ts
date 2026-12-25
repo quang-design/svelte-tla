@@ -314,6 +314,32 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
+function installTimerProbe(counts: Record<string, number>): () => void {
+  const originalTimeout = globalThis.setTimeout.bind(globalThis);
+  const originalInterval = globalThis.setInterval.bind(globalThis);
+  const originalRaf =
+    typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
+  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+    return originalTimeout(handler as never, timeout, ...args);
+  }) as unknown as typeof setTimeout;
+  globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+    return originalInterval(handler as never, timeout, ...args);
+  }) as unknown as typeof setInterval;
+  if (originalRaf) {
+    globalThis.requestAnimationFrame = ((handler: FrameRequestCallback) => {
+      counts.timerCalls = (counts.timerCalls ?? 0) + 1;
+      return originalRaf(handler);
+    }) as typeof requestAnimationFrame;
+  }
+  return () => {
+    globalThis.setTimeout = originalTimeout as typeof setTimeout;
+    globalThis.setInterval = originalInterval as typeof setInterval;
+    if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+  };
+}
+
 function installTimerIntercepts(
   unmounted: { value: boolean },
   counts: Record<string, number>
@@ -466,6 +492,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   const restoreTimers: (() => void) & { flush: () => void; endDrain: () => void } = wantsTimers
     ? installTimerIntercepts(unmounted, counts)
     : Object.assign(() => {}, { flush: () => {}, endDrain: () => {} });
+  const restoreTimerProbe = wantsTimers ? () => {} : installTimerProbe(counts);
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
@@ -504,7 +531,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     const wantsFetch = /\bfetch\s*\(/.test(file.source);
     const wantsGum = /\bgetUserMedia\b/.test(file.source);
     const wantsXhr = /\bXMLHttpRequest\b/.test(file.source);
-    const timerWait = wantsTimers || wantsFetch || wantsGum || wantsXhr ? 20 : 0;
+    const timerWaitMs = () =>
+      (counts.timerCalls ?? 0) > 0 || wantsFetch || wantsGum || wantsXhr ? 20 : 0;
     if (wantsFetch || wantsGum) {
       for (let turn = 0; turn < 20; turn += 1) {
         flushSync();
@@ -519,7 +547,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       restoreXhr.flush();
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
-      await yieldTimer(flushSync, timerWait);
+      await yieldTimer(flushSync, timerWaitMs());
     }
     unmount(instance as never);
     flushSync();
@@ -532,9 +560,9 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       restoreXhr.flush();
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
-      await yieldTimer(flushSync, timerWait);
+      await yieldTimer(flushSync, timerWaitMs());
       resolveIntercepts(intercepts);
-      await yieldTimer(flushSync, timerWait);
+      await yieldTimer(flushSync, timerWaitMs());
       if (wantsXhr) {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 40);
@@ -544,7 +572,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     } else {
       await yieldRuntime(flushSync);
       resolveIntercepts(intercepts);
-      await yieldTimer(flushSync, timerWait);
+      await yieldTimer(flushSync, timerWaitMs());
     }
     const detachedAfter = nodes.map((node) => node.textContent ?? '');
     return {
@@ -565,6 +593,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     target.remove();
     intercepts.restore();
     restoreTimers();
+    restoreTimerProbe();
     restoreXhr();
   }
 }

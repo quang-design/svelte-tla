@@ -646,7 +646,27 @@ export default z;
   }
 
   function emitAssetModule(absPath: string | undefined, query: string, label: string): string {
-    if (hasQueryFlag(query, 'worker') || hasQueryFlag(query, 'sharedworker')) {
+    if (hasQueryFlag(query, 'sharedworker')) {
+      return writeOut(
+        `asset-sharedworker-${hash(label)}.js`,
+        `export default class {
+  constructor() {
+    this.port = {
+      start() {},
+      close() {},
+      postMessage() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return false; }
+    };
+  }
+  addEventListener() {}
+  removeEventListener() {}
+}
+`
+      );
+    }
+    if (hasQueryFlag(query, 'worker')) {
       return writeOut(
         `asset-worker-${hash(label)}.js`,
         `export default class {
@@ -702,18 +722,52 @@ export default z;
 
   const viteDefines = parseViteDefines();
 
+  function replaceFreeIdent(source: string, key: string, value: string): string {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(escaped, 'g');
+    let out = '';
+    let last = 0;
+    let quote: string | undefined;
+    for (let i = 0; i < source.length; i++) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === '\\') {
+          i += 1;
+          continue;
+        }
+        if (ch === quote) quote = undefined;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      re.lastIndex = i;
+      const match = re.exec(source);
+      if (!match || match.index !== i) continue;
+      const before = source[i - 1];
+      const after = source[i + key.length];
+      if (before === '.' || (before && /[\w$]/.test(before)) || (after && /[\w$]/.test(after))) continue;
+      out += source.slice(last, i) + value;
+      last = i + key.length;
+      i = last - 1;
+    }
+    return out + source.slice(last);
+  }
+
   function applyDefines(source: string): string {
     let out = source;
     const applied = new Set<string>();
     for (const [key, value] of viteDefines) {
-      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(`\\b${escaped}\\b`, 'g'), value);
+      out = replaceFreeIdent(out, key, value);
       applied.add(key);
     }
     for (const match of out.matchAll(/\bAPP_[A-Z0-9_]+\b/g)) {
       const key = match[0];
       if (!key || applied.has(key)) continue;
-      out = out.replace(new RegExp(`\\b${key}\\b`, 'g'), '""');
+      const before = out[match.index! - 1];
+      if (before === '.') continue;
+      out = replaceFreeIdent(out, key, '""');
       applied.add(key);
     }
     return out;
