@@ -719,6 +719,72 @@ export const out = user;
     expect(check.status, check.message).toBe('violation');
   });
 
+  it('declares local functions named inside destructured object inits', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  function bump() { return 1; }
+  let n = $state(0);
+  const { box } = { box: { bump } };
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (box) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet box = /);
+    const check = await runTlaTs(source, 'destructure-fn-init.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/bump is not defined|ReferenceError/);
+  });
+
+  it('resolves imported object shorthand values in the exporting module', async () => {
+    const root = fixture({
+      'src/lib/user.ts': `const ready = true;
+export const user = { ready };
+`,
+      'src/Host.svelte': `<script>
+  import { user } from '$lib/user';
+  const ready = false;
+  let n = $state(0);
+  const { ready: flag } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (flag) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet flag = true\b/);
+    const check = await runTlaTs(source, 'imported-shorthand.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('prints computed keys and stubbed spreads in destructure inits', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const { user } = { user: { ['a' + 'b']: 1 } };
+  const { rest } = { rest: [...mystery] };
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (user || rest) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\.\.\.0\b/);
+    const check = await runTlaTs(source, 'computed-spread.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/Property assignment expected|SyntaxError|is not iterable/);
+  });
+
   it('does not emit undeclared free identifier writes', async () => {
     const root = fixture({
       'src/Host.svelte': `<script>
