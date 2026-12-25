@@ -769,6 +769,90 @@ export default defineConfig({
     }
   });
 
+  it('keeps local, assigned, and commented Vite defines from rewriting emit', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    // DEV_FLAG: JSON.stringify('no'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Defined.svelte': `<script>
+  const env = process.env.NODE_ENV;
+  function localEnv() {
+    const process = { env: { NODE_ENV: 'local-env' } };
+    return process.env.NODE_ENV;
+  }
+  function localVer() {
+    const APP_VERSION = 'local-ver';
+    return APP_VERSION;
+  }
+  function assignEnv() {
+    process.env.NODE_ENV = 'mutated';
+    return process.env.NODE_ENV;
+  }
+  const flag = typeof DEV_FLAG === 'undefined' ? 'no-flag' : DEV_FLAG;
+</script>
+<p>{env}</p>
+<span>{localEnv()}</span>
+<em>{localVer()}</em>
+<small>{flag}</small>
+<i>{assignEnv()}</i>`
+    });
+    const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const { mount, unmount, flushSync } = await loadSvelte();
+    const href = createCompiler(root).emit(join(root, 'src/Defined.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('"production"');
+    expect(emitted).toContain("NODE_ENV: 'local-env'");
+    expect(emitted).toContain("APP_VERSION = 'local-ver'");
+    expect(emitted).toContain("process.env.NODE_ENV = 'mutated'");
+    expect(emitted).toContain('DEV_FLAG');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    expect(typeof mod.default).toBe('function');
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const instance = mount(mod.default as never, { target });
+      flushSync();
+      expect(target.textContent).toContain('production');
+      expect(target.textContent).toContain('local-env');
+      expect(target.textContent).toContain('local-ver');
+      expect(target.textContent).toContain('no-flag');
+      unmount(instance as never);
+    } finally {
+      target.remove();
+    }
+  });
+
+  it('ignores commented Vite define keys', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    // 'DEV_FLAG': JSON.stringify('no'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Flag.svelte': `<script>
+  const flag = typeof DEV_FLAG === 'undefined' ? 'no-flag' : DEV_FLAG;
+</script>
+<p>{flag}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Flag.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('DEV_FLAG');
+    expect(emitted).not.toContain('"no"');
+  });
+
   it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
     const root = fixture({
       'src/lib/stores.ts': `import { writable } from 'svelte/store';

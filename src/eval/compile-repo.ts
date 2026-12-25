@@ -696,7 +696,8 @@ export default z;
       const source = readFileSync(path, 'utf8');
       const block = /define\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(source) ?? /define\s*:\s*\{([\s\S]*?)\}/.exec(source);
       if (!block?.[1]) continue;
-      for (const match of block[1].matchAll(/(['"]?)([A-Za-z_$][\w.$]*)\1\s*:\s*([^,\n]+)/g)) {
+      const defineBlock = stripDefineComments(block[1]);
+      for (const match of defineBlock.matchAll(/(['"]?)([A-Za-z_$][\w.$]*)\1\s*:\s*([^,\n]+)/g)) {
         const key = match[2];
         if (!key) continue;
         let value = match[3]?.trim() ?? '';
@@ -721,6 +722,49 @@ export default z;
     return defines;
   }
 
+  function stripDefineComments(source: string): string {
+    let out = '';
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i];
+      const next = source[i + 1];
+      if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch;
+        out += ch;
+        i += 1;
+        while (i < source.length) {
+          out += source[i];
+          if (source[i] === '\\') {
+            i += 1;
+            if (i < source.length) out += source[i];
+            i += 1;
+            continue;
+          }
+          if (source[i] === quote) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < source.length && source[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i + 1 < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+        i += 2;
+        continue;
+      }
+      out += ch;
+      i += 1;
+    }
+    return out;
+  }
+
   const viteDefines = parseViteDefines();
 
   function replaceFreeIdent(source: string, key: string, value: string): string {
@@ -729,6 +773,7 @@ export default z;
       start: number;
       end: number;
       name?: string;
+      kind?: string;
       computed?: boolean;
       shorthand?: boolean;
       [k: string]: unknown;
@@ -793,21 +838,129 @@ export default z;
       parts.push(current.name);
       return parts.reverse().join('.');
     };
-    const edits = new Map<number, { end: number; text: string }>();
-    const dotted = key.includes('.');
-    const visit = (node: unknown, parent?: Ast, parentKey?: string) => {
+    const patternNames = (node: Ast | undefined, into: Set<string>) => {
+      if (!node) return;
+      if (node.type === 'Identifier' && typeof node.name === 'string') into.add(node.name);
+      else if (node.type === 'RestElement') patternNames(node.argument as Ast | undefined, into);
+      else if (node.type === 'AssignmentPattern') patternNames(node.left as Ast | undefined, into);
+      else if (node.type === 'ArrayPattern') {
+        for (const item of (node.elements as Array<Ast | null> | undefined) ?? []) patternNames(item ?? undefined, into);
+      } else if (node.type === 'ObjectPattern') {
+        for (const prop of (node.properties as Ast[] | undefined) ?? []) {
+          if (prop.type === 'RestElement') patternNames(prop, into);
+          else patternNames(prop.value as Ast | undefined, into);
+        }
+      }
+    };
+    const walkVars = (node: unknown, into: Set<string>) => {
       if (!node || typeof node !== 'object') return;
       if (Array.isArray(node)) {
-        for (const item of node) visit(item, parent, parentKey);
+        for (const item of node) walkVars(item, into);
         return;
       }
       const current = node as Ast;
       if (typeof current.type !== 'string') return;
-      if (dotted) {
-        if (staticMemberKey(current) === key) {
-          edits.set(current.start, { end: current.end, text: value });
+      if (
+        current.type === 'FunctionDeclaration' ||
+        current.type === 'FunctionExpression' ||
+        current.type === 'ArrowFunctionExpression' ||
+        current.type === 'ClassDeclaration' ||
+        current.type === 'ClassExpression'
+      ) {
+        if (current.type === 'FunctionDeclaration') patternNames(current.id as Ast | undefined, into);
+        return;
+      }
+      if (current.type === 'VariableDeclaration' && current.kind === 'var') {
+        for (const decl of (current.declarations as Ast[] | undefined) ?? []) patternNames(decl.id as Ast | undefined, into);
+      }
+      for (const [childKey, child] of Object.entries(current)) {
+        if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') continue;
+        walkVars(child, into);
+      }
+    };
+    const collectLexical = (stmt: Ast | undefined, into: Set<string>) => {
+      if (!stmt) return;
+      if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+        for (const decl of (stmt.declarations as Ast[] | undefined) ?? []) patternNames(decl.id as Ast | undefined, into);
+      } else if ((stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') && stmt.id) {
+        patternNames(stmt.id as Ast, into);
+      } else if (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') {
+        collectLexical(stmt.declaration as Ast | undefined, into);
+      }
+    };
+    const scopeNames = (node: Ast): Set<string> | undefined => {
+      const names = new Set<string>();
+      if (node.type === 'Program') {
+        for (const stmt of (node.body as Ast[] | undefined) ?? []) {
+          if (stmt.type === 'ImportDeclaration') {
+            for (const spec of (stmt.specifiers as Ast[] | undefined) ?? []) patternNames(spec.local as Ast | undefined, names);
+          }
+          collectLexical(stmt, names);
         }
-      } else if (current.type === 'Identifier' && current.name === key && !skipParent(parent, parentKey)) {
+        walkVars(node, names);
+        return names;
+      }
+      if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+        if (node.type === 'FunctionExpression') patternNames(node.id as Ast | undefined, names);
+        for (const param of (node.params as Ast[] | undefined) ?? []) patternNames(param, names);
+        walkVars(node.body, names);
+        return names;
+      }
+      if (node.type === 'BlockStatement') {
+        for (const stmt of (node.body as Ast[] | undefined) ?? []) collectLexical(stmt, names);
+        return names;
+      }
+      if (node.type === 'CatchClause') {
+        patternNames(node.param as Ast | undefined, names);
+        return names;
+      }
+      if (node.type === 'ForStatement' || node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+        const init = (node.init ?? node.left) as Ast | undefined;
+        if (init?.type === 'VariableDeclaration' && init.kind !== 'var') {
+          for (const decl of (init.declarations as Ast[] | undefined) ?? []) patternNames(decl.id as Ast | undefined, names);
+        }
+        return names;
+      }
+      return undefined;
+    };
+    const isWrite = (parent: Ast | undefined, parentKey: string | undefined): boolean => {
+      if (!parent || !parentKey) return false;
+      if (parent.type === 'AssignmentExpression' && parentKey === 'left') return true;
+      if (parent.type === 'UpdateExpression' && parentKey === 'argument') return true;
+      if ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parentKey === 'left') return true;
+      return false;
+    };
+    const bound = (name: string, scopes: Set<string>[]): boolean => scopes.some((scope) => scope.has(name));
+    const rootName = (node: Ast): string | undefined => {
+      let current: Ast | undefined = node;
+      while (current && current.type === 'MemberExpression') current = current.object as Ast | undefined;
+      return current?.type === 'Identifier' ? current.name : undefined;
+    };
+    const edits = new Map<number, { end: number; text: string }>();
+    const dotted = key.includes('.');
+    const visit = (node: unknown, parent: Ast | undefined, parentKey: string | undefined, scopes: Set<string>[], write: boolean) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, parent, parentKey, scopes, write);
+        return;
+      }
+      const current = node as Ast;
+      if (typeof current.type !== 'string') return;
+      const names = scopeNames(current);
+      if (names) scopes.push(names);
+      const writing = write || isWrite(parent, parentKey);
+      if (!writing && dotted) {
+        if (staticMemberKey(current) === key) {
+          const root = rootName(current);
+          if (!root || !bound(root, scopes)) edits.set(current.start, { end: current.end, text: value });
+        }
+      } else if (
+        !writing &&
+        current.type === 'Identifier' &&
+        current.name === key &&
+        !skipParent(parent, parentKey) &&
+        !bound(key, scopes)
+      ) {
         const shorthand = parent?.type === 'Property' && parent.shorthand === true;
         edits.set(current.start, { end: current.end, text: shorthand ? `${key}: ${value}` : value });
       }
@@ -815,10 +968,11 @@ export default z;
         if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') {
           continue;
         }
-        visit(child, current, childKey);
+        visit(child, current, childKey, scopes, writing);
       }
+      if (names) scopes.pop();
     };
-    visit(ast);
+    visit(ast, undefined, undefined, [], false);
     const starts = [...edits.keys()].sort((a, b) => b - a);
     let out = source;
     let limit = source.length;
