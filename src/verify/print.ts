@@ -63,6 +63,7 @@ export type PrintCtx = {
   inSwitch?: boolean;
   functions?: Set<string>;
   calling?: Set<string>;
+  seen?: WeakSet<object>;
 };
 
 function isFetchCall(name: string | undefined): boolean {
@@ -227,13 +228,40 @@ function isOpaqueCall(node: AstNode, ctx: PrintCtx): boolean {
   if (name === 'fetch' || name?.endsWith('.fetch')) return false;
   if (name !== undefined && HOST_METHODS.has(name)) return !ctx.bindings?.has(name);
   if (method === undefined || !HOST_METHODS.has(method)) return false;
+  if (ctx.bindings?.has(method)) return false;
   const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
   if (ctx.nodeParam && identName(object) === ctx.nodeParam) return true;
-  return isHostNode(object);
+  if (isHostNode(object)) return true;
+  return (
+    method === 'getBoundingClientRect' ||
+    method === 'querySelector' ||
+    method === 'querySelectorAll' ||
+    method === 'getContext' ||
+    method === 'matchMedia' ||
+    method === 'getByteFrequencyData'
+  );
+}
+
+function collapseOpaqueMember(objectPrinted: string, prop: string | undefined, ctx: PrintCtx): string | undefined {
+  if (objectPrinted !== '0' && objectPrinted !== 'undefined') return undefined;
+  if (prop && ctx.hostCells) return hostCell(prop, ctx);
+  return '0';
 }
 
 export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   if (!node) return 'undefined';
+  const seen = ctx.seen ?? new WeakSet<object>();
+  if (!ctx.seen) ctx.seen = seen;
+  if (seen.has(node)) return '0';
+  seen.add(node);
+  try {
+    return printExprBody(node, ctx);
+  } finally {
+    seen.delete(node);
+  }
+}
+
+function printExprBody(node: AstNode, ctx: PrintCtx): string {
   if (
     node.type === 'TSAsExpression' ||
     node.type === 'TSTypeAssertion' ||
@@ -295,7 +323,22 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
     if (target.type !== 'MemberExpression') return printExpr(target, ctx);
     const nodeCell = nodePathCell(target, ctx);
     if (nodeCell) return nodeCell;
-    if (isHostNode(target) && asNode(target.object)?.type !== 'CallExpression') {
+    const object = asNode(target.object);
+    if (object?.type === 'ThisExpression') {
+      const propName = identName(asNode(target.property));
+      if (propName && ctx.hostCells) return hostCell(`self_${propName}`, ctx);
+      return '0';
+    }
+    if (
+      object &&
+      (object.type === 'CallExpression' || object.type === 'NewExpression') &&
+      isOpaqueCall(object, ctx)
+    ) {
+      const propName = identName(asNode(target.property));
+      if (propName && ctx.hostCells) return hostCell(propName, ctx);
+      return '0';
+    }
+    if (isHostNode(target) && object?.type !== 'CallExpression') {
       const prop = identName(asNode(target.property));
       if (prop && ctx.hostCells) return hostCell(prop, ctx);
       return opaqueHost(target, ctx);
@@ -306,7 +349,6 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
       if (known && known !== '0') return `${known}.${identName(asNode(target.property)) ?? 'value'}`;
       return hostCell(`${root}_${identName(asNode(target.property)) ?? 'value'}`, ctx);
     }
-    const object = asNode(target.object);
     const prop = target.computed ? printExpr(asNode(target.property), ctx) : (identName(asNode(target.property)) ?? printExpr(asNode(target.property), ctx));
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && !target.computed) return String(prop);
     if (ctx.abortFlag && !target.computed && prop === 'aborted') return ctx.abortFlag;
@@ -320,8 +362,11 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
       if (ctx.hostCells) ctx.hostCells.set(name, '200');
       return name;
     }
-    if (target.computed) return `${printExpr(object, ctx)}[${prop}]`;
-    return `${printExpr(object, ctx)}.${prop}`;
+    const objectPrinted = printExpr(object, ctx);
+    const collapsed = collapseOpaqueMember(objectPrinted, target.computed ? undefined : identName(asNode(target.property)), ctx);
+    if (collapsed !== undefined) return collapsed;
+    if (target.computed) return `${objectPrinted}[${prop}]`;
+    return `${objectPrinted}.${prop}`;
   }
   if (node.type === 'AwaitExpression') return awaitedValue(asNode(node.argument), ctx);
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
@@ -402,7 +447,11 @@ export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
   }
   if (node.type === 'SpreadElement') return printExpr(asNode(node.argument), ctx);
   if (node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression') return printFunction(node, ctx);
-  if (node.type === 'ThisExpression') return 'undefined';
+  if (node.type === 'ThisExpression') {
+    if (ctx.hostCells && !ctx.hostCells.has('self')) ctx.hostCells.set('self', '0');
+    if (ctx.bindings) ctx.bindings.add('self');
+    return 'self';
+  }
   throw new Error(`unsupported expression ${node.type}`);
 }
 
@@ -781,11 +830,14 @@ export function writesIn(nodes: AstNode[], ctx: PrintCtx): string[] {
 
 export function containsAwait(node: AstNode): boolean {
   let found = false;
+  const seen = new WeakSet<object>();
   const visit = (part: AstNode): void => {
-    if (found) return;
+    if (found || seen.has(part)) return;
+    seen.add(part);
     if (part !== node && FUNCTION_TYPES.has(part.type)) return;
     if (part.type === 'AwaitExpression') found = true;
-    for (const value of Object.values(part)) {
+    for (const [key, value] of Object.entries(part)) {
+      if (key === 'parent' || key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
       if (Array.isArray(value)) {
         for (const item of value) {
           const child = asNode(item);

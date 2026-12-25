@@ -168,10 +168,27 @@ export type CompileRepo = {
 function stripTs(source: string): string {
   const bun = (globalThis as { Bun?: { Transpiler: new (opts: { loader: 'ts' }) => { transformSync: (input: string) => string } } }).Bun;
   if (bun) return new bun.Transpiler({ loader: 'ts' }).transformSync(source);
-  const mod = createRequire(import.meta.url)('node:module') as {
-    stripTypeScriptTypes: (input: string, opts: { mode: 'strip' }) => string;
-  };
-  return mod.stripTypeScriptTypes(source, { mode: 'strip' });
+  try {
+    const { execFileSync } = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process');
+    return execFileSync(
+      'bun',
+      [
+        '--eval',
+        'const chunks=[];for await (const c of Bun.stdin.stream()) chunks.push(c);process.stdout.write(new Bun.Transpiler({loader:"ts"}).transformSync(Buffer.concat(chunks).toString("utf8")))'
+      ],
+      { input: source, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }
+    );
+  } catch {
+    const mod = createRequire(import.meta.url)('node:module') as {
+      stripTypeScriptTypes: (input: string, opts: { mode: 'strip' }) => string;
+    };
+    return mod.stripTypeScriptTypes(source, { mode: 'strip' });
+  }
+}
+
+function shimImportMetaGlob(source: string): string {
+  if (!source.includes('import.meta.glob')) return source;
+  return `const __svelteTlaGlob = () => ({});\n${source.replace(/import\.meta\.glob(?:Eager)?\b/g, '__svelteTlaGlob')}`;
 }
 
 function walkPackages(dir: string, packages: Map<string, string>): void {
@@ -727,7 +744,7 @@ export default z;
     } else if (absPath.endsWith('.ts')) {
       js = stripTs(source);
     }
-    const rewritten = rewrite(absPath, js, generate);
+    const rewritten = shimImportMetaGlob(rewrite(absPath, js, generate));
     writeFileSync(join(dir, outName), rewritten);
     return pathToFileURL(join(dir, outName)).href;
   }

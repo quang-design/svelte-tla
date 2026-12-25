@@ -312,57 +312,114 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
-function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): (() => void) & { flush: () => void } {
+function installTimerIntercepts(
+  unmounted: { value: boolean },
+  counts: Record<string, number>
+): (() => void) & { flush: () => void; endDrain: () => void } {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
+  const originalClearTimeout = globalThis.clearTimeout.bind(globalThis);
+  const originalClearInterval = globalThis.clearInterval.bind(globalThis);
   const originalRaf =
     typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
+  const originalCancelRaf =
+    typeof globalThis.cancelAnimationFrame === 'function' ? globalThis.cancelAnimationFrame.bind(globalThis) : undefined;
   const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
   const held: Array<() => void> = [];
+  const trackedTimeouts = new Set<ReturnType<typeof setTimeout>>();
+  const trackedIntervals = new Set<ReturnType<typeof setInterval>>();
+  const trackedRafs = new Set<number>();
+  const ownedBeforeUnmount = new WeakSet<object>();
+  const ownedTimerIds = new Set<ReturnType<typeof setTimeout> | number>();
+  let drainingPreUnmountWork = false;
+  const noteOwned = (id: ReturnType<typeof setTimeout> | number, token: object) => {
+    if (!unmounted.value || drainingPreUnmountWork) {
+      ownedBeforeUnmount.add(token);
+      ownedTimerIds.add(id);
+    }
+  };
+  const countIfOwned = (token: object) => {
+    if (unmounted.value && ownedBeforeUnmount.has(token)) {
+      counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+    }
+  };
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalTimeout(() => {
-      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+    const token = {};
+    const id = originalTimeout(() => {
+      trackedTimeouts.delete(id);
+      countIfOwned(token);
       if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
     }, timeout);
+    trackedTimeouts.add(id);
+    noteOwned(id, token);
+    return id;
   }) as unknown as typeof setTimeout;
   globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalInterval(() => {
-      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+    const token = {};
+    const id = originalInterval(() => {
+      countIfOwned(token);
       if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
     }, timeout);
+    trackedIntervals.add(id);
+    noteOwned(id, token);
+    return id;
   }) as unknown as typeof setInterval;
   if (originalRaf) {
     globalThis.requestAnimationFrame = ((handler: FrameRequestCallback) => {
       counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-      return originalRaf((time) => {
-        if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
+      const token = {};
+      const id = originalRaf((time) => {
+        trackedRafs.delete(id);
+        countIfOwned(token);
         handler(time);
       });
+      trackedRafs.add(id);
+      noteOwned(id, token);
+      return id;
     }) as typeof requestAnimationFrame;
   }
   globalThis.queueMicrotask = ((handler: VoidFunction) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    held.push(() => {
-      if (unmounted.value) counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
-      handler();
-    });
+    held.push(handler);
   }) as typeof queueMicrotask;
   const restore = Object.assign(
     () => {
+      drainingPreUnmountWork = false;
+      for (const id of trackedTimeouts) originalClearTimeout(id);
+      for (const id of trackedIntervals) originalClearInterval(id);
+      if (originalCancelRaf) for (const id of trackedRafs) originalCancelRaf(id);
+      for (const id of ownedTimerIds) {
+        originalClearTimeout(id as ReturnType<typeof setTimeout>);
+        originalClearInterval(id as ReturnType<typeof setInterval>);
+        if (originalCancelRaf && typeof id === 'number') originalCancelRaf(id);
+      }
+      trackedTimeouts.clear();
+      trackedIntervals.clear();
+      trackedRafs.clear();
+      ownedTimerIds.clear();
+      held.length = 0;
       globalThis.setTimeout = originalTimeout as typeof setTimeout;
       globalThis.setInterval = originalInterval as typeof setInterval;
       if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+      if (originalCancelRaf) globalThis.cancelAnimationFrame = originalCancelRaf;
       globalThis.queueMicrotask = originalMicrotask;
     },
     {
       flush: () => {
-        for (const run of held.splice(0)) run();
+        if (unmounted.value && held.length > 0) drainingPreUnmountWork = true;
+        while (held.length > 0) {
+          const run = held.shift();
+          if (run) run();
+        }
+      },
+      endDrain: () => {
+        drainingPreUnmountWork = false;
       }
     }
   );
-  return restore as (() => void) & { flush: () => void };
+  return restore;
 }
 
 function installXhrIntercepts(counts: Record<string, number>, unmounted: { value: boolean }): (() => void) & { flush: () => void } {
@@ -401,10 +458,12 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   const restoreXhr = /\bXMLHttpRequest\b/.test(file.source)
     ? installXhrIntercepts(counts, unmounted)
     : Object.assign(() => {}, { flush: () => {} });
-  const wantsTimers = /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(file.source);
-  const restoreTimers: (() => void) & { flush: () => void } = wantsTimers
+  const wantsTimers =
+    /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(file.source) ||
+    /\bIntersectionObserver\b/.test(file.source);
+  const restoreTimers: (() => void) & { flush: () => void; endDrain: () => void } = wantsTimers
     ? installTimerIntercepts(unmounted, counts)
-    : Object.assign(() => {}, { flush: () => {} });
+    : Object.assign(() => {}, { flush: () => {}, endDrain: () => {} });
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
@@ -444,6 +503,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       resolveIntercepts(intercepts);
       restoreTimers.flush();
       restoreXhr.flush();
+      await yieldRuntime(flushSync);
+      restoreTimers.endDrain();
       await yieldTimer(flushSync);
     }
     unmount(instance as never);
@@ -455,6 +516,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       resolveIntercepts(intercepts);
       restoreTimers.flush();
       restoreXhr.flush();
+      await yieldRuntime(flushSync);
+      restoreTimers.endDrain();
       await yieldTimer(flushSync);
       if (/\bXMLHttpRequest\b/.test(file.source)) {
         await new Promise<void>((resolve) => {
@@ -1017,9 +1080,16 @@ export function onMount(fn) {
     const mod = (await import(observedHref)) as { default: unknown };
     const instance = mount(mod.default as never, { target });
     flushSync();
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    const deadline = Date.now() + 250;
+    while (Date.now() < deadline) {
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      if (g.__svelteTlaOnMountPromise && g.__svelteTlaOnMountCleanupFn !== undefined) break;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    }
     unmount(instance);
     flushSync();
     await Promise.resolve();

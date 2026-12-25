@@ -165,14 +165,16 @@ export async function verifyRepo(
       detected.push(await checkSlice(slice));
     }
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const match = /^(.+\.(?:svelte|svelte\.[jt]s|[jt]s)):\d+/.exec(message);
     detected.push({
-      file: files[0]?.file ?? root,
+      file: match?.[1] ?? files[0]?.file ?? root,
       line: 1,
       hazard: 'effect-async-no-cancel',
       contract: 'noLateAfterDestroy',
       verdict: 'NEEDS_RUNTIME_CHECK',
       message: 'extract failed',
-      evidence: error instanceof Error ? error.message : String(error),
+      evidence: message,
       engine: 'tla-ts'
     });
   }

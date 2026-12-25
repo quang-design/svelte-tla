@@ -146,18 +146,21 @@ function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | 
   return found;
 }
 
-function walkSkippingNestedFunctions(node: AstNode, visit: (node: AstNode) => void, root: AstNode): void {
+function walkSkippingNestedFunctions(node: AstNode, visit: (node: AstNode) => void, root: AstNode, seen = new WeakSet<object>()): void {
+  if (seen.has(node)) return;
+  seen.add(node);
   visit(node);
   if (node !== root && FUNCTION_TYPES.has(node.type)) return;
-  for (const child of Object.values(node)) {
+  for (const [key, child] of Object.entries(node)) {
+    if (key === 'parent' || key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
     if (Array.isArray(child)) {
       for (const item of child) {
         const nested = asNode(item);
-        if (nested) walkSkippingNestedFunctions(nested, visit, root);
+        if (nested) walkSkippingNestedFunctions(nested, visit, root, seen);
       }
     } else {
       const nested = asNode(child);
-      if (nested) walkSkippingNestedFunctions(nested, visit, root);
+      if (nested) walkSkippingNestedFunctions(nested, visit, root, seen);
     }
   }
 }
@@ -1004,7 +1007,8 @@ function writesNames(program: AstNode | undefined, names: Set<string>): boolean 
       const target = node.type === 'AssignmentExpression' ? asNode(node.left) : asNode(node.argument);
       for (const name of targetNames(target)) if (names.has(name)) found = true;
     }
-    for (const child of Object.values(node)) {
+    for (const [key, child] of Object.entries(node)) {
+      if (key === 'parent' || key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
       if (Array.isArray(child)) {
         for (const item of child) {
           const nested = asNode(item);

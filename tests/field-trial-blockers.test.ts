@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'bun:test';
-import { discoverRepo, type AstNode } from '../src/verify/discover.ts';
+import { discoverRepo, walkAst, type AstNode } from '../src/verify/discover.ts';
 import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
 import { printExpr, type PrintCtx } from '../src/verify/print.ts';
@@ -210,6 +210,38 @@ describe('field-trial blockers', () => {
     expect(fileA).toBeDefined();
     expect(fileB).toBeDefined();
     for (const program of fileB!.programs) attachParents(program);
+
+    expect(() => extractAppModel([fileA!, fileB!])).not.toThrow();
+
+    let injected = false;
+    for (const program of fileB!.programs) {
+      walkAst(program, (node) => {
+        if (injected || node.type !== 'CallExpression') return;
+        const callee = node.callee as AstNode | undefined;
+        const method =
+          callee && typeof callee === 'object' && callee.type === 'Identifier' ? String(callee.name) : undefined;
+        if (method !== 'setTimeout') return;
+        const args = Array.isArray(node.arguments) ? node.arguments : [];
+        const fn = args[0] as AstNode | undefined;
+        const body = fn && typeof fn === 'object' ? (fn.body as AstNode | undefined) : undefined;
+        if (!body || body.type !== 'BlockStatement' || !Array.isArray(body.body)) return;
+        body.body.unshift({
+          type: 'ExpressionStatement',
+          expression: {
+            type: 'AssignmentExpression',
+            operator: '=',
+            left: { type: 'Identifier', name: 'n', start: 0, end: 0 },
+            right: { type: 'YieldExpression', argument: null, start: 0, end: 0 },
+            start: 0,
+            end: 0
+          },
+          start: 0,
+          end: 0
+        } as AstNode);
+        injected = true;
+      });
+    }
+    expect(injected).toBe(true);
 
     let detail = '';
     try {

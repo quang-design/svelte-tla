@@ -611,6 +611,33 @@ function paramCells(fn: AstNode | undefined, init = '1'): ModelCell[] {
   return cells;
 }
 
+function enclosingFunctions(scope: AstNode, target: AstNode): AstNode[] {
+  const stack: AstNode[] = [];
+  let found: AstNode[] | undefined;
+  const visit = (node: AstNode): void => {
+    if (found) return;
+    const isFn = FUNCTION_TYPES.has(node.type) && node !== scope;
+    if (isFn) stack.push(node);
+    if (node === target) {
+      found = [...stack];
+      if (isFn) stack.pop();
+      return;
+    }
+    for (const child of childNodes(node)) visit(child);
+    if (isFn) stack.pop();
+  };
+  visit(scope);
+  return found ?? [];
+}
+
+function enclosingCells(scope: AstNode, target: AstNode, ctx: PrintCtx): ModelCell[] {
+  const cells: ModelCell[] = [];
+  for (const owner of enclosingFunctions(scope, target)) {
+    cells.push(...paramCells(owner), ...localsIn(owner, ctx));
+  }
+  return uniqueCells(cells);
+}
+
 function uniqueActions(actions: ActionIr[]): ActionIr[] {
   const seen = new Set<string>();
   const out: ActionIr[] = [];
@@ -1563,11 +1590,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const hostCells = new Map<string, string>();
     const imports = importValues(file, files, scope, printCtx(bounds, stores));
     const imported = importedModelCells(file, files, scope, cells);
+    const baseCtx = printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells);
+    const enclosed = enclosingCells(scope, node, baseCtx);
     const fileCells = uniqueCells([
-      ...topLevelCells(scope, printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells)),
-      ...imported
+      ...topLevelCells(scope, baseCtx),
+      ...imported,
+      ...enclosed
     ]);
-    const localsGuess = localsIn(fn, printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells));
+    const localsGuess = localsIn(fn, baseCtx);
     const aborted = usesAbort([fn, cleanupFn, ...split.resolve])
       ? abortName([...fileCells, ...localsGuess])
       : undefined;
@@ -1575,10 +1605,10 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     bindNames(ctx, [...fileCells, ...localsGuess], scope);
     const locals = localsIn(fn, ctx);
     const calledWrites: AstNode[] = [];
-    for (const node of split.resolve) {
-      walkAst(node, (part) => {
-        if (part.type !== 'CallExpression') return;
-        const local = functionFromArg(scope, asNode(part.callee));
+    for (const part of split.resolve) {
+      walkAst(part, (item) => {
+        if (item.type !== 'CallExpression') return;
+        const local = functionFromArg(scope, asNode(item.callee));
         if (local) calledWrites.push(local);
       });
     }
@@ -1657,6 +1687,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
   };
 
   for (const file of files) {
+    try {
     const program = file.programs[0];
     const stores = storesOf(file, files, cells);
     let effectIndex = 0;
@@ -1803,6 +1834,11 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           });
         }
       }
+    }
+    } catch (error) {
+      errors.push(
+        `${file.file}:1: extract failed: ${error instanceof Error ? error.message : String(error)}`
+      );
     }
   }
 

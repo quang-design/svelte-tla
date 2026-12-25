@@ -83,9 +83,34 @@ export const base = '';
 export const assets = '';
 `;
 
-export const APP_STATE = `export const page = { url: new URL('https://example.test/'), data: {}, params: {}, route: { id: '/' }, status: 200, error: null, form: null };
-export const navigating = null;
-export const updated = { current: false };
+export const APP_STATE = `export const page = {
+  url: new URL('https://example.test/'),
+  data: {},
+  params: {},
+  route: { id: '/' },
+  status: 200,
+  error: null,
+  form: null,
+  subscribe(run) {
+    run(this);
+    return () => {};
+  }
+};
+export const navigating = {
+  current: null,
+  subscribe(run) {
+    run(null);
+    return () => {};
+  }
+};
+export const updated = {
+  current: false,
+  subscribe(run) {
+    run(false);
+    return () => {};
+  },
+  check: async () => false
+};
 `;
 
 export const APP_ENV = `export const browser = typeof document !== 'undefined';

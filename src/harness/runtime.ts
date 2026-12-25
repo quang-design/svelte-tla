@@ -33,19 +33,32 @@ function installDomShims(): void {
       disconnect() {}
     };
   }
-  if (typeof g.IntersectionObserver !== 'function') {
-    g.IntersectionObserver = class {
-      root = null;
-      rootMargin = '';
-      thresholds: number[] = [];
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-      takeRecords() {
-        return [];
-      }
-    } as unknown as typeof IntersectionObserver;
-  }
+  g.IntersectionObserver = class {
+    root = null;
+    rootMargin = '';
+    thresholds: number[] = [];
+    #callback: IntersectionObserverCallback;
+    constructor(callback: IntersectionObserverCallback, _options?: IntersectionObserverInit) {
+      this.#callback = callback;
+    }
+    observe(target: Element) {
+      const entry = {
+        target,
+        isIntersecting: true,
+        intersectionRatio: 1,
+        time: 0,
+        boundingClientRect: target.getBoundingClientRect?.() ?? {},
+        intersectionRect: target.getBoundingClientRect?.() ?? {},
+        rootBounds: null
+      } as IntersectionObserverEntry;
+      queueMicrotask(() => this.#callback([entry], this as unknown as IntersectionObserver));
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  } as unknown as typeof IntersectionObserver;
   if (typeof g.matchMedia !== 'function') {
     g.matchMedia = ((query: string) => ({
       matches: false,
