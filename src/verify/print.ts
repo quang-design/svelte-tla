@@ -361,11 +361,7 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     }
     if (HOST_ROOTS.has(name) || HOST_CTORS.has(name)) return '0';
     if (BUILTIN_ROOTS.has(name)) return name;
-    if (ctx.hostCells && !FREE_SKIP.has(name) && /^[A-Za-z_][\w]*$/.test(name)) {
-      if (!ctx.hostCells.has(name)) ctx.hostCells.set(name, '0');
-      ctx.bindings?.add(name);
-      return name;
-    }
+    if (!FREE_SKIP.has(name) && /^[A-Za-z_][\w]*$/.test(name)) return '0';
     return name;
   }
   if (node.type === 'Literal') {
