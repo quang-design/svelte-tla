@@ -8,7 +8,7 @@ import { discoverRepo, walkAst, type AstNode } from '../src/verify/discover.ts';
 import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
 import { printExpr, type PrintCtx } from '../src/verify/print.ts';
-import { confirmFindings } from '../src/verify/runtime.ts';
+import { confirmEffectAsync, confirmFindings } from '../src/verify/runtime.ts';
 import { runTlaTs } from '../src/verify/tla-check.ts';
 import { verifyRepo } from '../src/verify/index.ts';
 import type { HazardFinding } from '../src/types.ts';
@@ -252,5 +252,87 @@ describe('field-trial blockers', () => {
     }
     expect(detail).toContain('src/B.svelte');
     expect(detail.includes('src/A.svelte') && !detail.includes('src/B.svelte')).toBe(false);
+  });
+
+  it('waits for a delayed async onMount cleanup before judging teardown', async () => {
+    const root = fixture({
+      'src/DelayedCleanup.svelte': `<script>
+  import { onMount } from 'svelte';
+  onMount(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    return () => {};
+  });
+</script>
+<p>ok</p>`
+    });
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'async-onmount-cleanup');
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  });
+
+  it('does not confirm a disconnecting IntersectionObserver attach as a late write', async () => {
+    const root = fixture({
+      'src/SafeIo.svelte': `<script>
+  function watch(el) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0]?.isIntersecting) el.textContent = 'seen';
+    });
+    observer.observe(el);
+    fetch('/frame').then(() => {});
+    return () => observer.disconnect();
+  }
+</script>
+<div {@attach watch}></div>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/SafeIo.svelte');
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: 'src/SafeIo.svelte',
+      line: 2,
+      hazard: 'attach-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'attach'
+    });
+    expect(result.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('owns a post-unmount fetch continuation timer even when no microtask was held', async () => {
+    const root = fixture({
+      'src/FetchTimer.svelte': `<script>
+  import { onMount } from 'svelte';
+  let n = $state(0);
+  onMount(() => {
+    fetch('/x').then(() => {
+      setTimeout(() => {
+        n = 1;
+      }, 5);
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/FetchTimer.svelte');
+    expect(file).toBeDefined();
+    const original = globalThis.queueMicrotask.bind(globalThis);
+    globalThis.queueMicrotask = ((handler: VoidFunction) => {
+      original(handler);
+    }) as typeof queueMicrotask;
+    try {
+      const result = await confirmEffectAsync(root, file, {
+        file: 'src/FetchTimer.svelte',
+        line: 4,
+        hazard: 'onmount-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'onMount'
+      });
+      expect(result.verdict).toBe('CONFIRMED_BUG');
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
   });
 });

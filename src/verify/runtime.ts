@@ -408,7 +408,7 @@ function installTimerIntercepts(
     },
     {
       flush: () => {
-        if (unmounted.value && held.length > 0) drainingPreUnmountWork = true;
+        if (unmounted.value) drainingPreUnmountWork = true;
         while (held.length > 0) {
           const run = held.shift();
           if (run) run();
@@ -497,9 +497,11 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       }
     }
     if (instance === undefined) return emptyAsyncPass(errorMessage(lastError ?? 'mount failed'));
-    await yieldRuntime(flushSync);
+    flushSync();
+    await Promise.resolve();
     const nodes = [...target.querySelectorAll('*')];
     if (resolveBeforeUnmount) {
+      await yieldRuntime(flushSync);
       resolveIntercepts(intercepts);
       restoreTimers.flush();
       restoreXhr.flush();
@@ -1056,11 +1058,11 @@ export function onMount(fn) {
   const g = globalThis as {
     __svelteTlaOnMountCleanup?: boolean;
     __svelteTlaOnMountPromise?: boolean;
-    __svelteTlaOnMountCleanupFn?: boolean;
+    __svelteTlaOnMountCleanupFn?: boolean | undefined;
   };
   g.__svelteTlaOnMountCleanup = false;
   g.__svelteTlaOnMountPromise = false;
-  g.__svelteTlaOnMountCleanupFn = false;
+  g.__svelteTlaOnMountCleanupFn = undefined;
   const target = document.createElement('div');
   document.body.appendChild(target);
   try {
@@ -1085,7 +1087,8 @@ export function onMount(fn) {
       await Promise.resolve();
       await Promise.resolve();
       flushSync();
-      if (g.__svelteTlaOnMountPromise && g.__svelteTlaOnMountCleanupFn !== undefined) break;
+      if (!g.__svelteTlaOnMountPromise) break;
+      if (typeof g.__svelteTlaOnMountCleanupFn === 'boolean') break;
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 10);
       });

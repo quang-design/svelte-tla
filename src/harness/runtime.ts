@@ -23,9 +23,11 @@ export async function microtask(): Promise<void> {
 }
 
 let domReady = false;
+let nativeQueueMicrotask: typeof queueMicrotask | undefined;
 
 function installDomShims(): void {
   const g = globalThis as typeof globalThis & Record<string, unknown>;
+  nativeQueueMicrotask ??= globalThis.queueMicrotask.bind(globalThis);
   if (typeof g.ResizeObserver !== 'function') {
     g.ResizeObserver = class {
       observe() {}
@@ -38,23 +40,32 @@ function installDomShims(): void {
     rootMargin = '';
     thresholds: number[] = [];
     #callback: IntersectionObserverCallback;
+    #targets = new Set<Element>();
     constructor(callback: IntersectionObserverCallback, _options?: IntersectionObserverInit) {
       this.#callback = callback;
     }
     observe(target: Element) {
-      const entry = {
-        target,
-        isIntersecting: true,
-        intersectionRatio: 1,
-        time: 0,
-        boundingClientRect: target.getBoundingClientRect?.() ?? {},
-        intersectionRect: target.getBoundingClientRect?.() ?? {},
-        rootBounds: null
-      } as IntersectionObserverEntry;
-      queueMicrotask(() => this.#callback([entry], this as unknown as IntersectionObserver));
+      this.#targets.add(target);
+      nativeQueueMicrotask!(() => {
+        if (!this.#targets.has(target)) return;
+        const entry = {
+          target,
+          isIntersecting: true,
+          intersectionRatio: 1,
+          time: 0,
+          boundingClientRect: target.getBoundingClientRect?.() ?? {},
+          intersectionRect: target.getBoundingClientRect?.() ?? {},
+          rootBounds: null
+        } as IntersectionObserverEntry;
+        this.#callback([entry], this as unknown as IntersectionObserver);
+      });
     }
-    unobserve() {}
-    disconnect() {}
+    unobserve(target: Element) {
+      this.#targets.delete(target);
+    }
+    disconnect() {
+      this.#targets.clear();
+    }
     takeRecords() {
       return [];
     }
