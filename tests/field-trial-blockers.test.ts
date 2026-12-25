@@ -1,0 +1,224 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'bun:test';
+import { discoverRepo, type AstNode } from '../src/verify/discover.ts';
+import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
+import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
+import { printExpr, type PrintCtx } from '../src/verify/print.ts';
+import { confirmFindings } from '../src/verify/runtime.ts';
+import { runTlaTs } from '../src/verify/tla-check.ts';
+import { verifyRepo } from '../src/verify/index.ts';
+import type { HazardFinding } from '../src/types.ts';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+function fixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'svelte-tla-field-trial-'));
+  for (const [rel, source] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, source);
+  }
+  return root;
+}
+
+function printCtx(): PrintCtx {
+  return {
+    awaitValue: '"fromFetch"',
+    editValue: '"edited"',
+    maxGen: 2,
+    stores: new Set()
+  };
+}
+
+function attachParents(node: AstNode, parent?: AstNode): void {
+  if (parent) node.parent = parent;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || key === 'loc' || key === 'start' || key === 'end' || key === 'range') continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item && typeof item === 'object' && typeof (item as AstNode).type === 'string') {
+          attachParents(item as AstNode, node);
+        }
+      }
+    } else if (value && typeof value === 'object' && typeof (value as AstNode).type === 'string') {
+      attachParents(value as AstNode, node);
+    }
+  }
+}
+
+async function stopLeakedRaf(): Promise<void> {
+  (globalThis as { __svelteTlaStopRaf?: boolean }).__svelteTlaStopRaf = true;
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 30);
+  });
+}
+
+describe('field-trial blockers', () => {
+  it('does not confirm a later finding from leftover requestAnimationFrame callbacks', async () => {
+    (globalThis as { __svelteTlaStopRaf?: boolean }).__svelteTlaStopRaf = false;
+    const root = fixture({
+      'src/Tween.svelte': `<script>
+  let n = $state(0);
+  $effect(() => {
+    let id = 0;
+    const loop = () => {
+      if (globalThis.__svelteTlaStopRaf) return;
+      n = n + 1;
+      id = requestAnimationFrame(loop);
+    };
+    id = requestAnimationFrame(loop);
+  });
+</script>
+<p>{n}</p>`,
+      'src/Late.svelte': `<script>
+  import { onMount } from 'svelte';
+  let visible = $state(false);
+  onMount(() => {
+    setTimeout(() => {
+      visible = true;
+    }, 250);
+  });
+</script>
+<p>{visible}</p>`
+    });
+    const files = discoverRepo(root);
+    const tween = files.find((file) => file.file === 'src/Tween.svelte');
+    const late = files.find((file) => file.file === 'src/Late.svelte');
+    expect(tween).toBeDefined();
+    expect(late).toBeDefined();
+    const findings: HazardFinding[] = [
+      {
+        file: 'src/Tween.svelte',
+        line: 3,
+        hazard: 'effect-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: '$effect starts async work that can finish after teardown (noLateAfterDestroy)'
+      },
+      {
+        file: 'src/Late.svelte',
+        line: 4,
+        hazard: 'onmount-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'onMount starts async work that can finish after teardown (noLateAfterDestroy)'
+      }
+    ];
+    try {
+      const confirmed = await confirmFindings(root, files, findings);
+      const second = confirmed.find((finding) => finding.file === 'src/Late.svelte');
+      expect(second).toBeDefined();
+      expect(second?.verdict).not.toBe('CONFIRMED_BUG');
+    } finally {
+      await stopLeakedRaf();
+    }
+  });
+
+  it('emits a TypeScript enum under Node strip-only compile', () => {
+    const root = fixture({
+      'src/flags.ts': `export enum Foo { A }\nexport const value = Foo.A;\n`
+    });
+    const script = `
+      import { createCompiler } from ${JSON.stringify(join(repoRoot, 'src/eval/compile-repo.ts'))};
+      const href = createCompiler(${JSON.stringify(root)}).emit(${JSON.stringify(join(root, 'src/flags.ts'))});
+      console.log(href);
+    `;
+    const result = spawnSync(process.execPath.includes('bun') ? 'node' : process.execPath, ['--conditions=browser', '--input-type=module', '-e', script], {
+      encoding: 'utf8',
+      cwd: repoRoot
+    });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(result.stdout).toContain('file:');
+  });
+
+  it('emits a .svelte.ts effect that reads host members, this, and enclosing locals', async () => {
+    const root = fixture({
+      'src/use-thing.svelte.ts': `export class Host {
+  root = { id: 1 };
+  useThing(options: { flag: boolean }) {
+    let destroyed = $state(false);
+    let localFlag = options.flag;
+    let container: HTMLElement | undefined;
+    $effect(() => {
+      const rect = container!.getBoundingClientRect().right;
+      const hostRoot = this.root;
+      const id = setTimeout(() => {
+        destroyed = Boolean(localFlag || options.flag || rect || hostRoot);
+      }, 10);
+      return () => clearTimeout(id);
+    });
+  }
+}
+`
+    });
+    const files = discoverRepo(root);
+    expect(files.map((file) => file.file)).toContain('src/use-thing.svelte.ts');
+    const model = extractAppModel(files);
+    expect(model.errors).toEqual([]);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toContain('0.right');
+    expect(source).not.toContain('undefined.root');
+    expect(source).toMatch(/\blet options\b/);
+    expect(source).toMatch(/\blet localFlag\b/);
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => finding.message.startsWith('tla-ts check failed'))).toBe(false);
+  });
+
+  it('prints a cyclic expression without throwing RangeError', () => {
+    const cyclic = {
+      type: 'BinaryExpression',
+      operator: '+',
+      left: null as unknown,
+      right: null as unknown,
+      start: 0,
+      end: 1
+    } as AstNode;
+    cyclic.left = cyclic;
+    cyclic.right = cyclic;
+    expect(() => printExpr(cyclic, printCtx())).not.toThrow();
+    expect(typeof printExpr(cyclic, printCtx())).toBe('string');
+  });
+
+  it('attributes extractAppModel failure to the file that overflowed', () => {
+    const root = fixture({
+      'src/A.svelte': `<script>
+  let n = $state(0);
+</script>
+<p>{n}</p>`,
+      'src/B.svelte': `<script>
+  let n = $state(0);
+  $effect(() => {
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const fileA = files.find((file) => file.file === 'src/A.svelte');
+    const fileB = files.find((file) => file.file === 'src/B.svelte');
+    expect(fileA).toBeDefined();
+    expect(fileB).toBeDefined();
+    for (const program of fileB!.programs) attachParents(program);
+
+    let detail = '';
+    try {
+      const model = extractAppModel([fileA!, fileB!]);
+      detail = model.errors.join('\n');
+    } catch (error) {
+      detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    }
+    expect(detail).toContain('src/B.svelte');
+    expect(detail.includes('src/A.svelte') && !detail.includes('src/B.svelte')).toBe(false);
+  });
+});
