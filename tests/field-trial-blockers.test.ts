@@ -299,6 +299,38 @@ describe('field-trial blockers', () => {
     expect(result.verdict).not.toBe('CONFIRMED_BUG');
   });
 
+  it('confirms a getUserMedia leak whose onMount startup needs nested microtasks', async () => {
+    const root = fixture({
+      'src/NestedGum.svelte': `<script>
+  import { onMount } from 'svelte';
+  let n = $state(0);
+  onMount(() => {
+    Promise.resolve()
+      .then(() => Promise.resolve())
+      .then(() => Promise.resolve())
+      .then(() => {
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(() => {
+          n = 1;
+        });
+      });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/NestedGum.svelte');
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: 'src/NestedGum.svelte',
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(result.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('owns a post-unmount fetch continuation timer even when no microtask was held', async () => {
     const root = fixture({
       'src/FetchTimer.svelte': `<script>

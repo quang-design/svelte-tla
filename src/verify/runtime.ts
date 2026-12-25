@@ -499,6 +499,21 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     if (instance === undefined) return emptyAsyncPass(errorMessage(lastError ?? 'mount failed'));
     flushSync();
     await Promise.resolve();
+    const wantsFetch = /\bfetch\s*\(/.test(file.source);
+    const wantsGum = /\bgetUserMedia\b/.test(file.source);
+    if (wantsFetch || wantsGum) {
+      const deadline = Date.now() + 250;
+      while (Date.now() < deadline) {
+        const fetchReady = !wantsFetch || intercepts.fetchCalls > 0;
+        const gumReady = !wantsGum || intercepts.gumCalls > 0;
+        if (fetchReady && gumReady) break;
+        flushSync();
+        await Promise.resolve();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 10);
+        });
+      }
+    }
     const nodes = [...target.querySelectorAll('*')];
     if (resolveBeforeUnmount) {
       await yieldRuntime(flushSync);
@@ -1030,6 +1045,7 @@ export * from '${svelteHref}';
 export function onMount(fn) {
   return realOnMount(() => {
     const ret = fn();
+    globalThis.__svelteTlaOnMountRan = true;
     globalThis.__svelteTlaOnMountReturn = ret;
     if (ret && typeof ret.then === 'function') {
       globalThis.__svelteTlaOnMountPromise = true;
@@ -1059,10 +1075,12 @@ export function onMount(fn) {
     __svelteTlaOnMountCleanup?: boolean;
     __svelteTlaOnMountPromise?: boolean;
     __svelteTlaOnMountCleanupFn?: boolean | undefined;
+    __svelteTlaOnMountRan?: boolean;
   };
   g.__svelteTlaOnMountCleanup = false;
   g.__svelteTlaOnMountPromise = false;
   g.__svelteTlaOnMountCleanupFn = undefined;
+  g.__svelteTlaOnMountRan = false;
   const target = document.createElement('div');
   document.body.appendChild(target);
   try {
@@ -1087,6 +1105,7 @@ export function onMount(fn) {
       await Promise.resolve();
       await Promise.resolve();
       flushSync();
+      if (!g.__svelteTlaOnMountRan) continue;
       if (!g.__svelteTlaOnMountPromise) break;
       if (typeof g.__svelteTlaOnMountCleanupFn === 'boolean') break;
       await new Promise<void>((resolve) => {
