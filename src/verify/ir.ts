@@ -391,10 +391,7 @@ function canonicalFunctionName(program: AstNode, name: string): string {
   const fn = functionIndex(program).get(name);
   if (!fn) return name;
   for (const item of namedFunctions(program)) {
-    if (item.fn === fn || item.name === name) return item.name;
-  }
-  for (const [key, value] of functionIndex(program)) {
-    if (value === fn && namedFunctions(program).some((item) => item.name === key)) return key;
+    if (item.fn === fn) return item.name;
   }
   return name;
 }
@@ -886,28 +883,91 @@ function propCells(program: AstNode, ctx: PrintCtx): ModelCell[] {
   return cells;
 }
 
-function declaratorCells(decl: AstNode | undefined, ctx: PrintCtx): ModelCell[] {
+function unwrapStateInit(init: AstNode | undefined): AstNode | undefined {
+  if (!init) return undefined;
+  if (init.type === 'CallExpression') {
+    const name = calleeName(asNode(init.callee));
+    if (name === '$state' || name === '$state.raw') {
+      return asNode(Array.isArray(init.arguments) ? init.arguments[0] : undefined);
+    }
+  }
+  return init;
+}
+
+function lookupInit(program: AstNode | undefined, name: string): AstNode | undefined {
+  if (!program) return undefined;
+  for (const stmt of Array.isArray(program.body) ? program.body : []) {
+    const node = asNode(stmt);
+    const declaration =
+      node?.type === 'VariableDeclaration' ? node : node?.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : undefined;
+    if (!declaration || declaration.type !== 'VariableDeclaration') continue;
+    for (const item of Array.isArray(declaration.declarations) ? declaration.declarations : []) {
+      const decl = asNode(item);
+      if (identName(asNode(decl?.id)) === name) return unwrapStateInit(asNode(decl?.init));
+    }
+  }
+  return undefined;
+}
+
+function literalPatternSource(init: AstNode | undefined, program: AstNode | undefined): AstNode | undefined {
+  const source = unwrapStateInit(init);
+  const name = identName(source);
+  if (name) return lookupInit(program, name);
+  return source;
+}
+
+function objectKey(node: AstNode | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === 'Identifier' && typeof node.name === 'string') return node.name;
+  if (node.type === 'Literal' && (typeof node.value === 'string' || typeof node.value === 'number')) return String(node.value);
+  return undefined;
+}
+
+function objectPropNode(source: AstNode | undefined, key: string): AstNode | undefined {
+  if (!source || source.type !== 'ObjectExpression') return undefined;
+  for (const item of Array.isArray(source.properties) ? source.properties : []) {
+    const prop = asNode(item);
+    if (!prop || prop.type === 'SpreadElement') continue;
+    if (objectKey(asNode(prop.key)) === key) return asNode(prop.value);
+  }
+  return undefined;
+}
+
+function declaratorCells(decl: AstNode | undefined, ctx: PrintCtx, program?: AstNode): ModelCell[] {
   if (!decl) return [];
   const id = asNode(decl.id);
   const init = asNode(decl.init);
-  if (init?.type === 'CallExpression' && identName(asNode(init.callee)) === '$props') return [];
+  const propsInit = init?.type === 'CallExpression' && identName(asNode(init.callee)) === '$props';
+  if (propsInit && id?.type === 'ObjectPattern') return [];
   const ident = identName(id);
   if (ident) {
     if (init && FUNCTION_TYPES.has(init.type)) return [];
     return [{ name: ident, init: init ? literalInit(init, ctx) : '0' }];
   }
-  const source = identName(init);
+  const source = literalPatternSource(init, program);
   const cells: ModelCell[] = [];
   if (id?.type === 'ObjectPattern') {
     for (const item of Array.isArray(id.properties) ? id.properties : []) {
       const prop = asNode(item);
       if (!prop || prop.type === 'RestElement') continue;
-      const key = identName(asNode(prop.key)) ?? (asNode(prop.key)?.type === 'Literal' ? String(asNode(prop.key)?.value) : undefined);
+      const key = objectKey(asNode(prop.key));
       const value = asNode(prop.value);
       const local =
         value?.type === 'AssignmentPattern' ? identName(asNode(value.left)) : identName(value);
       if (!local) continue;
-      cells.push({ name: local, init: source && key ? `${source}.${key}` : '0' });
+      const known = key ? objectPropNode(source, key) : undefined;
+      cells.push({ name: local, init: known ? literalInit(known, ctx) : '0' });
+    }
+    return cells;
+  }
+  if (id?.type === 'ArrayPattern' && source?.type === 'ArrayExpression') {
+    const elements = Array.isArray(id.elements) ? id.elements : [];
+    const values = Array.isArray(source.elements) ? source.elements : [];
+    for (let i = 0; i < elements.length; i += 1) {
+      const local = identName(asNode(elements[i]));
+      if (!local) continue;
+      const known = asNode(values[i]);
+      cells.push({ name: local, init: known ? literalInit(known, ctx) : '0' });
     }
     return cells;
   }
@@ -921,7 +981,7 @@ function topLevelCells(program: AstNode, ctx: PrintCtx): ModelCell[] {
   const take = (node: AstNode | undefined): void => {
     if (!node || node.type !== 'VariableDeclaration') return;
     for (const item of Array.isArray(node.declarations) ? node.declarations : []) {
-      cells.push(...declaratorCells(asNode(item), ctx));
+      cells.push(...declaratorCells(asNode(item), ctx, program));
     }
   };
   for (const stmt of Array.isArray(program.body) ? program.body : []) {
@@ -1220,7 +1280,7 @@ function moduleMutable(program: AstNode, ctx: PrintCtx): ModelCell[] {
     if (!declaration || declaration.type !== 'VariableDeclaration') continue;
     if (declaration.kind !== 'let' && declaration.kind !== 'var') continue;
     for (const item of Array.isArray(declaration.declarations) ? declaration.declarations : []) {
-      for (const cell of declaratorCells(asNode(item), ctx)) {
+      for (const cell of declaratorCells(asNode(item), ctx, program)) {
         cells.push({ name: cell.name, init: cell.init === 'undefined' ? '0' : cell.init });
       }
     }
@@ -1337,6 +1397,19 @@ function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
     if (fn.async || hasAsyncWork(fn, scope)) continue;
     ctx.functions.add(name);
   }
+}
+
+function sealFunctionInits(cells: ModelCell[], scope: AstNode): ModelCell[] {
+  const declared = new Set(cells.map((cell) => cell.name));
+  return cells.map((cell) => {
+    if (!/^[A-Za-z_$][\w$]*$/.test(cell.init)) return cell;
+    if (declared.has(cell.init) || !functionIndex(scope).has(cell.init)) return cell;
+    return { ...cell, init: '0' };
+  });
+}
+
+function withReferencedFunctions(cells: ModelCell[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
+  return sealFunctionInits(uniqueCells([...cells, ...referencedFunctionCells(cells, scope, ctx)]), scope);
 }
 
 function referencedFunctionCells(cells: ModelCell[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
@@ -1945,7 +2018,11 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       line: lineOf(file, node),
       site,
       cells: withHostCells(
-        uniqueCells([...modelCells, ...nested.cells, ...referencedFunctionCells(modelCells, scope, ctx), ...calledFunctionCells([fn, ...split.resolve, ...(cleanupFn ? [cleanupFn] : [])], scope, ctx)]),
+        withReferencedFunctions(
+          uniqueCells([...modelCells, ...nested.cells, ...calledFunctionCells([fn, ...split.resolve, ...(cleanupFn ? [cleanupFn] : [])], scope, ctx)]),
+          scope,
+          ctx
+        ),
         hostCells
       ),
       start: action(base, startBody, locals),
@@ -2075,16 +2152,19 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             file: file.file,
             line,
             cells: withHostCells(
-              uniqueCells([
-                ...fileCells,
-                ...importedCells,
-                ...prefixLocals,
-                ...paramCells(fn),
-                ...editorParams,
-                ...childEdits.cells,
-                ...referencedFunctionCells(fileCells, scope, ctx),
-                ...calledFunctionCells([fn, ...split.resolve], scope, ctx)
-              ]),
+              withReferencedFunctions(
+                uniqueCells([
+                  ...fileCells,
+                  ...importedCells,
+                  ...prefixLocals,
+                  ...paramCells(fn),
+                  ...editorParams,
+                  ...childEdits.cells,
+                  ...calledFunctionCells([fn, ...split.resolve], scope, ctx)
+                ]),
+                scope,
+                ctx
+              ),
               hostCells
             ),
             start: action(ident(name, 'startAsync'), startBody, prefixLocals),
@@ -2108,7 +2188,11 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             file: file.file,
             line,
             cells: withHostCells(
-              uniqueCells([...fileCells, ...formLocals, ...paramCells(fn), ...referencedFunctionCells(fileCells, scope, ctx), ...calledFunctionCells([fn, ...split.resolve], scope, ctx)]),
+              withReferencedFunctions(
+                uniqueCells([...fileCells, ...formLocals, ...paramCells(fn), ...calledFunctionCells([fn, ...split.resolve], scope, ctx)]),
+                scope,
+                ctx
+              ),
               hostCells
             ),
             start: action(ident(name, 'save'), startBody, formLocals),
@@ -2202,7 +2286,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         cellName: cell,
         file: edit.parent.file,
         line: edit.line,
-        cells: withHostCells(uniqueCells([...fileCells, ...childEdits.cells, ...paramCells(edit.callback, ctx.editValue)]), crossHost),
+        cells: withHostCells(
+          withReferencedFunctions(
+            uniqueCells([...fileCells, ...childEdits.cells, ...paramCells(edit.callback, ctx.editValue)]),
+            parentProgram,
+            ctx
+          ),
+          crossHost
+        ),
         start: action(ident(`${edit.prop}Cross`, 'crossEdit'), [], []),
         resolve: action(`${ident(`${edit.prop}Cross`, 'crossEdit')}Resolve`, resolveBody),
         editors: uniqueEditors,
@@ -2244,7 +2335,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           id: `${file.file}:${line}:nav`,
           file: file.file,
           line,
-          cells: withHostCells(uniqueCells([...mutable, ...loadLocals, ...referencedFunctionCells(mutable, program, ctx), ...calledFunctionCells([fn, ...resolveStmts], program, ctx)]), navHost),
+          cells: withHostCells(
+            withReferencedFunctions(
+              uniqueCells([...mutable, ...loadLocals, ...calledFunctionCells([fn, ...resolveStmts], program, ctx)]),
+              program,
+              ctx
+            ),
+            navHost
+          ),
           start: action('load', startBody, loadLocals),
           resolve: action('loadResolve', resolveBody),
           navigate: action('navigate', [])
@@ -2365,7 +2463,7 @@ function childEditModel(
     }
     bindNames(childCtx, [...parentCells, ...childCells, ...callbackCells], childProgram);
     for (const prop of passed.keys()) childCtx.functions?.add(prop);
-    cells.push(...childCells, ...callbackCells);
+    cells.push(...withReferencedFunctions(childCells, childProgram, childCtx), ...callbackCells);
     for (const handler of handlers) {
       const writesCell = [...passed.values()].some((fn) => writesName(fn, cell, parentProgram));
       if (!writesCell) continue;
