@@ -337,4 +337,118 @@ export const user = writable(seed);
     expect(check.status, check.message).not.toBe('error');
     expect(check.message ?? '').not.toMatch(/ReferenceError/);
   });
+
+  it('keeps declared names in cell initializers', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let max = $state(1);
+  let n = $state(max);
+  function bump() {
+    n = 1;
+  }
+  const alias = bump;
+  $effect(() => {
+    fetch('/x').then(() => {
+      alias();
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet n = max\b/);
+    expect(source).toMatch(/\blet alias = bump\b/);
+    expect(source).not.toMatch(/\blet alias = 0\b/);
+  });
+
+  it('does not emit undeclared free identifier writes', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  async function load() {
+    await fetch('/x');
+    ghost = 1;
+    n = ghost;
+  }
+  function edit() {
+    n = 2;
+  }
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'stale-write');
+    expect(source).not.toMatch(/\bghost\b/);
+    const check = await runTlaTs(source, 'free-write.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/ReferenceError/);
+  });
+
+  it('keeps attach node guards so late writes stay visible', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  function paint(node) {
+    fetch('/x').then(() => {
+      if (node) n = 1;
+    });
+  }
+</script>
+<div {@attach paint}></div>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\bif \(node\)/);
+    expect(source).not.toMatch(/\bif \(0\)/);
+    const check = await runTlaTs(source, 'attach-node.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('keeps async parameter guards in stale-write resolves', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  async function load(data) {
+    await fetch('/x');
+    if (data) n = 1;
+  }
+  function edit() {
+    n = 2;
+  }
+</script>
+<button onclick={() => load(1)}>load</button>
+<button onclick={edit}>edit</button>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'stale-write');
+    expect(source).toMatch(/\bif \(data\)/);
+    expect(source).not.toMatch(/\bif \(0\)/);
+  });
+
+  it('does not leak editor parameter names into later actions', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  async function load() {
+    await fetch('/x');
+    n = 1;
+  }
+  function edit(token) {
+    n = token;
+  }
+  function reset() {
+    n = token;
+  }
+</script>
+<button onclick={load}>load</button>
+<button onclick={() => edit(2)}>edit</button>
+<button onclick={reset}>reset</button>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'stale-write');
+    const reset = source.slice(source.indexOf('export const reset'));
+    expect(reset).toMatch(/\bn = 0\b/);
+    expect(reset).not.toMatch(/\bn = token\b/);
+  });
 });
