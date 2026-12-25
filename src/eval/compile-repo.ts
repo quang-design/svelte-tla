@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parse } from 'acorn';
 import { compile, compileModule } from 'svelte/compiler';
 import { repoRoot, resolvePackageFile } from '../models.ts';
 import {
@@ -723,150 +724,85 @@ export default z;
   const viteDefines = parseViteDefines();
 
   function replaceFreeIdent(source: string, key: string, value: string): string {
-    const isIdent = (ch: string | undefined) => !!ch && /[\w$]/.test(ch);
-    const canReplaceAt = (i: number) => {
-      if (source.slice(i, i + key.length) !== key) return false;
-      const before = source[i - 1];
-      const after = source[i + key.length];
-      return before !== '.' && !isIdent(before) && !isIdent(after);
+    type Ast = {
+      type: string;
+      start: number;
+      end: number;
+      name?: string;
+      computed?: boolean;
+      shorthand?: boolean;
+      [k: string]: unknown;
     };
-    let out = '';
-    let i = 0;
-    const n = source.length;
-    const copyUntil = (end: number) => {
-      out += source.slice(i, end);
-      i = end;
+    let ast: Ast;
+    try {
+      ast = parse(source, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+        allowAwaitOutsideFunction: true,
+        allowReturnOutsideFunction: true
+      }) as unknown as Ast;
+    } catch {
+      return source;
+    }
+    const skipParent = (parent: Ast | undefined, parentKey: string | undefined): boolean => {
+      if (!parent || !parentKey) return false;
+      if (parent.type === 'MemberExpression' && parentKey === 'property' && parent.computed !== true) return true;
+      if (
+        (parent.type === 'Property' || parent.type === 'PropertyDefinition' || parent.type === 'MethodDefinition') &&
+        parentKey === 'key' &&
+        parent.computed !== true &&
+        parent.shorthand !== true
+      ) {
+        return true;
+      }
+      if (
+        parent.type === 'ImportSpecifier' ||
+        parent.type === 'ExportSpecifier' ||
+        parent.type === 'ImportDefaultSpecifier' ||
+        parent.type === 'ImportNamespaceSpecifier'
+      ) {
+        return true;
+      }
+      if (
+        (parent.type === 'FunctionDeclaration' ||
+          parent.type === 'FunctionExpression' ||
+          parent.type === 'ClassDeclaration' ||
+          parent.type === 'ClassExpression') &&
+        parentKey === 'id'
+      ) {
+        return true;
+      }
+      if (parent.type === 'VariableDeclarator' && parentKey === 'id') return true;
+      if (parent.type === 'LabeledStatement' && parentKey === 'label') return true;
+      if ((parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') && parentKey === 'label') return true;
+      if (parent.type === 'CatchClause' && parentKey === 'param') return true;
+      return false;
     };
-    const skipString = (quote: '"' | "'") => {
-      out += quote;
-      i += 1;
-      while (i < n) {
-        const ch = source[i];
-        out += ch;
-        i += 1;
-        if (ch === '\\') {
-          if (i < n) {
-            out += source[i];
-            i += 1;
-          }
+    const starts: number[] = [];
+    const visit = (node: unknown, parent?: Ast, parentKey?: string) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, parent, parentKey);
+        return;
+      }
+      const current = node as Ast;
+      if (typeof current.type !== 'string') return;
+      if (current.type === 'Identifier' && current.name === key && !skipParent(parent, parentKey)) {
+        starts.push(current.start);
+      }
+      for (const [childKey, child] of Object.entries(current)) {
+        if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') {
           continue;
         }
-        if (ch === quote) return;
+        visit(child, current, childKey);
       }
     };
-    const skipLineComment = () => {
-      const end = source.indexOf('\n', i);
-      copyUntil(end === -1 ? n : end);
-    };
-    const skipBlockComment = () => {
-      const end = source.indexOf('*/', i + 2);
-      copyUntil(end === -1 ? n : end + 2);
-    };
-    const regexKeyword = /(?:^|[^\w$])(?:return|case|throw|typeof|void|delete|instanceof|in|of|new|yield|await)\s*$/;
-    const startsRegex = () => {
-      const before = source.slice(0, i).trimEnd();
-      if (before.length === 0) return true;
-      const last = before[before.length - 1];
-      if (last === '+' || last === '-') {
-        const prev = before[before.length - 2];
-        return prev === last;
-      }
-      if (last && /[=({\[,:;!?&|~%^*<>]/.test(last)) return true;
-      return regexKeyword.test(before);
-    };
-    const skipRegex = () => {
-      out += '/';
-      i += 1;
-      let inClass = false;
-      while (i < n) {
-        const ch = source[i];
-        out += ch;
-        i += 1;
-        if (ch === '\\') {
-          if (i < n) {
-            out += source[i];
-            i += 1;
-          }
-          continue;
-        }
-        if (ch === '[') inClass = true;
-        else if (ch === ']') inClass = false;
-        else if (ch === '/' && !inClass) {
-          while (i < n && /[a-z]/i.test(source[i]!)) {
-            out += source[i];
-            i += 1;
-          }
-          return;
-        }
-      }
-    };
-    const replaceInCode = (stopOnBraceDepth: number | undefined) => {
-      let depth = 0;
-      while (i < n) {
-        const ch = source[i];
-        if (stopOnBraceDepth !== undefined) {
-          if (ch === '{') depth += 1;
-          if (ch === '}') {
-            if (depth === 0) return;
-            depth -= 1;
-          }
-        }
-        if (ch === '/' && source[i + 1] === '/') {
-          skipLineComment();
-          continue;
-        }
-        if (ch === '/' && source[i + 1] === '*') {
-          skipBlockComment();
-          continue;
-        }
-        if (ch === '/' && startsRegex()) {
-          skipRegex();
-          continue;
-        }
-        if (ch === '"' || ch === "'") {
-          skipString(ch);
-          continue;
-        }
-        if (ch === '`') {
-          out += ch;
-          i += 1;
-          while (i < n) {
-            const c = source[i];
-            if (c === '\\') {
-              out += source.slice(i, i + 2);
-              i += 2;
-              continue;
-            }
-            if (c === '`') {
-              out += c;
-              i += 1;
-              break;
-            }
-            if (c === '$' && source[i + 1] === '{') {
-              out += '${';
-              i += 2;
-              replaceInCode(0);
-              if (i < n && source[i] === '}') {
-                out += '}';
-                i += 1;
-              }
-              continue;
-            }
-            out += c;
-            i += 1;
-          }
-          continue;
-        }
-        if (canReplaceAt(i)) {
-          out += value;
-          i += key.length;
-          continue;
-        }
-        out += ch;
-        i += 1;
-      }
-    };
-    replaceInCode(undefined);
+    visit(ast);
+    starts.sort((a, b) => b - a);
+    let out = source;
+    for (const start of starts) {
+      out = `${out.slice(0, start)}${value}${out.slice(start + key.length)}`;
+    }
     return out;
   }
 

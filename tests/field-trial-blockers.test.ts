@@ -565,6 +565,8 @@ $effect(() => {
     sibling.this = 1;
     expect(props.this).toBe(importer);
     expect(sibling.this).toBe(1);
+    props.missing = undefined;
+    expect(props.missing).toBeUndefined();
   });
 
   it('does not treat hash/issues as boolean host fields', async () => {
@@ -671,6 +673,11 @@ export default defineConfig({
   const stamped = \`build \${APP_BUILD_HASH}\`;
   const slash = /[/*]/;
   const escaped = /\\/\\//g;
+  let count = 4;
+  const total = 2;
+  const ratio = count++ / total;
+  const obj = { in: 8 };
+  const member = obj.in / 2;
   const worker = new WorkerCtor();
   worker.postMessage(APP_BUILD_HASH);
   const shared = new SharedCtor();
@@ -679,7 +686,8 @@ export default defineConfig({
 </script>
 <p>{label}</p>
 <span>{note}</span>
-<em>{stamped}</em>`
+<em>{stamped}</em>
+<small>{ratio}{member}</small>`
     });
     const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
@@ -692,6 +700,8 @@ export default defineConfig({
     expect(emitted).toContain('build ${"deadbeef"}');
     expect(emitted).toContain('/[/*]/');
     expect(emitted).toContain('/\\/\\//g');
+    expect(emitted).toContain('count++ / total');
+    expect(emitted).toContain('obj.in / 2');
     expect(emitted).toContain('$.proxy("9.9.9")');
     const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
     expect(typeof mod.default).toBe('function');

@@ -87,12 +87,8 @@ export function deepProps(): Record<string, unknown> {
         }
         if (typeof prop === 'symbol') return undefined;
         const key = String(prop);
-        let value = cache.get(key);
-        if (value === undefined) {
-          value = make();
-          cache.set(key, value);
-        }
-        return value;
+        if (!cache.has(key)) cache.set(key, make());
+        return cache.get(key);
       },
       has() {
         return true;
