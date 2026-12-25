@@ -653,8 +653,10 @@ export default defineConfig({
       'src/Defined.svelte': `<script>
   import WorkerCtor from './worker.js?worker';
   import SharedCtor from './worker.js?sharedworker';
+  // don't confuse the scanner with an apostrophe
   let label = $state(APP_VERSION);
   const note = 'APP_VERSION stays literal';
+  const stamped = \`build \${APP_BUILD_HASH}\`;
   const worker = new WorkerCtor();
   worker.postMessage(APP_BUILD_HASH);
   const shared = new SharedCtor();
@@ -662,7 +664,8 @@ export default defineConfig({
   shared.port.postMessage('hi');
 </script>
 <p>{label}</p>
-<span>{note}</span>`
+<span>{note}</span>
+<em>{stamped}</em>`
     });
     const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
@@ -672,6 +675,7 @@ export default defineConfig({
     const emitted = await Bun.file(new URL(href)).text();
     expect(emitted).toContain('APP_VERSION stays literal');
     expect(emitted).not.toMatch(/\.APP_VERSION\b/);
+    expect(emitted).toContain('build ${"deadbeef"}');
     const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
     expect(typeof mod.default).toBe('function');
     const target = document.createElement('div');
@@ -681,6 +685,7 @@ export default defineConfig({
       flushSync();
       expect(target.textContent).toContain('9.9.9');
       expect(target.textContent).toContain('APP_VERSION stays literal');
+      expect(target.textContent).toContain('build deadbeef');
       unmount(instance as never);
     } finally {
       target.remove();

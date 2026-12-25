@@ -723,36 +723,109 @@ export default z;
   const viteDefines = parseViteDefines();
 
   function replaceFreeIdent(source: string, key: string, value: string): string {
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(escaped, 'g');
-    let out = '';
-    let last = 0;
-    let quote: string | undefined;
-    for (let i = 0; i < source.length; i++) {
-      const ch = source[i];
-      if (quote) {
-        if (ch === '\\') {
-          i += 1;
-          continue;
-        }
-        if (ch === quote) quote = undefined;
-        continue;
-      }
-      if (ch === '"' || ch === "'" || ch === '`') {
-        quote = ch;
-        continue;
-      }
-      re.lastIndex = i;
-      const match = re.exec(source);
-      if (!match || match.index !== i) continue;
+    const isIdent = (ch: string | undefined) => !!ch && /[\w$]/.test(ch);
+    const canReplaceAt = (i: number) => {
+      if (source.slice(i, i + key.length) !== key) return false;
       const before = source[i - 1];
       const after = source[i + key.length];
-      if (before === '.' || (before && /[\w$]/.test(before)) || (after && /[\w$]/.test(after))) continue;
-      out += source.slice(last, i) + value;
-      last = i + key.length;
-      i = last - 1;
-    }
-    return out + source.slice(last);
+      return before !== '.' && !isIdent(before) && !isIdent(after);
+    };
+    let out = '';
+    let i = 0;
+    const n = source.length;
+    const copyUntil = (end: number) => {
+      out += source.slice(i, end);
+      i = end;
+    };
+    const skipString = (quote: '"' | "'") => {
+      out += quote;
+      i += 1;
+      while (i < n) {
+        const ch = source[i];
+        out += ch;
+        i += 1;
+        if (ch === '\\') {
+          if (i < n) {
+            out += source[i];
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === quote) return;
+      }
+    };
+    const skipLineComment = () => {
+      const end = source.indexOf('\n', i);
+      copyUntil(end === -1 ? n : end);
+    };
+    const skipBlockComment = () => {
+      const end = source.indexOf('*/', i + 2);
+      copyUntil(end === -1 ? n : end + 2);
+    };
+    const replaceInCode = (stopOnBraceDepth: number | undefined) => {
+      let depth = 0;
+      while (i < n) {
+        const ch = source[i];
+        if (stopOnBraceDepth !== undefined) {
+          if (ch === '{') depth += 1;
+          if (ch === '}') {
+            if (depth === 0) return;
+            depth -= 1;
+          }
+        }
+        if (ch === '/' && source[i + 1] === '/') {
+          skipLineComment();
+          continue;
+        }
+        if (ch === '/' && source[i + 1] === '*') {
+          skipBlockComment();
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          skipString(ch);
+          continue;
+        }
+        if (ch === '`') {
+          out += ch;
+          i += 1;
+          while (i < n) {
+            const c = source[i];
+            if (c === '\\') {
+              out += source.slice(i, i + 2);
+              i += 2;
+              continue;
+            }
+            if (c === '`') {
+              out += c;
+              i += 1;
+              break;
+            }
+            if (c === '$' && source[i + 1] === '{') {
+              out += '${';
+              i += 2;
+              replaceInCode(0);
+              if (i < n && source[i] === '}') {
+                out += '}';
+                i += 1;
+              }
+              continue;
+            }
+            out += c;
+            i += 1;
+          }
+          continue;
+        }
+        if (canReplaceAt(i)) {
+          out += value;
+          i += key.length;
+          continue;
+        }
+        out += ch;
+        i += 1;
+      }
+    };
+    replaceInCode(undefined);
+    return out;
   }
 
   function applyDefines(source: string): string {
