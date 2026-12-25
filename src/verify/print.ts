@@ -15,7 +15,8 @@ const HOST_ROOTS = new Set([
   'sessionStorage',
   'confirm',
   'alert',
-  'prompt'
+  'prompt',
+  'getComputedStyle'
 ]);
 const RUNE_ROOTS = new Set(['$state', '$derived', '$effect', '$props', '$bindable', '$inspect', '$host']);
 const HOST_CTORS = new Set([
@@ -31,7 +32,12 @@ const HOST_CTORS = new Set([
   'FormData',
   'Headers',
   'Request',
-  'Response'
+  'Response',
+  'HTMLElement',
+  'Element',
+  'Node',
+  'SVGElement',
+  'DocumentFragment'
 ]);
 const WORD_UNARY = new Set(['typeof', 'void', 'delete']);
 const HOST_METHODS = new Set([
@@ -48,8 +54,12 @@ const HOST_METHODS = new Set([
   'createAnalyser',
   'createMediaStreamSource',
   'connect',
-  'getByteFrequencyData'
+  'getByteFrequencyData',
+  'matches',
+  'contains',
+  'closest'
 ]);
+const FREE_SKIP = new Set(['undefined', 'NaN', 'Infinity', 'arguments']);
 
 export type PrintCtx = {
   nodeParam?: string;
@@ -231,18 +241,23 @@ function isOpaqueCall(node: AstNode, ctx: PrintCtx): boolean {
   if (name !== undefined && HOST_CTORS.has(name)) return true;
   if (name === 'fetch' || name?.endsWith('.fetch')) return false;
   if (name !== undefined && HOST_METHODS.has(name)) return !ctx.bindings?.has(name);
+  if (callee && isImportNode(callee, ctx)) return true;
+  const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
+  if (method === 'includes' && (isImportNode(object, ctx) || isHostNode(object))) return true;
   if (method === undefined || !HOST_METHODS.has(method)) return false;
   if (ctx.bindings?.has(method)) return false;
-  const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
   if (ctx.nodeParam && identName(object) === ctx.nodeParam) return true;
-  if (isHostNode(object)) return true;
+  if (isHostNode(object) || isImportNode(object, ctx)) return true;
   return (
     method === 'getBoundingClientRect' ||
     method === 'querySelector' ||
     method === 'querySelectorAll' ||
     method === 'getContext' ||
     method === 'matchMedia' ||
-    method === 'getByteFrequencyData'
+    method === 'getByteFrequencyData' ||
+    method === 'matches' ||
+    method === 'contains' ||
+    method === 'closest'
   );
 }
 
@@ -294,6 +309,11 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       return '0';
     }
     if (HOST_ROOTS.has(name) || HOST_CTORS.has(name)) return '0';
+    if (ctx.hostCells && !FREE_SKIP.has(name) && /^[A-Za-z_][\w]*$/.test(name)) {
+      if (!ctx.hostCells.has(name)) ctx.hostCells.set(name, '0');
+      ctx.bindings?.add(name);
+      return name;
+    }
     return name;
   }
   if (node.type === 'Literal') {
@@ -409,6 +429,14 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (node.type === 'NewExpression') return 'undefined';
     const printedCallee = printExpr(callee, ctx);
     if (printedCallee === '0' || printedCallee === 'undefined') return '0';
+    const printedRoot = printedCallee.split(/[.\[]/)[0] ?? printedCallee;
+    if (
+      ctx.hostCells?.has(printedCallee) ||
+      ctx.hostCells?.has(printedRoot) ||
+      /^host_[A-Za-z_$][\w$]*$/.test(printedCallee)
+    ) {
+      return opaqueHost(node, ctx);
+    }
     const callable = callee?.type === 'ArrowFunctionExpression' || callee?.type === 'FunctionExpression' ? `(${printedCallee})` : printedCallee;
     return `${callable}(${args.join(', ')})`;
   }

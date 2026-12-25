@@ -628,11 +628,12 @@ function localsIn(fn: AstNode, ctx: PrintCtx): ModelCell[] {
     if (stmt.type !== 'VariableDeclaration') continue;
     for (const item of Array.isArray(stmt.declarations) ? stmt.declarations : []) {
       const decl = asNode(item);
-      const name = identName(asNode(decl?.id));
-      if (!name) continue;
+      const names = patternNames(asNode(decl?.id));
+      if (names.length === 0) continue;
       const init = asNode(decl?.init);
       if (init?.type === 'AwaitExpression') continue;
-      locals.push({ name, init: literalInit(init, ctx) });
+      const printed = names.length === 1 && identName(asNode(decl?.id)) ? literalInit(init, ctx) : '0';
+      for (const name of names) locals.push({ name, init: printed });
     }
   }
   return locals;
@@ -1168,8 +1169,8 @@ function printCtx(
 function importedModelCells(file: ParsedFile, files: ParsedFile[], scope: AstNode, cells: CellIr[]): ModelCell[] {
   const imported: ModelCell[] = [];
   for (const binding of importBindings(scope)) {
-    if (isExternalSource(binding.source) || binding.source.startsWith('$')) continue;
-    const target = resolveLocalFile(file.abs, binding.source, files);
+    if (isExternalSource(binding.source)) continue;
+    const target = resolveImportFile(file.abs, binding.source, files);
     if (!target) continue;
     for (const cell of cells) {
       if (cell.file !== target.file) continue;
@@ -1178,6 +1179,26 @@ function importedModelCells(file: ParsedFile, files: ParsedFile[], scope: AstNod
     }
   }
   return imported;
+}
+
+function missingStoreCells(
+  stores: Set<string>,
+  existing: ModelCell[],
+  imports: Map<string, string> | undefined,
+  cells: CellIr[]
+): ModelCell[] {
+  const have = new Set(existing.map((cell) => cell.name));
+  const extra: ModelCell[] = [];
+  for (const name of stores) {
+    if (have.has(name)) continue;
+    const imported = imports?.get(name);
+    const stored = cells.find((cell) => cell.kind === 'store' && cell.name === name);
+    const init =
+      imported && imported !== '0' ? imported : stored?.init && stored.init !== 'undefined' ? stored.init : '0';
+    extra.push({ name, init });
+    have.add(name);
+  }
+  return extra;
 }
 
 function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
@@ -1307,7 +1328,11 @@ function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, c
 }
 
 function withHostCells(cells: ModelCell[], hostCells: Map<string, string>): ModelCell[] {
-  return uniqueCells([...[...hostCells].map(([name, init]) => ({ name, init })), ...cells]);
+  const declared = new Set(cells.map((cell) => cell.name));
+  return uniqueCells([
+    ...[...hostCells].filter(([name]) => !declared.has(name)).map(([name, init]) => ({ name, init })),
+    ...cells
+  ]);
 }
 
 function hostPropInit(prop: string): string {
@@ -1690,6 +1715,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const fileCells = uniqueCells([
       ...topLevelCells(scope, baseCtx),
       ...imported,
+      ...missingStoreCells(stores, [...topLevelCells(scope, baseCtx), ...imported], imports, cells),
       ...enclosed
     ]);
     const localsGuess = localsIn(fn, baseCtx);
@@ -1815,8 +1841,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       const imported = new Set<string>();
       const importedCells: ModelCell[] = [];
       for (const binding of importBindings(scope)) {
-        if (isExternalSource(binding.source) || binding.source.startsWith('$')) continue;
-        const target = resolveLocalFile(file.abs, binding.source, files);
+        if (isExternalSource(binding.source)) continue;
+        const target = resolveImportFile(file.abs, binding.source, files);
         if (!target) continue;
         for (const cell of cells) {
           if (cell.file !== target.file) continue;
@@ -1841,7 +1867,12 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const imports = importValues(file, files, scope, printCtx(sliceBounds, stores));
         const aborted = usesAbort([fn, ...split.resolve]) ? abortName(topLevelCells(scope, printCtx(sliceBounds, stores, undefined, undefined, imports, hostCells))) : undefined;
         const ctx = printCtx(sliceBounds, stores, undefined, aborted, imports, hostCells);
-        const fileCells = uniqueCells([...topLevelCells(scope, ctx), ...importedCells, ...(aborted ? [abortCell(aborted)] : [])]);
+        const fileCells = uniqueCells([
+          ...topLevelCells(scope, ctx),
+          ...importedCells,
+          ...missingStoreCells(stores, [...topLevelCells(scope, ctx), ...importedCells], imports, cells),
+          ...(aborted ? [abortCell(aborted)] : [])
+        ]);
         bindNames(ctx, fileCells, scope);
         for (const cell of names) {
           if (!writesName(fn, cell, scope) && !writesIn(split.resolve, ctx).includes(cell)) continue;
@@ -1955,7 +1986,16 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     );
     const parentProgram = edit.parent.programs[0];
     if (!parentProgram) continue;
-    const fileCells = uniqueCells([...topLevelCells(parentProgram, ctx), ...importedModelCells(edit.parent, files, parentProgram, cells)]);
+    const fileCells = uniqueCells([
+      ...topLevelCells(parentProgram, ctx),
+      ...importedModelCells(edit.parent, files, parentProgram, cells),
+      ...missingStoreCells(
+        stores,
+        [...topLevelCells(parentProgram, ctx), ...importedModelCells(edit.parent, files, parentProgram, cells)],
+        ctx.imports,
+        cells
+      )
+    ]);
     bindNames(ctx, fileCells, parentProgram);
     for (const cell of edit.cells) {
       const childFn = call.fn;
@@ -2147,6 +2187,7 @@ function childEditModel(
       functions: new Set(ctx.functions ?? []),
       calling: new Set()
     };
+    childCtx.imports = new Map([...(ctx.imports ?? []), ...importValues(child, files, childProgram, childCtx)]);
     const parentNames = new Set(parentCells.map((item) => item.name));
     const childCells = topLevelCells(childProgram, childCtx).filter(
       (item) => !parentNames.has(item.name) && !passed.has(item.name) && !namedFunctions(parentProgram).some((fn) => fn.name === item.name)
