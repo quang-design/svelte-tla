@@ -785,7 +785,29 @@ export const user = { ready };
     expect(check.message ?? '').not.toMatch(/Property assignment expected|SyntaxError|is not iterable/);
   });
 
-  it('does not emit undeclared free identifier writes', async () => {
+    it('opaques unknown methods on bound external objects', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  function useDom(domContext) {
+    $effect(() => {
+      fetch('/x').then(() => {
+        if (domContext.getActiveElement()) n = 1;
+      });
+    });
+  }
+  useDom({ getActiveElement() { return null; } });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/getActiveElement\s*\(/);
+    const check = await runTlaTs(source, 'opaque-member.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/is not a function|TypeError/);
+  });
+
+it('does not emit undeclared free identifier writes', async () => {
     const root = fixture({
       'src/Host.svelte': `<script>
   let n = $state(0);

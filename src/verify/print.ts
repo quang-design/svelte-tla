@@ -57,7 +57,53 @@ const HOST_METHODS = new Set([
   'getByteFrequencyData',
   'matches',
   'contains',
-  'closest'
+  'closest',
+  'getActiveElement',
+  'getWindow',
+  'innerWidth',
+  'focus',
+  'blur',
+  'click',
+  'scrollTo',
+  'scrollIntoView'
+]);
+const DATA_METHODS = new Set([
+  'set',
+  'update',
+  'subscribe',
+  'get',
+  'has',
+  'add',
+  'delete',
+  'clear',
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'includes',
+  'indexOf',
+  'find',
+  'filter',
+  'map',
+  'forEach',
+  'some',
+  'every',
+  'reduce',
+  'concat',
+  'slice',
+  'join',
+  'at',
+  'keys',
+  'values',
+  'entries',
+  'toString',
+  'then',
+  'catch',
+  'finally',
+  'stop',
+  'preventDefault',
+  'stopPropagation'
 ]);
 const FREE_SKIP = new Set(['undefined', 'NaN', 'Infinity', 'arguments']);
 const BUILTIN_ROOTS = new Set([
@@ -301,7 +347,8 @@ function isOpaqueCall(node: AstNode, ctx: PrintCtx): boolean {
     method === 'getByteFrequencyData' ||
     method === 'matches' ||
     method === 'contains' ||
-    method === 'closest'
+    method === 'closest' ||
+    method === 'getActiveElement'
   );
 }
 
@@ -502,6 +549,11 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (callee?.type === 'MemberExpression') {
       const objectPrinted = printExpr(asNode(callee.object), ctx);
       if (stubbedReceiver(objectPrinted, ctx)) return opaqueHost(node, ctx);
+      const init = ctx.inits?.get(objectPrinted);
+      const receiverIsStub = init === '0' || init === '1' || init === 'true' || init === 'false' || init === 'undefined';
+      if (method && !DATA_METHODS.has(method) && !ctx.functions?.has(method) && receiverIsStub) {
+        return opaqueHost(node, ctx);
+      }
     }
     const callable = callee?.type === 'ArrowFunctionExpression' || callee?.type === 'FunctionExpression' ? `(${printedCallee})` : printedCallee;
     return `${callable}(${args.join(', ')})`;
@@ -538,9 +590,14 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       .map((item) => {
         const part = asNode(item);
         if (!part) return 'undefined';
-        if (part.type === 'SpreadElement') return `...${printExpr(asNode(part.argument), ctx)}`;
+        if (part.type === 'SpreadElement') {
+          const arg = printExpr(asNode(part.argument), ctx);
+          if (stubbedValue(arg, ctx)) return undefined;
+          return `...${arg}`;
+        }
         return printExpr(part, ctx);
       })
+      .filter((item): item is string => item !== undefined)
       .join(', ')}]`;
   }
   if (node.type === 'ObjectExpression') {
@@ -548,9 +605,15 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       .map((item) => asNode(item))
       .filter((item): item is AstNode => item !== undefined && item.type === 'Property')
       .map((item) => {
+        if (item.computed) {
+          const key = printExpr(asNode(item.key), ctx);
+          if (!(key.startsWith('"') || key.startsWith("'") || /^-?\d+(\.\d+)?$/.test(key))) return undefined;
+          return `${key}: ${printExpr(asNode(item.value), ctx)}`;
+        }
         const key = identName(asNode(item.key)) ?? printExpr(asNode(item.key), ctx);
         return `${key}: ${printExpr(asNode(item.value), ctx)}`;
-      });
+      })
+      .filter((item): item is string => item !== undefined);
     return `{ ${props.join(', ')} }`;
   }
   if (node.type === 'SpreadElement') return printExpr(asNode(node.argument), ctx);

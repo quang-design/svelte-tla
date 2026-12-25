@@ -930,16 +930,20 @@ function lookupRawInit(program: AstNode | undefined, name: string): AstNode | un
   return undefined;
 }
 
+type PatternSource = { node: AstNode; program?: AstNode | undefined; file?: ParsedFile | undefined };
+
 function resolvePatternSource(
   init: AstNode | undefined,
   program: AstNode | undefined,
   file?: ParsedFile,
   files?: ParsedFile[],
   seen = new Set<string>()
-): AstNode | undefined {
+): PatternSource | undefined {
   const source = unwrapStateInit(init);
   if (!source) return undefined;
-  if (source.type === 'ObjectExpression' || source.type === 'ArrayExpression' || source.type === 'Literal') return source;
+  if (source.type === 'ObjectExpression' || source.type === 'ArrayExpression' || source.type === 'Literal') {
+    return { node: source, program, file };
+  }
   const name = identName(source);
   const key = `${file?.abs ?? ''}:${name ?? ''}`;
   if (!name || !program || seen.has(key)) return undefined;
@@ -980,16 +984,19 @@ function patternCells(
   files?: ParsedFile[]
 ): ModelCell[] {
   if (!id) return [];
-  const resolved = resolvePatternSource(source, program, file, files) ?? source;
+  const pack = resolvePatternSource(source, program, file, files) ?? (source ? { node: source, program, file } : undefined);
+  const resolved = pack?.node;
+  const ownerProgram = pack?.program ?? program;
+  const ownerFile = pack?.file ?? file;
   if (id.type === 'AssignmentPattern') {
-    return patternCells(asNode(id.left), resolved ?? asNode(id.right), ctx, program, file, files);
+    return patternCells(asNode(id.left), resolved ?? asNode(id.right), ctx, ownerProgram, ownerFile, files);
   }
   if (id.type === 'Identifier') {
     const name = identName(id);
     return name ? [{ name, init: sourceInit(resolved, ctx) }] : [];
   }
   if (id.type === 'RestElement') {
-    return patternCells(asNode(id.argument), restSource(id, resolved), ctx, program, file, files);
+    return patternCells(asNode(id.argument), restSource(id, resolved), ctx, ownerProgram, ownerFile, files);
   }
   if (id.type === 'ObjectPattern') {
     const cells: ModelCell[] = [];
@@ -1006,14 +1013,21 @@ function patternCells(
               })
             : [];
         cells.push(
-          ...patternCells(prop, { type: 'ObjectExpression', properties, start: prop.start, end: prop.end }, ctx, program, file, files)
+          ...patternCells(
+            prop,
+            { type: 'ObjectExpression', properties, start: prop.start, end: prop.end },
+            ctx,
+            ownerProgram,
+            ownerFile,
+            files
+          )
         );
         continue;
       }
       const key = objectKey(asNode(prop.key));
       if (key) taken.add(key);
       const next = key ? objectPropNode(resolved, key) : undefined;
-      cells.push(...patternCells(asNode(prop.value), next, ctx, program, file, files));
+      cells.push(...patternCells(asNode(prop.value), next, ctx, ownerProgram, ownerFile, files));
     }
     return cells;
   }
@@ -1029,14 +1043,14 @@ function patternCells(
             element,
             { type: 'ArrayExpression', elements: values.slice(i), start: element.start, end: element.end },
             ctx,
-            program,
-            file,
+            ownerProgram,
+            ownerFile,
             files
           )
         );
         continue;
       }
-      cells.push(...patternCells(element, asNode(values[i]), ctx, program, file, files));
+      cells.push(...patternCells(element, asNode(values[i]), ctx, ownerProgram, ownerFile, files));
     }
     return cells;
   }
@@ -1079,7 +1093,7 @@ function declaratorCells(
     return [{ name: ident, init: init ? literalInit(init, ctx) : '0' }];
   }
   if (id?.type === 'ObjectPattern' || id?.type === 'ArrayPattern') {
-    return patternCells(id, resolvePatternSource(init, program, file, files), ctx, program, file, files);
+    return patternCells(id, init, ctx, program, file, files);
   }
   return patternNames(id).map((name) => ({ name, init: '0' }));
 }
@@ -1521,18 +1535,33 @@ function withReferencedFunctions(cells: ModelCell[], scope: AstNode, ctx: PrintC
   return sealFunctionInits(uniqueCells([...cells, ...referencedFunctionCells(cells, scope, ctx)]), scope);
 }
 
+function initFunctionNames(init: string): string[] {
+  if (/^[A-Za-z_$][\w$]*$/.test(init)) return [init];
+  const names: string[] = [];
+  const skip = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
+  for (const match of init.matchAll(/(?:^|[^.\w$])([A-Za-z_$][\w$]*)\b/g)) {
+    const name = match[1]!;
+    if (!skip.has(name)) names.push(name);
+  }
+  return names;
+}
+
 function referencedFunctionCells(cells: ModelCell[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
   const extra: ModelCell[] = [];
   const seen = new Set<string>();
   for (const cell of cells) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(cell.init)) continue;
-    const name = canonicalFunctionName(scope, cell.init);
-    if (seen.has(name)) continue;
-    const fn = functionFromArg(scope, { type: 'Identifier', name, start: 0, end: 0 });
-    if (!fn || fn.async || hasAsyncWork(fn, scope)) continue;
-    seen.add(name);
-    extra.push({ name, init: printFunctionCell(fn.type === 'FunctionDeclaration' ? fn : { ...fn, id: { type: 'Identifier', name } }, ctx) });
-    extra.push(...calledFunctionCells([fn], scope, ctx, seen));
+    for (const raw of initFunctionNames(cell.init)) {
+      const name = canonicalFunctionName(scope, raw);
+      if (seen.has(name)) continue;
+      const fn = functionFromArg(scope, { type: 'Identifier', name, start: 0, end: 0 });
+      if (!fn || fn.async || hasAsyncWork(fn, scope)) continue;
+      seen.add(name);
+      extra.push({
+        name,
+        init: printFunctionCell(fn.type === 'FunctionDeclaration' ? fn : { ...fn, id: { type: 'Identifier', name } }, ctx)
+      });
+      extra.push(...calledFunctionCells([fn], scope, ctx, seen));
+    }
   }
   return extra;
 }
