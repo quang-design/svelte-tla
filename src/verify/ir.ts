@@ -346,21 +346,40 @@ function resolveImportFile(fromAbs: string, spec: string, files: ParsedFile[]): 
   return undefined;
 }
 
+const functionIndexCache = new WeakMap<AstNode, Map<string, AstNode>>();
+
+function functionIndex(program: AstNode): Map<string, AstNode> {
+  const cached = functionIndexCache.get(program);
+  if (cached) return cached;
+  const index = new Map<string, AstNode>();
+  walkAst(program, (node) => {
+    if (node.type === 'FunctionDeclaration') {
+      const name = identName(asNode(node.id));
+      if (name && !index.has(name)) index.set(name, node);
+      return;
+    }
+    if (node.type !== 'VariableDeclarator') return;
+    const name = identName(asNode(node.id));
+    const init = asNode(node.init);
+    if (
+      name &&
+      !index.has(name) &&
+      init &&
+      (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')
+    ) {
+      index.set(name, init);
+    }
+  });
+  functionIndexCache.set(program, index);
+  return index;
+}
+
 function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | undefined {
   if (!arg) return undefined;
   if (FUNCTION_TYPES.has(arg.type) && arg.type !== 'FunctionDeclaration') return arg;
   const name = identName(arg);
   if (!name) return undefined;
-  let found: AstNode | undefined;
-  walkAst(program, (node) => {
-    if (found) return;
-    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
-    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
-      const init = asNode(node.init);
-      if (init && (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression')) found = init;
-    }
-  });
-  return found;
+  return functionIndex(program).get(name);
 }
 
 function functionNamedInFile(file: ParsedFile, name: string): AstNode | undefined {
@@ -1291,6 +1310,54 @@ function withHostCells(cells: ModelCell[], hostCells: Map<string, string>): Mode
   return uniqueCells([...[...hostCells].map(([name, init]) => ({ name, init })), ...cells]);
 }
 
+function hostPropInit(prop: string): string {
+  if (
+    prop === 'bubbles' ||
+    prop === 'cancelable' ||
+    prop === 'composed' ||
+    prop === 'defaultPrevented' ||
+    prop === 'isTrusted' ||
+    prop === 'ctrlKey' ||
+    prop === 'shiftKey' ||
+    prop === 'altKey' ||
+    prop === 'metaKey' ||
+    prop === 'repeat' ||
+    prop === 'checked' ||
+    prop === 'disabled' ||
+    prop === 'hidden' ||
+    prop === 'open' ||
+    prop.startsWith('is') ||
+    prop.startsWith('has')
+  ) {
+    return 'false';
+  }
+  if (
+    prop === 'key' ||
+    prop === 'code' ||
+    prop === 'type' ||
+    prop === 'data' ||
+    prop === 'value' ||
+    prop === 'name' ||
+    prop === 'id' ||
+    prop === 'tagName'
+  ) {
+    return '""';
+  }
+  if (prop === 'touches' || prop === 'changedTouches' || prop === 'targetTouches') return '[]';
+  if (
+    prop === 'target' ||
+    prop === 'currentTarget' ||
+    prop === 'srcElement' ||
+    prop === 'relatedTarget' ||
+    prop === 'dataTransfer' ||
+    prop === 'clipboardData'
+  ) {
+    return '{}';
+  }
+  if (prop === 'length' || prop === 'size' || prop === 'childElementCount') return '1';
+  return '0';
+}
+
 function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; binds: string[] } {
   const cells: ModelCell[] = [];
   const binds: string[] = [];
@@ -1348,8 +1415,9 @@ function callbackParamCells(fn: AstNode, ctx: PrintCtx): { cells: ModelCell[]; b
       }
       const fields = [...props].map((prop) => {
         const host = `host_${name}_${prop}`;
-        if (ctx.hostCells && !ctx.hostCells.has(host)) ctx.hostCells.set(host, 'false');
-        return `${prop}: ${ctx.hostCells?.has(host) ? host : 'false'}`;
+        const init = hostPropInit(prop);
+        if (ctx.hostCells && !ctx.hostCells.has(host)) ctx.hostCells.set(host, init);
+        return `${prop}: ${ctx.hostCells?.has(host) ? host : init}`;
       });
       const object = fields.length > 0 ? `{ ${fields.join(', ')} }` : '0';
       const init = arrayReceiver || indexed ? `[${object}]` : object;

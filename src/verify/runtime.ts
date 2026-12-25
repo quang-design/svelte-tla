@@ -314,11 +314,13 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
-function installTimerProbe(counts: Record<string, number>): () => void {
+function installTimerProbe(counts: Record<string, number>): (() => void) & { flush: () => void; endDrain: () => void } {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
+  const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
   const originalRaf =
     typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
+  const held: Array<() => void> = [];
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
     return originalTimeout(handler as never, timeout, ...args);
@@ -333,11 +335,33 @@ function installTimerProbe(counts: Record<string, number>): () => void {
       return originalRaf(handler);
     }) as typeof requestAnimationFrame;
   }
-  return () => {
-    globalThis.setTimeout = originalTimeout as typeof setTimeout;
-    globalThis.setInterval = originalInterval as typeof setInterval;
-    if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
-  };
+  globalThis.queueMicrotask = ((handler: VoidFunction) => {
+    held.push(handler);
+  }) as typeof queueMicrotask;
+  return Object.assign(
+    () => {
+      held.length = 0;
+      globalThis.setTimeout = originalTimeout as typeof setTimeout;
+      globalThis.setInterval = originalInterval as typeof setInterval;
+      if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+      globalThis.queueMicrotask = originalMicrotask;
+    },
+    {
+      flush: () => {
+        while (held.length > 0) {
+          const run = held.shift();
+          if (run) {
+            try {
+              run();
+            } catch {
+              /* mount/effect noise */
+            }
+          }
+        }
+      },
+      endDrain: () => {}
+    }
+  );
 }
 
 function installTimerIntercepts(
@@ -491,8 +515,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     /\bIntersectionObserver\b/.test(file.source);
   const restoreTimers: (() => void) & { flush: () => void; endDrain: () => void } = wantsTimers
     ? installTimerIntercepts(unmounted, counts)
-    : Object.assign(() => {}, { flush: () => {}, endDrain: () => {} });
-  const restoreTimerProbe = wantsTimers ? () => {} : installTimerProbe(counts);
+    : installTimerProbe(counts);
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
@@ -505,10 +528,14 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   };
   const target = document.createElement('div');
   document.body.appendChild(target);
+  const swallow = (): void => {};
+  process.on('unhandledRejection', swallow);
   try {
     const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
-    const attempts: Record<string, unknown>[] = [asyncCallbackProps(file, counts, unmounted), { active: true }, {}];
+    const primary = deepProps();
+    Object.assign(primary, asyncCallbackProps(file, counts, unmounted));
+    const attempts: Record<string, unknown>[] = [primary, { active: true }, {}];
     let instance: unknown;
     let lastError: unknown;
     for (const props of attempts) {
@@ -590,10 +617,10 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   } catch (error) {
     return emptyAsyncPass(errorMessage(error));
   } finally {
+    process.off('unhandledRejection', swallow);
     target.remove();
     intercepts.restore();
     restoreTimers();
-    restoreTimerProbe();
     restoreXhr();
   }
 }

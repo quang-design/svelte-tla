@@ -496,6 +496,95 @@ export function stopLater(stream) {
     expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
   });
 
+  it('survives async onMount that rejects when a renamed this prop is missing', async () => {
+    const root = fixture({
+      'src/Lazy.svelte': `<script lang="ts">
+  import { onMount, type Component } from 'svelte';
+  let {
+    this: importer,
+    ...rest
+  }: {
+    this: () => Promise<Component>;
+  } = $props();
+  let Comp = $state() as Component;
+  onMount(async () => {
+    Comp = await importer();
+  });
+</script>
+{#if Comp}
+  <Comp {...rest} />
+{/if}`,
+      'src/Host.svelte': `<script>
+  import Lazy from './Lazy.svelte';
+  import { onMount } from 'svelte';
+  let n = $state(0);
+  onMount(async () => {
+    n = 1;
+  });
+</script>
+<Lazy this={() => import('./Host.svelte')} />
+<p>{n}</p>`
+    });
+    const started = Date.now();
+    const report = await verifyRepo(root);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(report.filesScanned).toBeGreaterThan(0);
+    expect(report.findings.every((finding) => finding.verdict !== undefined)).toBe(true);
+  });
+
+  it('indexes function lookups so large call graphs extract quickly', async () => {
+    const helpers = Array.from({ length: 80 }, (_, i) => `function h${i}() { return ${i}; }`).join('\n');
+    const calls = Array.from({ length: 80 }, (_, i) => `h${i}();`).join('\n');
+    const root = fixture({
+      'src/Wide.svelte': `<script>
+${helpers}
+let n = $state(0);
+$effect(() => {
+  ${calls}
+  const id = setTimeout(() => { n = 1; }, 10);
+  return () => clearTimeout(id);
+});
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const started = Date.now();
+    const model = extractAppModel(files);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(model.errors).toEqual([]);
+    expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
+  });
+
+  it('does not emit boolean toggles for host_ event cells', async () => {
+    const root = fixture({
+      'src/Swipe.svelte': `<script>
+  let open = $state(false);
+  $effect(() => {
+    const onMove = (event) => {
+      if (event.touches.length > 0 && event.innerWidth > 0) open = true;
+    };
+    const id = setTimeout(() => onMove({ touches: [{ x: 1 }], innerWidth: 800 }), 10);
+    window.addEventListener('touchmove', onMove);
+    return () => {
+      clearTimeout(id);
+      window.removeEventListener('touchmove', onMove);
+    };
+  });
+</script>
+<p>{open}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(slice!.cells.some((cell) => cell.name.startsWith('host_'))).toBe(true);
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/host_\w+On\s*=/);
+    expect(source).not.toMatch(/host_\w+Off\s*=/);
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+  });
+
   it('skips idle timer waits when a confirm has no timers or intercepts', async () => {
     const root = fixture({
       'src/Idle.svelte': `<script>
