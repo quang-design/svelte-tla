@@ -331,6 +331,34 @@ describe('field-trial blockers', () => {
     expect(result.verdict).toBe('CONFIRMED_BUG');
   });
 
+  it('still confirms a short timer leak when fetch is mentioned but never called', async () => {
+    const root = fixture({
+      'src/UnusedFetchTimer.svelte': `<script>
+  import { onMount } from 'svelte';
+  let n = $state(0);
+  onMount(() => {
+    setTimeout(() => {
+      n = 1;
+    }, 5);
+    if (false) fetch('/x');
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/UnusedFetchTimer.svelte');
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: 'src/UnusedFetchTimer.svelte',
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(result.verdict).toBe('CONFIRMED_BUG');
+  });
+
   it('owns a post-unmount fetch continuation timer even when no microtask was held', async () => {
     const root = fixture({
       'src/FetchTimer.svelte': `<script>

@@ -502,16 +502,9 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     const wantsFetch = /\bfetch\s*\(/.test(file.source);
     const wantsGum = /\bgetUserMedia\b/.test(file.source);
     if (wantsFetch || wantsGum) {
-      const deadline = Date.now() + 250;
-      while (Date.now() < deadline) {
-        const fetchReady = !wantsFetch || intercepts.fetchCalls > 0;
-        const gumReady = !wantsGum || intercepts.gumCalls > 0;
-        if (fetchReady && gumReady) break;
+      for (let turn = 0; turn < 20; turn += 1) {
         flushSync();
         await Promise.resolve();
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 10);
-        });
       }
     }
     const nodes = [...target.querySelectorAll('*')];
