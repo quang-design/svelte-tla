@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from 'svelte/compiler';
 import { childNodes, positionOf, walkAst, type AstNode, type ParsedFile } from './discover.ts';
-import { containsAwait, literalInit, printExpr, printStmts, writesIn, type PrintCtx } from './print.ts';
+import { containsAwait, literalInit, printExpr, printStmts, safeImportedInit, writesIn, type PrintCtx } from './print.ts';
 
 export type Bounds = {
   maxGen: number;
@@ -1162,20 +1162,21 @@ function printCtx(
     ...(abortFlag ? { abortFlag } : {}),
     ...(imports ? { imports } : {}),
     ...(hostCells ? { hostCells } : {}),
-    bindings: new Set<string>()
+    bindings: new Set<string>(),
+    inits: new Map<string, string>()
   };
 }
 
 function importedModelCells(file: ParsedFile, files: ParsedFile[], scope: AstNode, cells: CellIr[]): ModelCell[] {
   const imported: ModelCell[] = [];
   for (const binding of importBindings(scope)) {
-    if (isExternalSource(binding.source)) continue;
+    if (isExternalSource(binding.source) && !libRelPath(binding.source)) continue;
     const target = resolveImportFile(file.abs, binding.source, files);
     if (!target) continue;
     for (const cell of cells) {
       if (cell.file !== target.file) continue;
       if (binding.local !== cell.name && binding.imported !== cell.name) continue;
-      imported.push({ name: binding.local, init: cell.init });
+      imported.push({ name: binding.local, init: safeImportedInit(cell.init) });
     }
   }
   return imported;
@@ -1193,9 +1194,9 @@ function missingStoreCells(
     if (have.has(name)) continue;
     const imported = imports?.get(name);
     const stored = cells.find((cell) => cell.kind === 'store' && cell.name === name);
-    const init =
+    const raw =
       imported && imported !== '0' ? imported : stored?.init && stored.init !== 'undefined' ? stored.init : '0';
-    extra.push({ name, init });
+    extra.push({ name, init: safeImportedInit(raw) });
     have.add(name);
   }
   return extra;
@@ -1203,7 +1204,11 @@ function missingStoreCells(
 
 function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
   if (!ctx.bindings) ctx.bindings = new Set();
-  for (const cell of cells) ctx.bindings.add(cell.name);
+  if (!ctx.inits) ctx.inits = new Map();
+  for (const cell of cells) {
+    ctx.bindings.add(cell.name);
+    ctx.inits.set(cell.name, cell.init);
+  }
   for (const name of ctx.stores) ctx.bindings.add(name);
   if (!scope) return;
   for (const item of namedFunctions(scope)) ctx.bindings.add(item.name);
@@ -1257,7 +1262,7 @@ function importedMutable(file: ParsedFile, files: ParsedFile[], program: AstNode
     for (const targetProgram of target?.programs ?? []) {
       for (const cell of moduleMutable(targetProgram, ctx)) {
         if (cell.name !== binding.imported && cell.name !== binding.local) continue;
-        cells.push({ name: binding.local, init: cell.init });
+        cells.push({ name: binding.local, init: safeImportedInit(cell.init) });
       }
     }
   }
@@ -1322,7 +1327,7 @@ function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, c
       init = exportedInit(program, binding.imported);
       if (init) break;
     }
-    if (init) values.set(binding.local, literalInit(init, ctx));
+    if (init) values.set(binding.local, safeImportedInit(literalInit(init, ctx)));
   }
   return values;
 }
@@ -1725,6 +1730,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const ctx = printCtx(bounds, stores, split.nodeParam, aborted, imports, hostCells);
     bindNames(ctx, [...fileCells, ...localsGuess], scope);
     const locals = localsIn(fn, ctx);
+    bindNames(ctx, locals);
     const calledWrites: AstNode[] = [];
     for (const part of split.resolve) {
       walkAst(part, (item) => {
@@ -1841,14 +1847,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       const imported = new Set<string>();
       const importedCells: ModelCell[] = [];
       for (const binding of importBindings(scope)) {
-        if (isExternalSource(binding.source)) continue;
+        if (isExternalSource(binding.source) && !libRelPath(binding.source)) continue;
         const target = resolveImportFile(file.abs, binding.source, files);
         if (!target) continue;
         for (const cell of cells) {
           if (cell.file !== target.file) continue;
           if (binding.local !== cell.name && binding.imported !== cell.name) continue;
           imported.add(binding.local);
-          importedCells.push({ name: binding.local, init: cell.init });
+          importedCells.push({ name: binding.local, init: safeImportedInit(cell.init) });
         }
       }
       const names = new Set([
@@ -1902,6 +1908,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
               ? split.resolve
               : bodyOf(fn);
           const prefixLocals = localsIn(fn, ctx);
+          bindNames(ctx, prefixLocals);
           const line = lineOf(file, fn);
           const before = errors.length;
           const startBody = safePrint(split.prefix, ctx, errors, file.file, line, name);
@@ -1941,6 +1948,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         if (written.length >= 2) {
           const line = lineOf(file, fn);
           const before = errors.length;
+          bindNames(ctx, localsIn(fn, ctx));
           const startBody = safePrint(split.prefix, ctx, errors, file.file, line, name);
           const resolveBody = safePrint(split.resolve.length > 0 ? split.resolve : bodyOf(fn), ctx, errors, file.file, line, `${name}Resolve`);
           if (errors.length > before) continue;
@@ -2071,6 +2079,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         const resolveStmts = split.resolve.length > 0 ? split.resolve : bodyOf(fn);
         const line = lineOf(file, fn);
         const before = errors.length;
+        bindNames(ctx, localsIn(fn, ctx));
         const startBody = safePrint(split.prefix, ctx, errors, file.file, line, 'load');
         const resolveBody = safePrint(resolveStmts, ctx, errors, file.file, line, 'loadResolve');
         if (errors.length > before) continue;

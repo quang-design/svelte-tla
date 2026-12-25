@@ -6,8 +6,16 @@ function cap(bounds: Bounds, name: 'inflight' | 'nav' | 'gen'): number {
   return bounds.maxGen;
 }
 
+function callableInit(init: string): boolean {
+  const trimmed = init.trim();
+  return trimmed.startsWith('(') || trimmed.startsWith('function') || trimmed.startsWith('async ');
+}
+
 function declared(cells: ModelCell[]): string[] {
-  return cells.map((cell) => `let ${cell.name} = ${cell.init};`);
+  const hosts = cells.filter((cell) => cell.name.startsWith('host_'));
+  const fns = cells.filter((cell) => !cell.name.startsWith('host_') && callableInit(cell.init));
+  const rest = cells.filter((cell) => !cell.name.startsWith('host_') && !callableInit(cell.init));
+  return [...hosts, ...fns, ...rest].map((cell) => `let ${cell.name} = ${cell.init};`);
 }
 
 function indentBody(lines: string[]): string[] {
