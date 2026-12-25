@@ -529,6 +529,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
       await yieldTimer(flushSync);
+      resolveIntercepts(intercepts);
+      await yieldRuntime(flushSync);
       if (/\bXMLHttpRequest\b/.test(file.source)) {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 40);
@@ -536,6 +538,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
         flushSync();
       }
     } else {
+      await yieldRuntime(flushSync);
+      resolveIntercepts(intercepts);
       await yieldRuntime(flushSync);
     }
     const detachedAfter = nodes.map((node) => node.textContent ?? '');
