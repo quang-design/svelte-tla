@@ -386,6 +386,136 @@ export const user = writable(seed);
     expect(check.message ?? '').not.toMatch(/ReferenceError/);
   });
 
+  it('does not emit destructure inits that name undeclared sources', async () => {
+    const root = fixture({
+      'src/lib/user.ts': `export const user = { role: 'admin' };
+`,
+      'src/Host.svelte': `<script>
+  import { user } from '$lib/user';
+  let n = $state(0);
+  const { role } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (role) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\buser\.role\b/);
+    const check = await runTlaTs(source, 'import-destructure.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('does not emit invalid destructure property access', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const user = { 'display-name': 'a', 0: 1 };
+  const { 'display-name': displayName, 0: first } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (displayName || first) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/user\.display-name/);
+    expect(source).not.toMatch(/user\.0/);
+    const check = await runTlaTs(source, 'literal-key.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('keeps known values from state object destructure', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  let { ready } = $state({ ready: true });
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'state-destructure.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('does not initialize aliases to undeclared async helpers', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  async function bump() {
+    n = 1;
+  }
+  const alias = bump;
+  $effect(() => {
+    fetch('/x').then(() => {
+      alias();
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\balias = bump\b/);
+    const check = await runTlaTs(source, 'async-alias.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('declares helpers named by local aliases', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  function bump() {
+    n = 1;
+  }
+  async function load() {
+    const alias = bump;
+    await fetch('/x');
+    n = alias ? 1 : 0;
+  }
+  function edit() {
+    n = 2;
+  }
+</script>
+<button onclick={load}>load</button>
+<button onclick={edit}>edit</button>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'stale-write');
+    expect(source).toMatch(/\blet bump = /);
+    const check = await runTlaTs(source, 'local-alias.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('declares identifier $props bindings', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let props = $props();
+  let n = $state(0);
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (props) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet props = /);
+    const check = await runTlaTs(source, 'props-ident.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/ReferenceError/);
+  });
+
   it('does not emit undeclared free identifier writes', async () => {
     const root = fixture({
       'src/Host.svelte': `<script>
