@@ -272,4 +272,47 @@ export const user = writable(seed);
     const check = await runTlaTs(source, 'stub-method.tla.ts');
     expect(check.status, check.message).not.toBe('error');
   });
+
+  it('declares parenthesized cell inits after the names they read', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let max = $state(1);
+  let next = $state(max + 1);
+  let n = $state(0);
+  $effect(() => {
+    const id = setTimeout(() => {
+      n = next;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    const maxAt = source.search(/\blet max = /);
+    const nextAt = source.search(/\blet next = /);
+    expect(maxAt).toBeGreaterThan(-1);
+    expect(nextAt).toBeGreaterThan(-1);
+    expect(maxAt).toBeLessThan(nextAt);
+    const check = await runTlaTs(source, 'paren-init.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('does not call free helpers stubbed to zero', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  $effect(() => {
+    fetch('/x').then(() => {
+      n = mystery();
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\bmystery\s*\(/);
+    const check = await runTlaTs(source, 'free-helper.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
 });
