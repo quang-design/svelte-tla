@@ -388,6 +388,46 @@ describe('field-trial blockers', () => {
     expect(result.verdict).toBe('CONFIRMED_BUG');
   });
 
+  it('does not confirm a delayed track stop after getUserMedia starts from a helper timer', async () => {
+    const root = fixture({
+      'src/helper.js': `export function later(fn) {
+  setTimeout(fn, 5);
+}
+export function stopLater(stream) {
+  setTimeout(() => {
+    stream.getTracks().forEach((track) => track.stop());
+  }, 10);
+}
+`,
+      'src/LateGumStop.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { later, stopLater } from './helper.js';
+  onMount(() => {
+    later(() => {
+      navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+        stopLater(stream);
+      });
+    });
+  });
+</script>
+<p>ok</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/LateGumStop.svelte');
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: 'src/LateGumStop.svelte',
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(result.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+    expect(result.evidence ?? '').toContain('stopCalls=1');
+    expect(result.evidence ?? '').toContain('controlStopCalls=1');
+  });
+
   it('owns a post-unmount fetch continuation timer even when no microtask was held', async () => {
     const root = fixture({
       'src/FetchTimer.svelte': `<script>
