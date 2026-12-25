@@ -941,7 +941,7 @@ export default z;
       if (parent.type === 'RestElement') return childKey === 'argument';
       if (parent.type === 'ArrayPattern') return childKey === 'elements';
       if (parent.type === 'ObjectPattern') return childKey === 'properties';
-      if (parent.type === 'Property') return childKey === 'value';
+      if (parent.type === 'Property') return parent.shorthand === true ? writing : childKey === 'value';
       return writing;
     };
     const bound = (name: string, scopes: Set<string>[]): boolean => scopes.some((scope) => scope.has(name));
@@ -960,7 +960,7 @@ export default z;
       }
       const current = node as Ast;
       if (typeof current.type !== 'string') return;
-      const names = scopeNames(current);
+      const names = current.type === 'SwitchStatement' ? undefined : scopeNames(current);
       if (names) scopes.push(names);
       const bodyVars =
         parent &&
@@ -990,6 +990,13 @@ export default z;
       }
       for (const [childKey, child] of Object.entries(current)) {
         if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') {
+          continue;
+        }
+        if (current.type === 'SwitchStatement' && childKey === 'cases') {
+          const switchNames = scopeNames(current);
+          if (switchNames) scopes.push(switchNames);
+          visit(child, current, childKey, scopes, writeForChild(current, childKey, write));
+          if (switchNames) scopes.pop();
           continue;
         }
         visit(child, current, childKey, scopes, writeForChild(current, childKey, write));

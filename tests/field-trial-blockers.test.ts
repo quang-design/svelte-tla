@@ -888,6 +888,22 @@ export const K = class APP_VERSION {
   method() { return APP_VERSION; }
 };
 export const free = APP_VERSION;
+export function assignShort(next) {
+  ({ APP_VERSION } = next);
+  return next;
+}
+export function assignShortDef(next) {
+  ({ APP_VERSION = 0 } = next);
+  return next;
+}
+export function disc(n) {
+  switch (APP_VERSION) {
+    case '9.9.9':
+      let APP_VERSION = 'local';
+      return APP_VERSION;
+  }
+  return n;
+}
 `
     });
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
@@ -902,6 +918,9 @@ export const free = APP_VERSION;
     expect(emitted).toContain("return APP_VERSION;");
     expect(emitted).toContain('this.v = APP_VERSION');
     expect(emitted).toContain('method() { return APP_VERSION; }');
+    expect(emitted).toContain('({ APP_VERSION } = next)');
+    expect(emitted).toContain('({ APP_VERSION = 0 } = next)');
+    expect(emitted).toContain('switch ("9.9.9")');
     const mod = (await import(`${href}?t=${Date.now()}`)) as {
       before: string;
       after: string;
@@ -909,6 +928,7 @@ export const free = APP_VERSION;
       def: (a?: string) => string;
       sw: (n: number) => string;
       computed: (obj: Record<string, string>) => Record<string, string>;
+      disc: (n: string) => string;
     };
     expect(mod.before).toBe('9.9.9');
     expect(mod.after).toBe('9.9.9');
@@ -917,6 +937,7 @@ export const free = APP_VERSION;
     expect(mod.sw(1)).toBe('local');
     expect(mod.sw(0)).toBe('9.9.9');
     expect(mod.computed({})['9.9.9']).toBe('production');
+    expect(mod.disc('no')).toBe('local');
   });
 
   it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
