@@ -696,10 +696,10 @@ export default z;
       const source = readFileSync(path, 'utf8');
       const block = /define\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(source) ?? /define\s*:\s*\{([\s\S]*?)\}/.exec(source);
       if (!block?.[1]) continue;
-      for (const match of block[1].matchAll(/([A-Za-z_$][\w.$]*)\s*:\s*([^,\n]+)/g)) {
-        const key = match[1];
+      for (const match of block[1].matchAll(/(['"]?)([A-Za-z_$][\w.$]*)\1\s*:\s*([^,\n]+)/g)) {
+        const key = match[2];
         if (!key) continue;
-        let value = match[2]?.trim() ?? '';
+        let value = match[3]?.trim() ?? '';
         if (!value) continue;
         const stringified = /^JSON\.stringify\s*\((.*)\)\s*$/.exec(value);
         if (stringified?.[1]) {
@@ -778,7 +778,23 @@ export default z;
       if (parent.type === 'CatchClause' && parentKey === 'param') return true;
       return false;
     };
-    const starts: number[] = [];
+    const staticMemberKey = (node: Ast): string | undefined => {
+      if (node.type !== 'MemberExpression' || node.computed === true || node.optional === true) return undefined;
+      const parts: string[] = [];
+      let current: Ast | undefined = node;
+      while (current && current.type === 'MemberExpression') {
+        if (current.computed === true || current.optional === true) return undefined;
+        const property = current.property as Ast | undefined;
+        if (!property || property.type !== 'Identifier' || typeof property.name !== 'string') return undefined;
+        parts.push(property.name);
+        current = current.object as Ast | undefined;
+      }
+      if (!current || current.type !== 'Identifier' || typeof current.name !== 'string') return undefined;
+      parts.push(current.name);
+      return parts.reverse().join('.');
+    };
+    const edits = new Map<number, { end: number; text: string }>();
+    const dotted = key.includes('.');
     const visit = (node: unknown, parent?: Ast, parentKey?: string) => {
       if (!node || typeof node !== 'object') return;
       if (Array.isArray(node)) {
@@ -787,8 +803,13 @@ export default z;
       }
       const current = node as Ast;
       if (typeof current.type !== 'string') return;
-      if (current.type === 'Identifier' && current.name === key && !skipParent(parent, parentKey)) {
-        starts.push(current.start);
+      if (dotted) {
+        if (staticMemberKey(current) === key) {
+          edits.set(current.start, { end: current.end, text: value });
+        }
+      } else if (current.type === 'Identifier' && current.name === key && !skipParent(parent, parentKey)) {
+        const shorthand = parent?.type === 'Property' && parent.shorthand === true;
+        edits.set(current.start, { end: current.end, text: shorthand ? `${key}: ${value}` : value });
       }
       for (const [childKey, child] of Object.entries(current)) {
         if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') {
@@ -798,10 +819,14 @@ export default z;
       }
     };
     visit(ast);
-    starts.sort((a, b) => b - a);
+    const starts = [...edits.keys()].sort((a, b) => b - a);
     let out = source;
+    let limit = source.length;
     for (const start of starts) {
-      out = `${out.slice(0, start)}${value}${out.slice(start + key.length)}`;
+      const edit = edits.get(start);
+      if (!edit || edit.end > limit) continue;
+      out = `${out.slice(0, start)}${edit.text}${out.slice(edit.end)}`;
+      limit = start;
     }
     return out;
   }
@@ -809,7 +834,8 @@ export default z;
   function applyDefines(source: string): string {
     let out = source;
     const applied = new Set<string>();
-    for (const [key, value] of viteDefines) {
+    const keys = [...viteDefines.entries()].sort((a, b) => b[0].length - a[0].length);
+    for (const [key, value] of keys) {
       out = replaceFreeIdent(out, key, value);
       applied.add(key);
     }

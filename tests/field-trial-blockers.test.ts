@@ -719,6 +719,56 @@ export default defineConfig({
     }
   });
 
+  it('replaces shorthand and dotted Vite defines without corrupting emit', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    'process.env.NODE_ENV': JSON.stringify('production')
+  }
+});
+`,
+      'src/Defined.svelte': `<script>
+  const packed = { APP_VERSION };
+  const env = process.env.NODE_ENV;
+  const foo = { process: { env: { NODE_ENV: 'keep-member' } } };
+  const member = foo.process.env.NODE_ENV;
+  const note = 'process.env.NODE_ENV stays literal';
+</script>
+<p>{packed.APP_VERSION}</p>
+<span>{env}</span>
+<em>{note}</em>
+<small>{member}</small>`
+    });
+    const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const { mount, unmount, flushSync } = await loadSvelte();
+    const href = createCompiler(root).emit(join(root, 'src/Defined.svelte'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('APP_VERSION: "9.9.9"');
+    expect(emitted).toContain('"production"');
+    expect(emitted).toContain('process.env.NODE_ENV stays literal');
+    expect(emitted).toContain('foo.process.env.NODE_ENV');
+    expect(emitted).not.toContain('env = process.env.NODE_ENV');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    expect(typeof mod.default).toBe('function');
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const instance = mount(mod.default as never, { target });
+      flushSync();
+      expect(target.textContent).toContain('9.9.9');
+      expect(target.textContent).toContain('production');
+      expect(target.textContent).toContain('process.env.NODE_ENV stays literal');
+      expect(target.textContent).toContain('keep-member');
+      unmount(instance as never);
+    } finally {
+      target.remove();
+    }
+  });
+
   it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
     const root = fixture({
       'src/lib/stores.ts': `import { writable } from 'svelte/store';
