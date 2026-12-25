@@ -581,6 +581,144 @@ export const user = writable(seed);
     expect(check.message ?? '').not.toMatch(/ReferenceError/);
   });
 
+  it('keeps rest array methods callable after destructure', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const [first, ...rest] = [false, "a"];
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (rest.includes("a")) n = 1;
+    });
+  });
+</script>
+<p>{n}{first}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet rest = /);
+    expect(source).not.toMatch(/\blet rest = 1\b/);
+    const check = await runTlaTs(source, 'rest-includes.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/TypeError|is not a function/);
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('keeps nested object fields after destructure', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const { user } = { user: { role: "admin" } };
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (user.role === "admin") n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet user = /);
+    expect(source).not.toMatch(/\blet user = 1\b/);
+    const check = await runTlaTs(source, 'object-destructure-field.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('follows reused names across imported alias modules', async () => {
+    const root = fixture({
+      'src/lib/leaf.ts': `export const src = { ready: true };
+`,
+      'src/lib/mid.ts': `import { src as user } from "./leaf";
+export const out = user;
+`,
+      'src/Host.svelte': `<script>
+  import { out } from "$lib/mid";
+  const user = out;
+  let n = $state(0);
+  const { ready } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'cross-module-alias.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('keeps nested alias fields from shorthand object sources', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const user = { ready: true };
+  const wrap = { user };
+  const { user: { ready } } = wrap;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'nested-alias.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('reads object exports from module scripts', async () => {
+    const root = fixture({
+      'src/Box.svelte': `<script module>
+  export const user = { ready: true };
+</script>
+<script>
+  let x = $state(0);
+</script>
+<p>{x}</p>`,
+      'src/Host.svelte': `<script>
+  import { user } from './Box.svelte';
+  let n = $state(0);
+  const { ready } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'module-script-export.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('follows default object exports into destructure', async () => {
+    const root = fixture({
+      'src/lib/user.ts': `export default { ready: true };
+`,
+      'src/Host.svelte': `<script>
+  import user from "$lib/user";
+  let n = $state(0);
+  const { ready } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'default-object-export.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
   it('does not emit undeclared free identifier writes', async () => {
     const root = fixture({
       'src/Host.svelte': `<script>
