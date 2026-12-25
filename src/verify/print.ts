@@ -12,8 +12,12 @@ const HOST_ROOTS = new Set([
   'location',
   'history',
   'localStorage',
-  'sessionStorage'
+  'sessionStorage',
+  'confirm',
+  'alert',
+  'prompt'
 ]);
+const RUNE_ROOTS = new Set(['$state', '$derived', '$effect', '$props', '$bindable', '$inspect', '$host']);
 const HOST_CTORS = new Set([
   'IntersectionObserver',
   'ResizeObserver',
@@ -273,7 +277,12 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
   }
   if (node.type === 'Identifier') {
     let name = String(node.name);
-    if (name.startsWith('$') && ctx.stores.has(name.slice(1))) name = name.slice(1);
+    if (name.startsWith('$')) {
+      const bare = name.slice(1);
+      if (ctx.stores.has(bare) || ctx.imports?.has(bare) || ctx.bindings?.has(bare)) name = bare;
+      else if (RUNE_ROOTS.has(name)) return '0';
+      else if (/^[A-Za-z_][\w]*$/.test(bare)) return '0';
+    }
     if (ctx.bindings?.has(name) || ctx.stores.has(name)) return name;
     if (name === 'host_response_ok' && ctx.hostCells) {
       if (!ctx.hostCells.has(name)) ctx.hostCells.set(name, 'true');
@@ -282,6 +291,7 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (ctx.imports?.has(name)) {
       const known = ctx.imports.get(name);
       if (known && known !== '0') return known;
+      return '0';
     }
     if (HOST_ROOTS.has(name) || HOST_CTORS.has(name)) return '0';
     return name;

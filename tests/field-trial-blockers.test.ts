@@ -464,4 +464,132 @@ export function stopLater(stream) {
       globalThis.queueMicrotask = original;
     }
   });
+
+  it('extracts recursive helper calls without overflowing the stack', () => {
+    const root = fixture({
+      'src/Recursive.svelte': `<script>
+  function walk(n) {
+    if (n <= 0) return 0;
+    return walk(n - 1) + 1;
+  }
+  function ping() {
+    return pong();
+  }
+  function pong() {
+    return ping();
+  }
+  let n = $state(0);
+  $effect(() => {
+    const id = setTimeout(() => {
+      n = walk(2) + ping();
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const started = Date.now();
+    const model = extractAppModel(files);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(model.errors.some((error) => /Maximum call stack size exceeded/i.test(error))).toBe(false);
+    expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
+  });
+
+  it('skips idle timer waits when a confirm has no timers or intercepts', async () => {
+    const root = fixture({
+      'src/Idle.svelte': `<script>
+  import { onMount } from 'svelte';
+  let n = $state(0);
+  onMount(() => {
+    n = 1;
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file === 'src/Idle.svelte');
+    expect(file).toBeDefined();
+    const started = Date.now();
+    const result = await confirmEffectAsync(root, file, {
+      file: 'src/Idle.svelte',
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(Date.now() - started).toBeLessThan(250);
+    expect(result.verdict).not.toBe('CONFIRMED_BUG');
+  });
+
+  it('replaces Vite define globals and stubs ?worker imports on emit', async () => {
+    const root = fixture({
+      'vite.config.ts': `import { defineConfig } from 'vite';
+export default defineConfig({
+  define: {
+    APP_VERSION: JSON.stringify('9.9.9'),
+    APP_BUILD_HASH: JSON.stringify('deadbeef')
+  }
+});
+`,
+      'src/worker.js': `self.onmessage = () => {};\n`,
+      'src/Defined.svelte': `<script>
+  import WorkerCtor from './worker.js?worker';
+  let label = $state(APP_VERSION);
+  const worker = new WorkerCtor();
+  worker.postMessage(APP_BUILD_HASH);
+</script>
+<p>{label}</p>`
+    });
+    const { ensureDom, loadSvelte } = await import('../src/harness/runtime.ts');
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    await ensureDom();
+    const { mount, unmount, flushSync } = await loadSvelte();
+    const href = createCompiler(root).emit(join(root, 'src/Defined.svelte'));
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    expect(typeof mod.default).toBe('function');
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    try {
+      const instance = mount(mod.default as never, { target });
+      flushSync();
+      expect(target.textContent).toContain('9.9.9');
+      unmount(instance as never);
+    } finally {
+      target.remove();
+    }
+  });
+
+  it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
+    const root = fixture({
+      'src/lib/stores.ts': `import { writable } from 'svelte/store';
+export const config = writable({ ok: true });
+`,
+      'src/Host.svelte': `<script>
+  import { config } from '$lib/stores';
+  let n = $state(0);
+  $effect(() => {
+    if (confirm('go') && $config.ok) {
+      const id = setTimeout(() => {
+        n = alert('done') ? 1 : 2;
+      }, 10);
+      return () => clearTimeout(id);
+    }
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    expect(model.errors).toEqual([]);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/\bconfirm\s*\(/);
+    expect(source).not.toMatch(/\balert\s*\(/);
+    expect(source).not.toContain('$config');
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+  });
 });

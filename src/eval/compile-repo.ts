@@ -646,11 +646,77 @@ export default z;
   }
 
   function emitAssetModule(absPath: string | undefined, query: string, label: string): string {
+    if (hasQueryFlag(query, 'worker') || hasQueryFlag(query, 'sharedworker')) {
+      return writeOut(
+        `asset-worker-${hash(label)}.js`,
+        `export default class {
+  constructor() {}
+  postMessage() {}
+  terminate() {}
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent() { return false; }
+}
+`
+      );
+    }
     if (hasQueryFlag(query, 'raw')) {
       const source = absPath && isFile(absPath) ? readFileSync(absPath, 'utf8') : '';
       return writeOut(`asset-raw-${hash(label)}.js`, `export default ${JSON.stringify(source)};\n`);
     }
     return writeOut(`asset-url-${hash(label)}.js`, `export default ${JSON.stringify('data:,')};\n`);
+  }
+
+  function parseViteDefines(): Map<string, string> {
+    const defines = new Map<string, string>();
+    for (const name of ['vite.config.ts', 'vite.config.js', 'vite.config.mjs', 'vite.config.mts']) {
+      const path = join(checkout, name);
+      if (!isFile(path)) continue;
+      const source = readFileSync(path, 'utf8');
+      const block = /define\s*:\s*\{([\s\S]*?)\n\s*\}/.exec(source) ?? /define\s*:\s*\{([\s\S]*?)\}/.exec(source);
+      if (!block?.[1]) continue;
+      for (const match of block[1].matchAll(/([A-Za-z_$][\w.$]*)\s*:\s*([^,\n]+)/g)) {
+        const key = match[1];
+        if (!key) continue;
+        let value = match[2]?.trim() ?? '';
+        if (!value) continue;
+        const stringified = /^JSON\.stringify\s*\((.*)\)\s*$/.exec(value);
+        if (stringified?.[1]) {
+          const inner = stringified[1].trim();
+          const quoted = /^(['"])(.*)\1$/.exec(inner);
+          if (quoted) {
+            value = JSON.stringify(quoted[2] ?? '');
+          } else {
+            value = '""';
+          }
+        } else if (/^(['"]).*\1$/.test(value) || value === 'true' || value === 'false' || value === 'null' || /^-?\d+(\.\d+)?$/.test(value)) {
+          if (/^'/.test(value) && /'$/.test(value)) value = JSON.stringify(value.slice(1, -1));
+        } else {
+          value = 'undefined';
+        }
+        defines.set(key, value);
+      }
+    }
+    return defines;
+  }
+
+  const viteDefines = parseViteDefines();
+
+  function applyDefines(source: string): string {
+    let out = source;
+    const applied = new Set<string>();
+    for (const [key, value] of viteDefines) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`\\b${escaped}\\b`, 'g'), value);
+      applied.add(key);
+    }
+    for (const match of out.matchAll(/\bAPP_[A-Z0-9_]+\b/g)) {
+      const key = match[0];
+      if (!key || applied.has(key)) continue;
+      out = out.replace(new RegExp(`\\b${key}\\b`, 'g'), '""');
+      applied.add(key);
+    }
+    return out;
   }
 
   function resolveSvelteHref(specifier: string, generate: CompileGenerate): string | undefined {
@@ -679,7 +745,11 @@ export default z;
     }
     if (specifier.includes('$types')) return stubHref(specifier, statement);
     const { bare, query } = splitAssetQuery(specifier);
-    const isAsset = hasQueryFlag(query, 'url') || hasQueryFlag(query, 'raw');
+    const isAsset =
+      hasQueryFlag(query, 'url') ||
+      hasQueryFlag(query, 'raw') ||
+      hasQueryFlag(query, 'worker') ||
+      hasQueryFlag(query, 'sharedworker');
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
       const base = bare.startsWith('/') ? bare : join(dirname(fromFile), bare);
       const found = resolveFile(base);
@@ -744,7 +814,7 @@ export default z;
     } else if (absPath.endsWith('.ts')) {
       js = stripTs(source);
     }
-    const rewritten = shimImportMetaGlob(rewrite(absPath, js, generate));
+    const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
     writeFileSync(join(dir, outName), rewritten);
     return pathToFileURL(join(dir, outName)).href;
   }

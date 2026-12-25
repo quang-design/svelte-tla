@@ -319,6 +319,33 @@ function resolveLocalFile(fromAbs: string, spec: string, files: ParsedFile[]): P
   return undefined;
 }
 
+function libRelPath(spec: string): string | undefined {
+  if (spec === '$lib' || spec === '#lib') return 'src/lib';
+  if (spec.startsWith('$lib/')) return `src/lib/${spec.slice(5)}`;
+  if (spec.startsWith('#lib/')) return `src/lib/${spec.slice(5)}`;
+  return undefined;
+}
+
+function resolveImportFile(fromAbs: string, spec: string, files: ParsedFile[]): ParsedFile | undefined {
+  const local = resolveLocalFile(fromAbs, spec, files);
+  if (local) return local;
+  const rel = libRelPath(spec);
+  if (!rel) return undefined;
+  const byFile = new Map(files.map((file) => [file.file.replace(/\\/g, '/'), file]));
+  const bases = [rel, rel.replace(/^src\//, '')];
+  for (const base of bases) {
+    for (const ext of ['', '.ts', '.js', '.svelte', '.svelte.ts', '.svelte.js']) {
+      const hit = byFile.get(base + ext);
+      if (hit) return hit;
+    }
+    for (const ext of ['.ts', '.js', '.svelte', '.svelte.ts', '.svelte.js']) {
+      const hit = byFile.get(`${base}/index${ext}`);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
 function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | undefined {
   if (!arg) return undefined;
   if (FUNCTION_TYPES.has(arg.type) && arg.type !== 'FunctionDeclaration') return arg;
@@ -955,8 +982,8 @@ function storesOf(file: ParsedFile, files: ParsedFile[], cells: CellIr[]): Set<s
   const stores = new Set(file.programs.flatMap((item) => [...collectStoreNames(item)]));
   for (const scope of file.programs) {
     for (const binding of importBindings(scope)) {
-      if (isExternalSource(binding.source) || binding.source.startsWith('$')) continue;
-      const target = resolveLocalFile(file.abs, binding.source, files);
+      if (isExternalSource(binding.source) && !libRelPath(binding.source)) continue;
+      const target = resolveImportFile(file.abs, binding.source, files);
       if (!target) continue;
       for (const cell of cells) {
         if (cell.file !== target.file || cell.kind !== 'store') continue;
@@ -1151,9 +1178,13 @@ function bindNames(ctx: PrintCtx, cells: ModelCell[], scope?: AstNode): void {
   });
 }
 
-function calledFunctionCells(nodes: AstNode[], scope: AstNode, ctx: PrintCtx): ModelCell[] {
+function calledFunctionCells(
+  nodes: AstNode[],
+  scope: AstNode,
+  ctx: PrintCtx,
+  seen = new Set<string>()
+): ModelCell[] {
   const cells: ModelCell[] = [];
-  const seen = new Set<string>();
   for (const node of nodes) {
     walkAst(node, (part) => {
       if (part.type !== 'CallExpression') return;
@@ -1163,11 +1194,7 @@ function calledFunctionCells(nodes: AstNode[], scope: AstNode, ctx: PrintCtx): M
       if (!fn || fn.async || hasAsyncWork(fn, scope) || seen.has(name)) return;
       seen.add(name);
       cells.push({ name, init: printFunctionCell(fn, ctx) });
-      for (const cell of calledFunctionCells([fn], scope, ctx)) {
-        if (seen.has(cell.name)) continue;
-        seen.add(cell.name);
-        cells.push(cell);
-      }
+      cells.push(...calledFunctionCells([fn], scope, ctx, seen));
     });
   }
   return cells;
@@ -1248,8 +1275,8 @@ function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, c
   const values = sameFileConsts(file, program, ctx);
   for (const binding of importBindings(program)) {
     values.set(binding.local, '0');
-    if (!binding.source.startsWith('.')) continue;
-    const target = resolveLocalFile(file.abs, binding.source, files);
+    if (!binding.source.startsWith('.') && !libRelPath(binding.source)) continue;
+    const target = resolveImportFile(file.abs, binding.source, files);
     let init: AstNode | undefined;
     for (const program of target?.programs ?? []) {
       init = exportedInit(program, binding.imported);

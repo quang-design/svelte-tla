@@ -161,9 +161,8 @@ export async function verifyRepo(
         engine: 'tla-ts'
       });
     }
-    for (const slice of slicesOf(model)) {
-      detected.push(await checkSlice(slice));
-    }
+    const sliceFindings = await Promise.all(slicesOf(model).map((slice) => checkSlice(slice)));
+    detected.push(...sliceFindings);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const match = /^(.+\.(?:svelte|svelte\.[jt]s|[jt]s)):\d+/.exec(message);

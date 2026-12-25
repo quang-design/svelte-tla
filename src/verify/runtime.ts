@@ -271,11 +271,13 @@ async function yieldRuntime(flushSync: () => void): Promise<void> {
   await Promise.resolve();
 }
 
-async function yieldTimer(flushSync: () => void): Promise<void> {
+async function yieldTimer(flushSync: () => void, waitMs = 20): Promise<void> {
   await yieldRuntime(flushSync);
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 20);
-  });
+  if (waitMs > 0) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, waitMs);
+    });
+  }
   flushSync();
 }
 
@@ -501,6 +503,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     await Promise.resolve();
     const wantsFetch = /\bfetch\s*\(/.test(file.source);
     const wantsGum = /\bgetUserMedia\b/.test(file.source);
+    const wantsXhr = /\bXMLHttpRequest\b/.test(file.source);
+    const timerWait = wantsTimers || wantsFetch || wantsGum || wantsXhr ? 20 : 0;
     if (wantsFetch || wantsGum) {
       for (let turn = 0; turn < 20; turn += 1) {
         flushSync();
@@ -515,7 +519,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       restoreXhr.flush();
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
-      await yieldTimer(flushSync);
+      await yieldTimer(flushSync, timerWait);
     }
     unmount(instance as never);
     flushSync();
@@ -528,10 +532,10 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       restoreXhr.flush();
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
-      await yieldTimer(flushSync);
+      await yieldTimer(flushSync, timerWait);
       resolveIntercepts(intercepts);
-      await yieldTimer(flushSync);
-      if (/\bXMLHttpRequest\b/.test(file.source)) {
+      await yieldTimer(flushSync, timerWait);
+      if (wantsXhr) {
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 40);
         });
@@ -540,7 +544,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     } else {
       await yieldRuntime(flushSync);
       resolveIntercepts(intercepts);
-      await yieldTimer(flushSync);
+      await yieldTimer(flushSync, timerWait);
     }
     const detachedAfter = nodes.map((node) => node.textContent ?? '');
     return {
