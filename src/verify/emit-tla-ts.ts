@@ -8,7 +8,11 @@ function cap(bounds: Bounds, name: 'inflight' | 'nav' | 'gen'): number {
 
 function callableInit(init: string): boolean {
   const trimmed = init.trim();
-  return trimmed.startsWith('(') || trimmed.startsWith('function') || trimmed.startsWith('async ');
+  return (
+    /^(?:async\s+)?function\b/.test(trimmed) ||
+    /^(?:async\s*)?\([^)]*\)\s*=>/.test(trimmed) ||
+    /^(?:async\s*)?[A-Za-z_$][\w$]*\s*=>/.test(trimmed)
+  );
 }
 
 function declared(cells: ModelCell[]): string[] {

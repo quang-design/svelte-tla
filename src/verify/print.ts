@@ -487,6 +487,13 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     const printedCallee = printExpr(callee, ctx);
     if (printedCallee === '0' || printedCallee === 'undefined') return '0';
     if (/^host_[A-Za-z_$][\w$]*$/.test(printedCallee)) return opaqueHost(node, ctx);
+    if (
+      ctx.hostCells?.has(printedCallee) &&
+      ctx.hostCells.get(printedCallee) === '0' &&
+      !ctx.functions?.has(printedCallee)
+    ) {
+      return opaqueHost(node, ctx);
+    }
     if (callee?.type === 'MemberExpression') {
       const objectPrinted = printExpr(asNode(callee.object), ctx);
       if (stubbedReceiver(objectPrinted, ctx)) return opaqueHost(node, ctx);
