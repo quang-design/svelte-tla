@@ -867,7 +867,6 @@ export default z;
         current.type === 'ClassDeclaration' ||
         current.type === 'ClassExpression'
       ) {
-        if (current.type === 'FunctionDeclaration') patternNames(current.id as Ast | undefined, into);
         return;
       }
       if (current.type === 'VariableDeclaration' && current.kind === 'var') {
@@ -903,11 +902,20 @@ export default z;
       if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
         if (node.type === 'FunctionExpression') patternNames(node.id as Ast | undefined, names);
         for (const param of (node.params as Ast[] | undefined) ?? []) patternNames(param, names);
-        walkVars(node.body, names);
         return names;
       }
-      if (node.type === 'BlockStatement') {
+      if (node.type === 'BlockStatement' || node.type === 'StaticBlock') {
         for (const stmt of (node.body as Ast[] | undefined) ?? []) collectLexical(stmt, names);
+        return names;
+      }
+      if (node.type === 'SwitchStatement') {
+        for (const branch of (node.cases as Ast[] | undefined) ?? []) {
+          for (const stmt of (branch.consequent as Ast[] | undefined) ?? []) collectLexical(stmt, names);
+        }
+        return names;
+      }
+      if (node.type === 'ClassExpression') {
+        patternNames(node.id as Ast | undefined, names);
         return names;
       }
       if (node.type === 'CatchClause') {
@@ -923,12 +931,18 @@ export default z;
       }
       return undefined;
     };
-    const isWrite = (parent: Ast | undefined, parentKey: string | undefined): boolean => {
-      if (!parent || !parentKey) return false;
-      if (parent.type === 'AssignmentExpression' && parentKey === 'left') return true;
-      if (parent.type === 'UpdateExpression' && parentKey === 'argument') return true;
-      if ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parentKey === 'left') return true;
-      return false;
+    const writeForChild = (parent: Ast, childKey: string, writing: boolean): boolean => {
+      if (parent.type === 'AssignmentExpression') return childKey === 'left';
+      if (parent.type === 'UpdateExpression') return childKey === 'argument';
+      if (parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') return childKey === 'left';
+      if (!writing) return false;
+      if (parent.type === 'MemberExpression') return false;
+      if (parent.type === 'AssignmentPattern') return childKey === 'left';
+      if (parent.type === 'RestElement') return childKey === 'argument';
+      if (parent.type === 'ArrayPattern') return childKey === 'elements';
+      if (parent.type === 'ObjectPattern') return childKey === 'properties';
+      if (parent.type === 'Property') return childKey === 'value';
+      return writing;
     };
     const bound = (name: string, scopes: Set<string>[]): boolean => scopes.some((scope) => scope.has(name));
     const rootName = (node: Ast): string | undefined => {
@@ -948,14 +962,24 @@ export default z;
       if (typeof current.type !== 'string') return;
       const names = scopeNames(current);
       if (names) scopes.push(names);
-      const writing = write || isWrite(parent, parentKey);
-      if (!writing && dotted) {
+      const bodyVars =
+        parent &&
+        parentKey === 'body' &&
+        (parent.type === 'FunctionDeclaration' || parent.type === 'FunctionExpression' || parent.type === 'ArrowFunctionExpression')
+          ? (() => {
+              const vars = new Set<string>();
+              walkVars(current, vars);
+              return vars;
+            })()
+          : undefined;
+      if (bodyVars) scopes.push(bodyVars);
+      if (!write && dotted) {
         if (staticMemberKey(current) === key) {
           const root = rootName(current);
           if (!root || !bound(root, scopes)) edits.set(current.start, { end: current.end, text: value });
         }
       } else if (
-        !writing &&
+        !write &&
         current.type === 'Identifier' &&
         current.name === key &&
         !skipParent(parent, parentKey) &&
@@ -968,8 +992,9 @@ export default z;
         if (childKey === 'type' || childKey === 'start' || childKey === 'end' || childKey === 'loc' || childKey === 'range') {
           continue;
         }
-        visit(child, current, childKey, scopes, writing);
+        visit(child, current, childKey, scopes, writeForChild(current, childKey, write));
       }
+      if (bodyVars) scopes.pop();
       if (names) scopes.pop();
     };
     visit(ast, undefined, undefined, [], false);

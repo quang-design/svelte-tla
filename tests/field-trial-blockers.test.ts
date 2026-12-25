@@ -853,6 +853,72 @@ export default defineConfig({
     expect(emitted).not.toContain('"no"');
   });
 
+  it('keeps nested define scopes and assignment reads aligned with Vite', async () => {
+    const root = fixture({
+      'vite.config.ts': `export default { define: { APP_VERSION: JSON.stringify('9.9.9'), 'process.env.NODE_ENV': JSON.stringify('production') } };\n`,
+      'src/scopes.js': `export const before = APP_VERSION;
+{
+  function APP_VERSION() { return 'inner'; }
+  const inside = APP_VERSION;
+}
+export const after = APP_VERSION;
+export function computed(obj) {
+  obj[APP_VERSION] = process.env.NODE_ENV;
+  return obj;
+}
+export function def(a = APP_VERSION) {
+  var APP_VERSION = 'local';
+  return a;
+}
+export function sw(n) {
+  switch (n) {
+    case 1:
+      let APP_VERSION = 'local';
+      return APP_VERSION;
+  }
+  return APP_VERSION;
+}
+export class C {
+  static {
+    let APP_VERSION = 'local';
+    this.v = APP_VERSION;
+  }
+}
+export const K = class APP_VERSION {
+  method() { return APP_VERSION; }
+};
+export const free = APP_VERSION;
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/scopes.js'));
+    const emitted = await Bun.file(new URL(href)).text();
+    expect(emitted).toContain('export const before = "9.9.9"');
+    expect(emitted).toContain('export const after = "9.9.9"');
+    expect(emitted).toContain('export const free = "9.9.9"');
+    expect(emitted).toContain('const inside = APP_VERSION');
+    expect(emitted).toContain('obj["9.9.9"] = "production"');
+    expect(emitted).toContain('a = "9.9.9"');
+    expect(emitted).toContain("return APP_VERSION;");
+    expect(emitted).toContain('this.v = APP_VERSION');
+    expect(emitted).toContain('method() { return APP_VERSION; }');
+    const mod = (await import(`${href}?t=${Date.now()}`)) as {
+      before: string;
+      after: string;
+      free: string;
+      def: (a?: string) => string;
+      sw: (n: number) => string;
+      computed: (obj: Record<string, string>) => Record<string, string>;
+    };
+    expect(mod.before).toBe('9.9.9');
+    expect(mod.after).toBe('9.9.9');
+    expect(mod.free).toBe('9.9.9');
+    expect(mod.def()).toBe('9.9.9');
+    expect(mod.sw(1)).toBe('local');
+    expect(mod.sw(0)).toBe('9.9.9');
+    expect(mod.computed({})['9.9.9']).toBe('production');
+  });
+
   it('models confirm/alert and $lib store auto-subscriptions without NRC crashes', async () => {
     const root = fixture({
       'src/lib/stores.ts': `import { writable } from 'svelte/store';
