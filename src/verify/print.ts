@@ -111,6 +111,15 @@ export type PrintCtx = {
   seen?: WeakSet<object>;
 };
 
+function isDeclaredName(name: string, ctx: PrintCtx): boolean {
+  return Boolean(
+    ctx.bindings?.has(name) ||
+      ctx.stores.has(name) ||
+      ctx.hostCells?.has(name) ||
+      name === ctx.nodeParam
+  );
+}
+
 function isFetchCall(name: string | undefined): boolean {
   return name === 'fetch' || Boolean(name?.endsWith('.fetch'));
 }
@@ -498,10 +507,14 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     return `${callable}(${args.join(', ')})`;
   }
   if (node.type === 'AssignmentExpression') {
-    return `${printTarget(asNode(node.left), ctx)} = ${printExpr(asNode(node.right), ctx)}`;
+    const left = asNode(node.left);
+    if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return '0';
+    return `${printTarget(left, ctx)} = ${printExpr(asNode(node.right), ctx)}`;
   }
   if (node.type === 'UpdateExpression') {
-    const target = printTarget(asNode(node.argument), ctx);
+    const argument = asNode(node.argument);
+    if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '0';
+    const target = printTarget(argument, ctx);
     const op = node.operator === '--' ? '-' : '+';
     return `${target} = ${target} ${op} 1`;
   }
@@ -567,7 +580,11 @@ function printFunction(node: AstNode, ctx: PrintCtx): string {
 
 export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
   if (!node) throw new Error('missing assignment target');
-  if (node.type === 'Identifier') return String(node.name);
+  if (node.type === 'Identifier') {
+    const name = String(node.name);
+    if (!isDeclaredName(name, ctx)) throw new Error(`unbound assignment ${name}`);
+    return name;
+  }
   if (node.type === 'MemberExpression') {
     const object = asNode(node.object);
     const prop = node.computed ? undefined : identName(asNode(node.property));
@@ -662,7 +679,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         ctx.bindings?.add(name);
         const init = asNode(decl.init);
         if (init?.type === 'UpdateExpression') {
-          const target = printTarget(asNode(init.argument), ctx);
+          const argument = asNode(init.argument);
+          if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '';
+          const target = printTarget(argument, ctx);
           if (!ctx.inits) ctx.inits = new Map();
           ctx.inits.set(name, target);
           return `${printBump(target, init.operator === '--' ? '-' : '+', '1', ctx, pad)}\n${pad}const ${name} = ${target};`;
@@ -695,7 +714,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
     }
     if (expr.type === 'AssignmentExpression') {
       const right = asNode(expr.right);
-      const target = printTarget(asNode(expr.left), ctx);
+      const left = asNode(expr.left);
+      if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return '';
+      const target = printTarget(left, ctx);
       if (expr.operator === '+=' || expr.operator === '-=') {
         const op = expr.operator === '-=' ? '-' : '+';
         const rhs = right?.type === 'Literal' && typeof right.value === 'number' ? String(right.value) : '1';
@@ -710,7 +731,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
       return `${pad}${target} = ${value};`;
     }
     if (expr.type === 'UpdateExpression') {
-      const target = printTarget(asNode(expr.argument), ctx);
+      const argument = asNode(expr.argument);
+      if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '';
+      const target = printTarget(argument, ctx);
       return printBump(target, expr.operator === '--' ? '-' : '+', '1', ctx, pad);
     }
     const stored = storeSet(expr, ctx);
@@ -908,14 +931,18 @@ export function writesIn(nodes: AstNode[], ctx: PrintCtx): string[] {
     walkAst(node, (part) => {
       if (part.type === 'AssignmentExpression') {
         try {
-          names.add(printTarget(asNode(part.left), ctx));
+          const left = asNode(part.left);
+          if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return;
+          names.add(printTarget(left, ctx));
         } catch {
           return;
         }
       }
       if (part.type === 'UpdateExpression') {
         try {
-          names.add(printTarget(asNode(part.argument), ctx));
+          const argument = asNode(part.argument);
+          if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return;
+          names.add(printTarget(argument, ctx));
         } catch {
           return;
         }
