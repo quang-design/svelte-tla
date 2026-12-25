@@ -511,7 +511,72 @@ export const user = writable(seed);
     });
     const source = sliceSource(root, 'lifecycle-async');
     expect(source).toMatch(/\blet props = /);
+    expect(source).not.toMatch(/\blet props = 0\b/);
     const check = await runTlaTs(source, 'props-ident.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('keeps known values through destructure alias chains', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const user = { ready: true };
+  const alias = user;
+  const { ready } = alias;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    const check = await runTlaTs(source, 'alias-destructure.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('keeps known values from imported object destructure', async () => {
+    const root = fixture({
+      'src/lib/user.ts': `export const user = { ready: true };
+`,
+      'src/Host.svelte': `<script>
+  import { user } from '$lib/user';
+  let n = $state(0);
+  const { ready } = user;
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    expect(source).not.toMatch(/\buser\.ready\b/);
+    const check = await runTlaTs(source, 'import-object-destructure.tla.ts');
+    expect(check.status, check.message).toBe('violation');
+  });
+
+  it('declares defaulted and rest array destructure bindings', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  const [ready = true, ...rest] = [];
+  $effect(() => {
+    fetch('/x').then(() => {
+      if (ready || rest) n = 1;
+    });
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet ready = true\b/);
+    expect(source).toMatch(/\blet rest = /);
+    const check = await runTlaTs(source, 'array-default.tla.ts');
     expect(check.status, check.message).not.toBe('error');
     expect(check.message ?? '').not.toMatch(/ReferenceError/);
   });
