@@ -146,4 +146,130 @@ function loadOrigins() { return ['https://a.example']; }
     const check = await runTlaTs(source, 'host-call.tla.ts');
     expect(check.status, check.message).not.toBe('error');
   });
+
+  it('keeps local helper calls after a cell init names the helper', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  function bump() {
+    n = 1;
+  }
+  const alias = bump;
+  $effect(() => {
+    fetch('/x').then(() => {
+      bump();
+    });
+  });
+</script>
+<p>{n}{alias}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\bbump\s*\(/);
+    const check = await runTlaTs(source, 'helper-call.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('declares #lib store auto-subscriptions used in lifecycle slices', async () => {
+    const root = fixture({
+      'src/lib/stores.ts': `import { writable } from 'svelte/store';
+export const user = writable({ role: 'user' });
+`,
+      'src/Host.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { user } from '#lib/stores';
+  let n = $state(0);
+  onMount(() => {
+    if ($user.role !== 'admin') return;
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet user = /);
+    expect(source).not.toContain('$user');
+    const check = await runTlaTs(source, 'hash-lib-store.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('collapses imported store inits that name exporting-module locals', async () => {
+    const root = fixture({
+      'src/lib/stores.ts': `import { writable } from 'svelte/store';
+const seed = { role: 'user' };
+export const user = writable(seed);
+`,
+      'src/Host.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { user } from '$lib/stores';
+  let n = $state(0);
+  onMount(() => {
+    if ($user.role !== 'admin') return;
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet user = /);
+    expect(source).not.toMatch(/\bseed\b/);
+    const check = await runTlaTs(source, 'foreign-init.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('prints instanceof against stubbed constructors as false', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  let node;
+  $effect(() => {
+    if (node instanceof HTMLElement) {
+      n = 0;
+    }
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<div bind:this={node}></div>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/instanceof\s+0/);
+    expect(source).not.toMatch(/\bHTMLElement\b/);
+    const check = await runTlaTs(source, 'instanceof.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('does not call methods on stubbed import results', async () => {
+    const root = fixture({
+      'src/lib/api.ts': `export function getItems() { return ['a']; }
+`,
+      'src/Host.svelte': `<script>
+  import { getItems } from '$lib/api';
+  let n = $state(0);
+  $effect(() => {
+    const items = getItems();
+    if (items.includes('a') || items.map || 'a'.startsWith) {
+      n = 0;
+    }
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\bitems\.includes\s*\(/);
+    const check = await runTlaTs(source, 'stub-method.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
 });
