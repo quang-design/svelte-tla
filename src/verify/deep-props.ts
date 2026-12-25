@@ -97,7 +97,9 @@ export function deepProps(): Record<string, unknown> {
       has() {
         return true;
       },
-      set() {
+      set(_target, prop, value) {
+        if (typeof prop === 'symbol') return false;
+        cache.set(String(prop), value);
         return true;
       },
       defineProperty() {

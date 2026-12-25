@@ -555,6 +555,18 @@ $effect(() => {
     expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
   });
 
+  it('stores deepProps writes on the same stub without leaking across siblings', async () => {
+    const { deepProps } = await import('../src/verify/deep-props.ts');
+    const props = deepProps();
+    const importer = async () => function Comp() {};
+    props.this = importer;
+    expect(props.this).toBe(importer);
+    const sibling = props.other as Record<string, unknown>;
+    sibling.this = 1;
+    expect(props.this).toBe(importer);
+    expect(sibling.this).toBe(1);
+  });
+
   it('does not treat hash/issues as boolean host fields', async () => {
     const root = fixture({
       'src/Hash.svelte': `<script>
@@ -657,6 +669,8 @@ export default defineConfig({
   let label = $state(APP_VERSION);
   const note = 'APP_VERSION stays literal';
   const stamped = \`build \${APP_BUILD_HASH}\`;
+  const slash = /[/*]/;
+  const escaped = /\\/\\//g;
   const worker = new WorkerCtor();
   worker.postMessage(APP_BUILD_HASH);
   const shared = new SharedCtor();
@@ -676,6 +690,9 @@ export default defineConfig({
     expect(emitted).toContain('APP_VERSION stays literal');
     expect(emitted).not.toMatch(/\.APP_VERSION\b/);
     expect(emitted).toContain('build ${"deadbeef"}');
+    expect(emitted).toContain('/[/*]/');
+    expect(emitted).toContain('/\\/\\//g');
+    expect(emitted).toContain('$.proxy("9.9.9")');
     const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
     expect(typeof mod.default).toBe('function');
     const target = document.createElement('div');

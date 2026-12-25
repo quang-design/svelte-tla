@@ -762,6 +762,44 @@ export default z;
       const end = source.indexOf('*/', i + 2);
       copyUntil(end === -1 ? n : end + 2);
     };
+    const regexKeyword = /(?:^|[^\w$])(?:return|case|throw|typeof|void|delete|instanceof|in|of|new|yield|await)\s*$/;
+    const startsRegex = () => {
+      const before = source.slice(0, i).trimEnd();
+      if (before.length === 0) return true;
+      const last = before[before.length - 1];
+      if (last === '+' || last === '-') {
+        const prev = before[before.length - 2];
+        return prev === last;
+      }
+      if (last && /[=({\[,:;!?&|~%^*<>]/.test(last)) return true;
+      return regexKeyword.test(before);
+    };
+    const skipRegex = () => {
+      out += '/';
+      i += 1;
+      let inClass = false;
+      while (i < n) {
+        const ch = source[i];
+        out += ch;
+        i += 1;
+        if (ch === '\\') {
+          if (i < n) {
+            out += source[i];
+            i += 1;
+          }
+          continue;
+        }
+        if (ch === '[') inClass = true;
+        else if (ch === ']') inClass = false;
+        else if (ch === '/' && !inClass) {
+          while (i < n && /[a-z]/i.test(source[i]!)) {
+            out += source[i];
+            i += 1;
+          }
+          return;
+        }
+      }
+    };
     const replaceInCode = (stopOnBraceDepth: number | undefined) => {
       let depth = 0;
       while (i < n) {
@@ -779,6 +817,10 @@ export default z;
         }
         if (ch === '/' && source[i + 1] === '*') {
           skipBlockComment();
+          continue;
+        }
+        if (ch === '/' && startsRegex()) {
+          skipRegex();
           continue;
         }
         if (ch === '"' || ch === "'") {
