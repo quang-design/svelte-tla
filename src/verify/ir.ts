@@ -941,56 +941,102 @@ function resolvePatternSource(
   if (!source) return undefined;
   if (source.type === 'ObjectExpression' || source.type === 'ArrayExpression' || source.type === 'Literal') return source;
   const name = identName(source);
-  if (!name || !program || seen.has(name)) return undefined;
-  seen.add(name);
+  const key = `${file?.abs ?? ''}:${name ?? ''}`;
+  if (!name || !program || seen.has(key)) return undefined;
+  seen.add(key);
   const local = lookupRawInit(program, name);
   if (local) return resolvePatternSource(local, program, file, files, seen);
   if (!file || !files) return undefined;
   const binding = importBindings(program).find((item) => item.local === name);
   if (!binding) return undefined;
   const target = resolveImportFile(file.abs, binding.source, files);
-  const targetProgram = target?.programs[0];
-  if (!target || !targetProgram) return undefined;
-  const exported = binding.kind === 'default' ? exportedInit(targetProgram, 'default') : exportedInit(targetProgram, binding.imported);
-  return resolvePatternSource(exported, targetProgram, target, files, seen);
+  if (!target) return undefined;
+  for (const targetProgram of target.programs) {
+    const exported = binding.kind === 'default' ? exportedInit(targetProgram, 'default') : exportedInit(targetProgram, binding.imported);
+    if (!exported) continue;
+    return resolvePatternSource(exported, targetProgram, target, files, seen);
+  }
+  return undefined;
 }
 
 function sourceInit(source: AstNode | undefined, ctx: PrintCtx): string {
   if (!source) return '0';
-  if (source.type === 'ObjectExpression' || source.type === 'ArrayExpression') return '1';
+  if (source.type === 'ObjectExpression' || source.type === 'ArrayExpression') return literalInit(source, ctx);
   if (source.type === 'Literal' || source.type === 'UnaryExpression') return literalInit(source, ctx);
   return '0';
 }
 
-function patternCells(id: AstNode | undefined, source: AstNode | undefined, ctx: PrintCtx): ModelCell[] {
+function restSource(id: AstNode, source: AstNode | undefined): AstNode | undefined {
+  if (source?.type === 'ArrayExpression' || source?.type === 'ObjectExpression') return source;
+  return { type: 'ArrayExpression', elements: [], start: id.start, end: id.end };
+}
+
+function patternCells(
+  id: AstNode | undefined,
+  source: AstNode | undefined,
+  ctx: PrintCtx,
+  program?: AstNode,
+  file?: ParsedFile,
+  files?: ParsedFile[]
+): ModelCell[] {
   if (!id) return [];
-  if (id.type === 'AssignmentPattern') return patternCells(asNode(id.left), source ?? asNode(id.right), ctx);
+  const resolved = resolvePatternSource(source, program, file, files) ?? source;
+  if (id.type === 'AssignmentPattern') {
+    return patternCells(asNode(id.left), resolved ?? asNode(id.right), ctx, program, file, files);
+  }
   if (id.type === 'Identifier') {
     const name = identName(id);
-    return name ? [{ name, init: sourceInit(source, ctx) }] : [];
+    return name ? [{ name, init: sourceInit(resolved, ctx) }] : [];
   }
-  if (id.type === 'RestElement') return patternNames(id).map((name) => ({ name, init: '1' }));
+  if (id.type === 'RestElement') {
+    return patternCells(asNode(id.argument), restSource(id, resolved), ctx, program, file, files);
+  }
   if (id.type === 'ObjectPattern') {
     const cells: ModelCell[] = [];
+    const taken = new Set<string>();
     for (const item of Array.isArray(id.properties) ? id.properties : []) {
       const prop = asNode(item);
       if (!prop) continue;
       if (prop.type === 'RestElement') {
-        cells.push(...patternCells(prop, undefined, ctx));
+        const properties =
+          resolved?.type === 'ObjectExpression' && Array.isArray(resolved.properties)
+            ? resolved.properties.filter((entry) => {
+                const key = objectKey(asNode(asNode(entry)?.key));
+                return !key || !taken.has(key);
+              })
+            : [];
+        cells.push(
+          ...patternCells(prop, { type: 'ObjectExpression', properties, start: prop.start, end: prop.end }, ctx, program, file, files)
+        );
         continue;
       }
       const key = objectKey(asNode(prop.key));
-      const next = key ? objectPropNode(source, key) : undefined;
-      cells.push(...patternCells(asNode(prop.value), next, ctx));
+      if (key) taken.add(key);
+      const next = key ? objectPropNode(resolved, key) : undefined;
+      cells.push(...patternCells(asNode(prop.value), next, ctx, program, file, files));
     }
     return cells;
   }
   if (id.type === 'ArrayPattern') {
     const cells: ModelCell[] = [];
     const elements = Array.isArray(id.elements) ? id.elements : [];
-    const values = source?.type === 'ArrayExpression' && Array.isArray(source.elements) ? source.elements : [];
+    const values = resolved?.type === 'ArrayExpression' && Array.isArray(resolved.elements) ? resolved.elements : [];
     for (let i = 0; i < elements.length; i += 1) {
-      cells.push(...patternCells(asNode(elements[i]), asNode(values[i]), ctx));
+      const element = asNode(elements[i]);
+      if (element?.type === 'RestElement') {
+        cells.push(
+          ...patternCells(
+            element,
+            { type: 'ArrayExpression', elements: values.slice(i), start: element.start, end: element.end },
+            ctx,
+            program,
+            file,
+            files
+          )
+        );
+        continue;
+      }
+      cells.push(...patternCells(element, asNode(values[i]), ctx, program, file, files));
     }
     return cells;
   }
@@ -1033,7 +1079,7 @@ function declaratorCells(
     return [{ name: ident, init: init ? literalInit(init, ctx) : '0' }];
   }
   if (id?.type === 'ObjectPattern' || id?.type === 'ArrayPattern') {
-    return patternCells(id, resolvePatternSource(init, program, file, files), ctx);
+    return patternCells(id, resolvePatternSource(init, program, file, files), ctx, program, file, files);
   }
   return patternNames(id).map((name) => ({ name, init: '0' }));
 }
@@ -1560,7 +1606,7 @@ function exportedInit(program: AstNode, name: string): AstNode | undefined {
     const decl = asNode(node.declaration);
     if (!decl) continue;
     if (decl.type === 'Identifier') return localInit(String(decl.name));
-    if (decl.type === 'Literal') return decl;
+    return decl;
   }
   return undefined;
 }
