@@ -315,4 +315,26 @@ export const user = writable(seed);
     const check = await runTlaTs(source, 'free-helper.tla.ts');
     expect(check.status, check.message).not.toBe('error');
   });
+
+  it('does not declare free identifier reads as cells', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  $effect(() => {
+    if (freeName) n = 0;
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\blet freeName =/);
+    expect(source).not.toMatch(/\bfreeName\b/);
+    const check = await runTlaTs(source, 'free-read.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/ReferenceError/);
+  });
 });
