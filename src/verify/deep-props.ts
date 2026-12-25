@@ -1,6 +1,6 @@
 export function deepProps(): Record<string, unknown> {
-  const cache = new Map<string | symbol, unknown>();
   const make = (): unknown => {
+    const cache = new Map<string | symbol, unknown>();
     const store = new Set<unknown>();
     const fn = function () {};
     return new Proxy(fn, {
@@ -97,9 +97,7 @@ export function deepProps(): Record<string, unknown> {
       has() {
         return true;
       },
-      set(_target, prop, value) {
-        if (typeof prop === 'symbol') return false;
-        cache.set(String(prop), value);
+      set() {
         return true;
       },
       defineProperty() {
@@ -108,6 +106,27 @@ export function deepProps(): Record<string, unknown> {
     });
   };
   return make() as Record<string, unknown>;
+}
+
+export function withPropOverlays(
+  base: Record<string, unknown>,
+  overlays: Record<string, unknown>
+): Record<string, unknown> {
+  return new Proxy(overlays, {
+    get(target, prop, recv) {
+      if (typeof prop === 'symbol') return Reflect.get(target, prop, recv);
+      if (Object.prototype.hasOwnProperty.call(target, prop)) return target[prop as string];
+      return base[prop as string];
+    },
+    has() {
+      return true;
+    },
+    set(target, prop, value) {
+      if (typeof prop === 'symbol') return false;
+      target[prop as string] = value;
+      return true;
+    }
+  }) as Record<string, unknown>;
 }
 
 export function fallbackContextMap(): Map<unknown, unknown> {

@@ -9,7 +9,7 @@ import { repoRoot, resolvePackageFile } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
 import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
 import { writeContextShim } from './context-shim.ts';
-import { deepProps, fallbackContextMap, isMissingPropError } from './deep-props.ts';
+import { deepProps, fallbackContextMap, isMissingPropError, withPropOverlays } from './deep-props.ts';
 import { extractAppModel, type FormHalfApplyFlow } from './ir.ts';
 
 type Confirm = {
@@ -314,7 +314,22 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
-function installTimerProbe(counts: Record<string, number>): (() => void) & { flush: () => void; endDrain: () => void } {
+type TimerControls = (() => void) & { flush: () => void; endDrain: () => void; discard: () => void };
+
+let rejectionSwallowDepth = 0;
+const swallowUnhandledRejection = (): void => {};
+
+function pushRejectionSwallow(): void {
+  if (rejectionSwallowDepth === 0) process.on('unhandledRejection', swallowUnhandledRejection);
+  rejectionSwallowDepth += 1;
+}
+
+function popRejectionSwallow(): void {
+  rejectionSwallowDepth = Math.max(0, rejectionSwallowDepth - 1);
+  if (rejectionSwallowDepth === 0) process.off('unhandledRejection', swallowUnhandledRejection);
+}
+
+function installTimerProbe(counts: Record<string, number>): TimerControls {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
   const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
@@ -338,9 +353,12 @@ function installTimerProbe(counts: Record<string, number>): (() => void) & { flu
   globalThis.queueMicrotask = ((handler: VoidFunction) => {
     held.push(handler);
   }) as typeof queueMicrotask;
+  const discard = () => {
+    held.length = 0;
+  };
   return Object.assign(
     () => {
-      held.length = 0;
+      discard();
       globalThis.setTimeout = originalTimeout as typeof setTimeout;
       globalThis.setInterval = originalInterval as typeof setInterval;
       if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
@@ -359,15 +377,13 @@ function installTimerProbe(counts: Record<string, number>): (() => void) & { flu
           }
         }
       },
-      endDrain: () => {}
+      endDrain: () => {},
+      discard
     }
   );
 }
 
-function installTimerIntercepts(
-  unmounted: { value: boolean },
-  counts: Record<string, number>
-): (() => void) & { flush: () => void; endDrain: () => void } {
+function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): TimerControls {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
   const originalClearTimeout = globalThis.clearTimeout.bind(globalThis);
@@ -468,6 +484,9 @@ function installTimerIntercepts(
       },
       endDrain: () => {
         drainingPreUnmountWork = false;
+      },
+      discard: () => {
+        held.length = 0;
       }
     }
   );
@@ -513,7 +532,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   const wantsTimers =
     /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(file.source) ||
     /\bIntersectionObserver\b/.test(file.source);
-  const restoreTimers: (() => void) & { flush: () => void; endDrain: () => void } = wantsTimers
+  const restoreTimers: TimerControls = wantsTimers
     ? installTimerIntercepts(unmounted, counts)
     : installTimerProbe(counts);
   await loadSvelte();
@@ -528,13 +547,11 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   };
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const swallow = (): void => {};
-  process.on('unhandledRejection', swallow);
+  pushRejectionSwallow();
   try {
     const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
-    const primary = deepProps();
-    Object.assign(primary, asyncCallbackProps(file, counts, unmounted));
+    const primary = withPropOverlays(deepProps(), asyncCallbackProps(file, counts, unmounted));
     const attempts: Record<string, unknown>[] = [primary, { active: true }, {}];
     let instance: unknown;
     let lastError: unknown;
@@ -549,11 +566,13 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
         break;
       } catch (error) {
         lastError = error;
+        restoreTimers.discard();
         target.replaceChildren();
       }
     }
     if (instance === undefined) return emptyAsyncPass(errorMessage(lastError ?? 'mount failed'));
     flushSync();
+    if (!wantsTimers) restoreTimers.flush();
     await Promise.resolve();
     const wantsFetch = /\bfetch\s*\(/.test(file.source);
     const wantsGum = /\bgetUserMedia\b/.test(file.source);
@@ -575,6 +594,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
       await yieldTimer(flushSync, timerWaitMs());
+    } else if (!wantsTimers) {
+      restoreTimers.flush();
     }
     unmount(instance as never);
     flushSync();
@@ -583,7 +604,8 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     const detachedBefore = nodes.map((node) => node.textContent ?? '');
     if (!resolveBeforeUnmount) {
       resolveIntercepts(intercepts);
-      restoreTimers.flush();
+      if (wantsTimers) restoreTimers.flush();
+      else restoreTimers.discard();
       restoreXhr.flush();
       await yieldRuntime(flushSync);
       restoreTimers.endDrain();
@@ -617,7 +639,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   } catch (error) {
     return emptyAsyncPass(errorMessage(error));
   } finally {
-    process.off('unhandledRejection', swallow);
+    popRejectionSwallow();
     target.remove();
     intercepts.restore();
     restoreTimers();
@@ -1886,8 +1908,7 @@ async function confirmFormHalfApply(
   };
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const swallow = (): void => {};
-  process.on('unhandledRejection', swallow);
+  pushRejectionSwallow();
   try {
     const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
@@ -1947,7 +1968,7 @@ async function confirmFormHalfApply(
       evidence: `runtime: could not mount ${file.file}: ${errorMessage(error)}`
     };
   } finally {
-    process.off('unhandledRejection', swallow);
+    popRejectionSwallow();
     target.remove();
     intercepts.restore();
   }

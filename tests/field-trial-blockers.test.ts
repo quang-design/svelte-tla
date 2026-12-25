@@ -555,6 +555,33 @@ $effect(() => {
     expect(slicesOf(model).some((slice) => slice.kind === 'lifecycle-async')).toBe(true);
   });
 
+  it('does not treat hash/issues as boolean host fields', async () => {
+    const root = fixture({
+      'src/Hash.svelte': `<script>
+  let open = $state(false);
+  $effect(() => {
+    const onNav = (event) => {
+      if (event.hash === '#x' || event.issues > 0) open = true;
+    };
+    const id = setTimeout(() => onNav({ hash: '#x', issues: 1 }), 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{open}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const hash = slice!.cells.find((cell) => cell.name.includes('hash'));
+    const issues = slice!.cells.find((cell) => cell.name.includes('issues'));
+    expect(hash?.init).not.toBe('false');
+    expect(issues?.init).not.toBe('false');
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/host_\w+hashOn\s*=/);
+    expect(source).not.toMatch(/host_\w+issuesOn\s*=/);
+  });
+
   it('does not emit boolean toggles for host_ event cells', async () => {
     const root = fixture({
       'src/Swipe.svelte': `<script>
