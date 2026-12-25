@@ -1,0 +1,149 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'bun:test';
+import { discoverRepo } from '../src/verify/discover.ts';
+import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
+import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
+import { runTlaTs } from '../src/verify/tla-check.ts';
+
+function fixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'svelte-tla-emit-unbound-'));
+  for (const [rel, source] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, source);
+  }
+  return root;
+}
+
+function sliceSource(root: string, kind: string): string {
+  const files = discoverRepo(root);
+  const model = extractAppModel(files);
+  expect(model.errors).toEqual([]);
+  const slice = slicesOf(model).find((item) => item.kind === kind);
+  expect(slice).toBeDefined();
+  return emitTlaTs(slice!);
+}
+
+describe('emit unbound names and host calls', () => {
+  it('declares $lib store auto-subscriptions used in lifecycle slices', async () => {
+    const root = fixture({
+      'src/lib/stores.ts': `import { writable } from 'svelte/store';
+export const user = writable({ role: 'user' });
+`,
+      'src/Host.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { user } from '$lib/stores';
+  let n = $state(0);
+  onMount(() => {
+    if ($user.role !== 'admin') return;
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).toMatch(/\blet user = /);
+    expect(source).not.toContain('$user');
+    const check = await runTlaTs(source, 'store-auto-sub.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('binds child-imported helpers used in object-literal cell inits', async () => {
+    const root = fixture({
+      'src/lib/apis/models.ts': `export function getModelById(id) { return { id }; }
+`,
+      'src/Child.svelte': `<script>
+  import { getModelById } from '$lib/apis/models';
+  let { onsave } = $props();
+  const loaders = { models: getModelById };
+  async function save() {
+    await fetch('/y');
+    onsave(loaders);
+  }
+</script>
+<button onclick={save}>save</button>`,
+      'src/Parent.svelte': `<script>
+  import Child from './Child.svelte';
+  let n = $state(0);
+  async function load() {
+    await fetch('/x');
+    n = 1;
+  }
+  function edit() {
+    n = 2;
+  }
+</script>
+<Child onsave={edit} />
+<button onclick={load}>load</button>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'stale-write');
+    expect(source).toMatch(/let loaders = /);
+    expect(source.includes('let getModelById = 0') || /models:\s*0/.test(source)).toBe(true);
+    expect(source).not.toMatch(/\bgetModelById\b(?!\s*=)/);
+    const check = await runTlaTs(source, 'child-import.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('stubs browser globals used in effect bodies', async () => {
+    const root = fixture({
+      'src/Host.svelte': `<script>
+  let n = $state(0);
+  $effect(() => {
+    if (getComputedStyle(document.body).display !== 'none' && HTMLElement) {
+      n = 0;
+    }
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => clearTimeout(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/\bgetComputedStyle\s*\(/);
+    expect(source).not.toMatch(/\bHTMLElement\b/);
+    const check = await runTlaTs(source, 'browser-globals.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+
+  it('does not invoke import members or host matches as functions', async () => {
+    const root = fixture({
+      'src/lib/origins.ts': `export const COMMUNITY_ORIGINS = loadOrigins();
+function loadOrigins() { return ['https://a.example']; }
+`,
+      'src/Host.svelte': `<script>
+  import { COMMUNITY_ORIGINS } from '$lib/origins';
+  let n = $state(0);
+  $effect(() => {
+    if (COMMUNITY_ORIGINS.includes('https://a.example')) {
+      n = 0;
+    }
+    const onClick = (event) => {
+      if (event.target.matches('.x')) n = 0;
+    };
+    window.addEventListener('click', onClick);
+    const id = setTimeout(() => {
+      n = 1;
+    }, 10);
+    return () => {
+      clearTimeout(id);
+      window.removeEventListener('click', onClick);
+    };
+  });
+</script>
+<p>{n}</p>`
+    });
+    const source = sliceSource(root, 'lifecycle-async');
+    expect(source).not.toMatch(/host_[A-Za-z0-9_]+\s*\(/);
+    expect(source).not.toMatch(/\.matches\s*\(/);
+    const check = await runTlaTs(source, 'host-call.tla.ts');
+    expect(check.status, check.message).not.toBe('error');
+  });
+});
