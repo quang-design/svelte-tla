@@ -1003,6 +1003,48 @@ export const config = writable({ ok: true });
     expect(ons.length).toBeLessThanOrEqual(3);
   });
 
+  it('keeps Set/Map constructors and object spreads so .has guards stay bounded', async () => {
+    const root = fixture({
+      'src/Dock.svelte': `<script>
+  import { onMount } from 'svelte';
+  let tabs = $state([]);
+  const dismissed = new Set();
+  function updateProcesses(processes) {
+    const live = new Map(processes.map((process) => [process.id, process]));
+    tabs = tabs.map((tab) => ({ ...tab, ...live.get(tab.id), available: live.has(tab.id) }));
+    const known = new Set(tabs.map((tab) => tab.id));
+    for (const process of processes) {
+      if (!known.has(process.id) && !dismissed.has(process.id)) {
+        tabs = [...tabs, { ...process, offset: 0, loaded: false, available: true, finished: false }];
+      }
+    }
+  }
+  onMount(() => {
+    const id = setInterval(() => {
+      updateProcesses([{ id: 'a' }, { id: 'b' }]);
+    }, 10);
+    return () => clearInterval(id);
+  });
+</script>
+<p>{tabs.length}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(slice!.cells.find((cell) => cell.name === 'dismissed')?.init).toMatch(/new Set\(/);
+    const source = emitTlaTs(slice!);
+    expect(source).toMatch(/new Set\(/);
+    expect(source).toMatch(/new Map\(/);
+    expect(source).toMatch(/\.has\s*\(/);
+    expect(source).toMatch(/\.\.\.process/);
+    expect(source).not.toMatch(/if\s*\(\(!0\s*&&\s*!0\)\)/);
+    const started = Date.now();
+    const check = await runTlaTs(source, 'set-guard.tla.ts');
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(check.status).not.toBe('error');
+  }, 30_000);
+
   it('times out pathological tla-ts checks instead of hanging', async () => {
     const previous = process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
     process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = '1500';

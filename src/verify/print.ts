@@ -535,7 +535,16 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (method === 'querySelectorAll' || name === 'querySelectorAll' || name?.endsWith('.querySelectorAll')) return '[{}]';
     if (node.type === 'NewExpression' && identName(callee) === 'Promise') return ctx.awaitValue;
     const args = (Array.isArray(node.arguments) ? node.arguments : []).map((item) => printExpr(asNode(item), ctx));
-    if (node.type === 'NewExpression') return 'undefined';
+    if (node.type === 'NewExpression') {
+      const ctor = identName(callee);
+      if (ctor === 'Set' || ctor === 'WeakSet') {
+        return args.length === 0 ? 'new Set()' : `new Set(${args.join(', ')})`;
+      }
+      if (ctor === 'Map' || ctor === 'WeakMap') {
+        return args.length === 0 ? 'new Map()' : `new Map(${args.join(', ')})`;
+      }
+      return 'undefined';
+    }
     const printedCallee = printExpr(callee, ctx);
     if (printedCallee === '0' || printedCallee === 'undefined') return '0';
     if (/^host_[A-Za-z_$][\w$]*$/.test(printedCallee)) return opaqueHost(node, ctx);
@@ -603,8 +612,14 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
   if (node.type === 'ObjectExpression') {
     const props = (Array.isArray(node.properties) ? node.properties : [])
       .map((item) => asNode(item))
-      .filter((item): item is AstNode => item !== undefined && item.type === 'Property')
+      .filter((item): item is AstNode => item !== undefined)
       .map((item) => {
+        if (item.type === 'SpreadElement') {
+          const arg = printExpr(asNode(item.argument), ctx);
+          if (stubbedValue(arg, ctx)) return undefined;
+          return `...${arg}`;
+        }
+        if (item.type !== 'Property') return undefined;
         if (item.computed) {
           const key = printExpr(asNode(item.key), ctx);
           if (!(key.startsWith('"') || key.startsWith("'") || /^-?\d+(\.\d+)?$/.test(key))) return undefined;
