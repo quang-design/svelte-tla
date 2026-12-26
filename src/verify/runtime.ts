@@ -317,17 +317,22 @@ function emptyAsyncPass(error?: string): AsyncPass {
 type TimerControls = (() => void) & { flush: () => void; endDrain: () => void; discard: () => void };
 
 let rejectionSwallowDepth = 0;
+let confirmEpoch = 0;
+let confirmFaultEpoch = 0;
 let confirmFault: string | undefined;
 const swallowUnhandledRejection = (): void => {};
 const swallowUncaughtException = (error: unknown): void => {
   const message = errorMessage(error);
   if (/animation was canceled|AbortError|Invalid URL|NotSupportedError/i.test(message)) return;
   confirmFault = message;
+  confirmFaultEpoch = confirmEpoch;
 };
 
 function pushRejectionSwallow(): void {
   if (rejectionSwallowDepth === 0) {
     confirmFault = undefined;
+    confirmFaultEpoch = 0;
+    confirmEpoch = 0;
     process.on('unhandledRejection', swallowUnhandledRejection);
     process.on('uncaughtException', swallowUncaughtException);
   }
@@ -424,13 +429,22 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
       counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
     }
   };
+  const runTimerHandler = (handler: TimerHandler, args: unknown[]) => {
+    if (typeof handler !== 'function') return;
+    try {
+      (handler as (...a: unknown[]) => void)(...args);
+    } catch (error) {
+      if (unmounted.value) return;
+      throw error;
+    }
+  };
   globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     counts.timerCalls = (counts.timerCalls ?? 0) + 1;
     const token = {};
     const id = originalTimeout(() => {
       trackedTimeouts.delete(id);
       countIfOwned(token);
-      if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
+      runTimerHandler(handler, args);
     }, timeout);
     trackedTimeouts.add(id);
     noteOwned(id, token);
@@ -441,7 +455,7 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
     const token = {};
     const id = originalInterval(() => {
       countIfOwned(token);
-      if (typeof handler === 'function') (handler as (...a: unknown[]) => void)(...args);
+      runTimerHandler(handler, args);
     }, timeout);
     trackedIntervals.add(id);
     noteOwned(id, token);
@@ -454,7 +468,12 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
       const id = originalRaf((time) => {
         trackedRafs.delete(id);
         countIfOwned(token);
-        handler(time);
+        try {
+          handler(time);
+        } catch (error) {
+          if (unmounted.value) return;
+          throw error;
+        }
       });
       trackedRafs.add(id);
       noteOwned(id, token);
@@ -2234,7 +2253,8 @@ export async function confirmFindings(
     for (const finding of findings) {
       const file = byFile.get(finding.file);
       let result: Confirm | undefined;
-      const faultBefore = confirmFault;
+      confirmEpoch += 1;
+      const epoch = confirmEpoch;
       try {
         result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
       } catch (error) {
@@ -2243,11 +2263,18 @@ export async function confirmFindings(
           evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
         };
       }
-      if (confirmFault && confirmFault !== faultBefore) {
-        result = {
-          verdict: 'NEEDS_RUNTIME_CHECK',
-          evidence: `runtime: confirmer hit uncaught exception for ${finding.file}: ${confirmFault}`
-        };
+      if (confirmFaultEpoch === epoch && confirmFault) {
+        if (result?.verdict !== 'CONFIRMED_BUG' && result?.verdict !== 'FALSE_POSITIVE_RULED_OUT') {
+          result = {
+            verdict: 'NEEDS_RUNTIME_CHECK',
+            evidence: `runtime: confirmer hit uncaught exception for ${finding.file}: ${confirmFault}`
+          };
+        } else {
+          result = {
+            ...result,
+            evidence: `${result.evidence} | runtime: uncaught after confirm ${confirmFault}`
+          };
+        }
       }
       if (!result) {
         confirmed.push(finding);

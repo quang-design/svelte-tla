@@ -1138,28 +1138,32 @@ export default z;
     const source = readFileSync(absPath, 'utf8');
     const outName = `${generate}-${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
     const href = pathToFileURL(join(dir, outName)).href;
-    if (absPath.endsWith('.json')) {
-      writeFileSync(join(dir, outName), `export default ${source};\n`);
-      emitted.set(cacheKey, href);
-      return href;
-    }
-    let js = source;
-    if (absPath.endsWith('.svelte')) {
-      js = compile(source, { generate, filename: absPath, dev: false }).js.code;
-    } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
-      const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
-      js = compileModule(stripped, {
-        filename: absPath.replace(/\.ts$/, '.js'),
-        generate,
-        dev: false
-      }).js.code;
-    } else if (absPath.endsWith('.ts')) {
-      js = stripTs(source);
-    }
-    const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
-    writeFileSync(join(dir, outName), rewritten);
     emitted.set(cacheKey, href);
-    return href;
+    try {
+      if (absPath.endsWith('.json')) {
+        writeFileSync(join(dir, outName), `export default ${source};\n`);
+        return href;
+      }
+      let js = source;
+      if (absPath.endsWith('.svelte')) {
+        js = compile(source, { generate, filename: absPath, dev: false }).js.code;
+      } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
+        const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
+        js = compileModule(stripped, {
+          filename: absPath.replace(/\.ts$/, '.js'),
+          generate,
+          dev: false
+        }).js.code;
+      } else if (absPath.endsWith('.ts')) {
+        js = stripTs(source);
+      }
+      const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
+      writeFileSync(join(dir, outName), rewritten);
+      return href;
+    } catch (error) {
+      emitted.delete(cacheKey);
+      throw error;
+    }
   }
 
   const compiler = { dir, emit, rewrite };

@@ -107,6 +107,16 @@ export const user = writable({ role: 'user' });
     expect(href).toMatch(/\.js$/);
   });
 
+  it('breaks circular imports without overflowing the stack', () => {
+    const root = fixture({
+      'src/a.ts': `import { b } from './b.ts';\nexport const a = () => b;\n`,
+      'src/b.ts': `import { a } from './a.ts';\nexport const b = () => a;\n`
+    });
+    const compiler = createCompiler(root);
+    const href = compiler.emit(join(root, 'src/a.ts'));
+    expect(href).toMatch(/\.js$/);
+  });
+
   it('verifies a nested --repo subdir that imports $lib', async () => {
     const root = fixture({
       'svelte.config.js': 'export default {};\n',
