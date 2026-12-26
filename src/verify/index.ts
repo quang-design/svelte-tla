@@ -74,7 +74,10 @@ async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
       engine: 'tla-ts'
     };
   }
-  const result = await runTlaTs(source, `${slice.kind}.tla.ts`);
+  const result = await runTlaTs(
+    source,
+    `${slice.kind}-${slice.file.replace(/[^a-zA-Z0-9._-]+/g, '_')}-${slice.line}.tla.ts`
+  );
   const bounds = {
     maxGen: slice.bounds.maxGen,
     maxInflight: slice.bounds.maxInflight,
@@ -178,10 +181,11 @@ export async function verifyRepo(
       engine: 'tla-ts'
     });
   }
-  const failed = (finding: HazardFinding): boolean =>
-    finding.message === 'extract failed' || finding.message.startsWith('tla-ts check failed');
-  const verified = detected.filter((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS' || failed(finding));
-  const pending = detected.filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS' && !failed(finding));
+  const skipConfirm = (finding: HazardFinding): boolean =>
+    finding.message === 'extract failed' ||
+    (finding.message.startsWith('tla-ts check failed') && finding.evidence !== 'tla-ts timeout');
+  const verified = detected.filter((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS' || skipConfirm(finding));
+  const pending = detected.filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS' && !skipConfirm(finding));
   let findings: HazardFinding[] = [];
   try {
     findings = sortFindings([...(await confirmFindings(root, files, pending)), ...verified]);

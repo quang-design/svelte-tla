@@ -971,4 +971,112 @@ export const config = writable({ ok: true });
     const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
     expect(check.status).not.toBe('error');
   });
+
+  it('emits toggles only for referenced booleans and caps them', () => {
+    const root = fixture({
+      'src/ToggleCap.svelte': `<script>
+  import { onMount } from 'svelte';
+  let a = $state(false);
+  let b = $state(false);
+  let c = $state(false);
+  let d = $state(false);
+  let unused = $state(false);
+  let n = $state(0);
+  onMount(() => {
+    if (a || b || c || d) {
+      const id = setInterval(() => {
+        n = n + 1;
+      }, 10);
+      return () => clearInterval(id);
+    }
+  });
+</script>
+<p>{n}{unused}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/unusedOn\s*=/);
+    const ons = [...source.matchAll(/export const (\w+)On =/g)].map((match) => match[1]);
+    expect(ons.length).toBeLessThanOrEqual(3);
+  });
+
+  it('times out pathological tla-ts checks instead of hanging', async () => {
+    const bits = Array.from({ length: 14 }, (_, i) => `let b${i} = false;`).join('\n');
+    const toggles = Array.from({ length: 14 }, (_, i) => {
+      return `export const b${i}On = () => {\n  b${i} = true;\n};\n\nexport const b${i}Off = () => {\n  b${i} = false;\n};`;
+    }).join('\n\n');
+    const source = `${bits}
+let attached = true;
+let inflight = 0;
+let late = 0;
+export const onMount = () => {
+  if (!attached) return;
+  if (inflight >= 2) return;
+  inflight = inflight + 1;
+};
+export const onMountCleanup = () => {
+  if (!attached) return;
+  attached = false;
+};
+export const onMountThen = () => {
+  if (inflight <= 0) return;
+  inflight = inflight - 1;
+};
+${toggles}
+export const noLateAfterDestroy = () => late === 0;
+`;
+    await runTlaTs(
+      `let attached = true; let inflight = 0; let late = 0;
+export const onMount = () => { if (!attached) return; if (inflight >= 2) return; inflight = inflight + 1; };
+export const onMountCleanup = () => { if (!attached) return; attached = false; };
+export const onMountThen = () => { if (inflight <= 0) return; inflight = inflight - 1; };
+export const noLateAfterDestroy = () => late === 0;`,
+      'warmup.tla.ts'
+    );
+    const started = Date.now();
+    const check = await runTlaTs(source, 'pathological.tla.ts');
+    expect(Date.now() - started).toBeLessThan(25_000);
+    expect(check.status).toBe('error');
+    expect(check.message).toBe('tla-ts timeout');
+  }, 90_000);
+
+  it('confirms nested $lib timer leaks that previously failed to mount', async () => {
+    const root = fixture({
+      'svelte.config.js': 'export default {};\n',
+      'src/lib/constants.ts': `export const WEBP_BASE64 = 'abc';\n`,
+      'src/lib/components/common/Slide.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { WEBP_BASE64 } from '$lib/constants';
+  export let duration = 5000;
+  let imageUrl = '';
+  onMount(() => {
+    imageUrl = WEBP_BASE64;
+    setInterval(() => {
+      imageUrl = WEBP_BASE64;
+    }, duration);
+  });
+</script>
+<img src={imageUrl} alt="" />`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Slide.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmFindings(root, files, [
+      {
+        file: file!.file,
+        line: 6,
+        hazard: 'onmount-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'onmount starts async work that can finish after teardown (noLateAfterDestroy)'
+      }
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(result[0]?.evidence ?? '').toMatch(/callbacksAfterUnmount|continued after unmount/i);
+    expect(result[0]?.evidence ?? '').not.toMatch(/missing \$lib|could not mount/i);
+  });
 });

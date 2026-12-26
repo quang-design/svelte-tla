@@ -240,8 +240,13 @@ function liftProjectRoot(checkout: string): string {
   }
 }
 
+const compilerCache = new Map<string, CompileRepo>();
+
 export function createCompiler(checkout: string, options: CompilerOptions = {}): CompileRepo {
   checkout = liftProjectRoot(checkout);
+  const cacheKey = `${checkout}\0${options.reactivityProbeHref ?? ''}\0${options.svelteClientHref ?? ''}`;
+  const cached = compilerCache.get(cacheKey);
+  if (cached) return cached;
   const dir = join(
     tmpdir(),
     'svelte-tla-eval',
@@ -1155,7 +1160,9 @@ export default z;
     return pathToFileURL(join(dir, outName)).href;
   }
 
-  return { dir, emit, rewrite };
+  const compiler = { dir, emit, rewrite };
+  compilerCache.set(cacheKey, compiler);
+  return compiler;
 }
 
 export function compiledHref(checkout: string, file: string): string {
