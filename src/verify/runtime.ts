@@ -318,15 +318,22 @@ type TimerControls = (() => void) & { flush: () => void; endDrain: () => void; d
 
 let rejectionSwallowDepth = 0;
 const swallowUnhandledRejection = (): void => {};
+const swallowUncaughtException = (): void => {};
 
 function pushRejectionSwallow(): void {
-  if (rejectionSwallowDepth === 0) process.on('unhandledRejection', swallowUnhandledRejection);
+  if (rejectionSwallowDepth === 0) {
+    process.on('unhandledRejection', swallowUnhandledRejection);
+    process.on('uncaughtException', swallowUncaughtException);
+  }
   rejectionSwallowDepth += 1;
 }
 
 function popRejectionSwallow(): void {
   rejectionSwallowDepth = Math.max(0, rejectionSwallowDepth - 1);
-  if (rejectionSwallowDepth === 0) process.off('unhandledRejection', swallowUnhandledRejection);
+  if (rejectionSwallowDepth === 0) {
+    process.off('unhandledRejection', swallowUnhandledRejection);
+    process.off('uncaughtException', swallowUncaughtException);
+  }
 }
 
 function installTimerProbe(counts: Record<string, number>): TimerControls {
@@ -2216,7 +2223,8 @@ export async function confirmFindings(
   userFileRuns.clear();
   const byFile = new Map(files.map((file) => [file.file, file]));
   const confirmed: HazardFinding[] = [];
-
+  pushRejectionSwallow();
+  try {
   for (const finding of findings) {
     const file = byFile.get(finding.file);
     let result: Confirm | undefined;
@@ -2239,4 +2247,7 @@ export async function confirmFindings(
     });
   }
   return confirmed;
+  } finally {
+    popRejectionSwallow();
+  }
 }
