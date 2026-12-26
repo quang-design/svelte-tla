@@ -1078,6 +1078,48 @@ export const config = writable({ ok: true });
     expect(check.status).not.toBe('error');
   }, 30_000);
 
+  it('emits safe Set/Map ctors, Svelte collections, and collection mutations', () => {
+    const root = fixture({
+      'src/Collections.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { SvelteSet, SvelteMap } from 'svelte/reactivity';
+  let n = $state(0);
+  const seen = new SvelteSet();
+  const bag = new Set(0);
+  const slots = new Map(false);
+  const reactive = new SvelteMap();
+  onMount(() => {
+    const id = setInterval(() => {
+      if (!seen.has('x')) {
+        seen.add('x');
+        bag.add('y');
+        slots.set('z', 1);
+        reactive.set('w', 2);
+        n = n + 1;
+      }
+    }, 10);
+    return () => clearInterval(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(slice!.cells.find((cell) => cell.name === 'seen')?.init).toBe('new Set()');
+    expect(slice!.cells.find((cell) => cell.name === 'bag')?.init).toBe('new Set()');
+    expect(slice!.cells.find((cell) => cell.name === 'slots')?.init).toBe('new Map()');
+    expect(slice!.cells.find((cell) => cell.name === 'reactive')?.init).toBe('new Map()');
+    const source = emitTlaTs(slice!);
+    expect(source).toMatch(/seen\.add\s*\(/);
+    expect(source).toMatch(/bag\.add\s*\(/);
+    expect(source).toMatch(/slots\.set\s*\(/);
+    expect(source).toMatch(/reactive\.set\s*\(/);
+    expect(source).not.toMatch(/new Set\(0\)/);
+    expect(source).not.toMatch(/new Map\(false\)/);
+  });
+
   it('times out pathological tla-ts checks instead of hanging', async () => {
     const previous = process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
     try {

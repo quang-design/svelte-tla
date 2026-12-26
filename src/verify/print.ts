@@ -106,6 +106,7 @@ const DATA_METHODS = new Set([
   'stopPropagation'
 ]);
 const FREE_SKIP = new Set(['undefined', 'NaN', 'Infinity', 'arguments']);
+const COLLECTION_MUTATORS = new Set(['add', 'set', 'delete', 'clear']);
 const BUILTIN_ROOTS = new Set([
   'Boolean',
   'Number',
@@ -119,6 +120,8 @@ const BUILTIN_ROOTS = new Set([
   'Set',
   'WeakMap',
   'WeakSet',
+  'SvelteMap',
+  'SvelteSet',
   'Date',
   'Error',
   'TypeError',
@@ -136,6 +139,23 @@ const BUILTIN_ROOTS = new Set([
   'structuredClone',
   'console'
 ]);
+
+function collectionCtor(kind: 'Set' | 'Map', args: string[]): string {
+  const arg = args[0]?.trim();
+  if (
+    !arg ||
+    arg === '0' ||
+    arg === '1' ||
+    arg === 'true' ||
+    arg === 'false' ||
+    arg === 'undefined' ||
+    arg === 'null' ||
+    /^-?\d+(\.\d+)?$/.test(arg)
+  ) {
+    return `new ${kind}()`;
+  }
+  return `new ${kind}(${arg})`;
+}
 
 export type PrintCtx = {
   nodeParam?: string;
@@ -319,15 +339,27 @@ function opaqueHost(node: AstNode | undefined, ctx: PrintCtx): string {
   return '0';
 }
 
+function isCollectionCtor(name: string | undefined): boolean {
+  return (
+    name === 'Set' ||
+    name === 'WeakSet' ||
+    name === 'SvelteSet' ||
+    name === 'Map' ||
+    name === 'WeakMap' ||
+    name === 'SvelteMap'
+  );
+}
+
 function isOpaqueCall(node: AstNode, ctx: PrintCtx): boolean {
   const callee = asNode(node.callee);
   const name = calleeName(callee);
   const method = methodName(callee);
+  if (node.type === 'NewExpression' && isCollectionCtor(identName(callee) ?? name)) return false;
   if (isHostNode(node)) return true;
   if (name !== undefined && HOST_CTORS.has(name)) return true;
   if (name === 'fetch' || name?.endsWith('.fetch')) return false;
   if (name !== undefined && HOST_METHODS.has(name)) return !ctx.bindings?.has(name);
-  if (callee && isImportNode(callee, ctx)) return true;
+  if (callee && isImportNode(callee, ctx) && !isCollectionCtor(identName(callee) ?? name)) return true;
   const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
   if (method === 'includes' && (isImportNode(object, ctx) || isHostNode(object))) return true;
   if (callee?.type === 'MemberExpression') {
@@ -537,11 +569,11 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     const args = (Array.isArray(node.arguments) ? node.arguments : []).map((item) => printExpr(asNode(item), ctx));
     if (node.type === 'NewExpression') {
       const ctor = identName(callee);
-      if (ctor === 'Set' || ctor === 'WeakSet') {
-        return args.length === 0 ? 'new Set()' : `new Set(${args.join(', ')})`;
+      if (ctor === 'Set' || ctor === 'WeakSet' || ctor === 'SvelteSet') {
+        return collectionCtor('Set', args);
       }
-      if (ctor === 'Map' || ctor === 'WeakMap') {
-        return args.length === 0 ? 'new Map()' : `new Map(${args.join(', ')})`;
+      if (ctor === 'Map' || ctor === 'WeakMap' || ctor === 'SvelteMap') {
+        return collectionCtor('Map', args);
       }
       return 'undefined';
     }
@@ -855,6 +887,11 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
       const arrayCall =
         (method === 'forEach' || method === 'map' || method === 'filter' || method === 'reduce' || method === 'some' || method === 'every' || method === 'find') &&
         arrayReceiver;
+      if (method && COLLECTION_MUTATORS.has(method)) {
+        const printed = printExpr(expr, ctx);
+        if (!printed || printed === '0' || printed === '1' || printed === 'undefined') return '';
+        return `${pad}${printed};`;
+      }
       if (!arrayCall) {
         const callee = asNode(expr.callee);
         const local = identName(callee);
@@ -1208,6 +1245,14 @@ function isPureLiteralInit(source: string): boolean {
         }
         return false;
       }
+    }
+    if (source.startsWith('new Set()', i)) {
+      i += 9;
+      return true;
+    }
+    if (source.startsWith('new Map()', i)) {
+      i += 9;
+      return true;
     }
     return false;
   };
