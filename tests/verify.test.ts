@@ -1623,7 +1623,7 @@ export async function load({ fetch }) {
   let hits = $state(0);
   $effect(() => {
     fetch('/search').then(() => {
-      if (mystery()) hits = 1;
+      if (hits()) hits = 1;
     });
   });
 </script>`

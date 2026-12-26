@@ -15,7 +15,8 @@ const HOST_ROOTS = new Set([
   'sessionStorage',
   'confirm',
   'alert',
-  'prompt'
+  'prompt',
+  'getComputedStyle'
 ]);
 const RUNE_ROOTS = new Set(['$state', '$derived', '$effect', '$props', '$bindable', '$inspect', '$host']);
 const HOST_CTORS = new Set([
@@ -31,7 +32,12 @@ const HOST_CTORS = new Set([
   'FormData',
   'Headers',
   'Request',
-  'Response'
+  'Response',
+  'HTMLElement',
+  'Element',
+  'Node',
+  'SVGElement',
+  'DocumentFragment'
 ]);
 const WORD_UNARY = new Set(['typeof', 'void', 'delete']);
 const HOST_METHODS = new Set([
@@ -48,7 +54,87 @@ const HOST_METHODS = new Set([
   'createAnalyser',
   'createMediaStreamSource',
   'connect',
-  'getByteFrequencyData'
+  'getByteFrequencyData',
+  'matches',
+  'contains',
+  'closest',
+  'getActiveElement',
+  'getWindow',
+  'innerWidth',
+  'focus',
+  'blur',
+  'click',
+  'scrollTo',
+  'scrollIntoView'
+]);
+const DATA_METHODS = new Set([
+  'set',
+  'update',
+  'subscribe',
+  'get',
+  'has',
+  'add',
+  'delete',
+  'clear',
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'includes',
+  'indexOf',
+  'find',
+  'filter',
+  'map',
+  'forEach',
+  'some',
+  'every',
+  'reduce',
+  'concat',
+  'slice',
+  'join',
+  'at',
+  'keys',
+  'values',
+  'entries',
+  'toString',
+  'then',
+  'catch',
+  'finally',
+  'stop',
+  'preventDefault',
+  'stopPropagation'
+]);
+const FREE_SKIP = new Set(['undefined', 'NaN', 'Infinity', 'arguments']);
+const BUILTIN_ROOTS = new Set([
+  'Boolean',
+  'Number',
+  'String',
+  'Array',
+  'Object',
+  'Math',
+  'JSON',
+  'Promise',
+  'Map',
+  'Set',
+  'WeakMap',
+  'WeakSet',
+  'Date',
+  'Error',
+  'TypeError',
+  'RegExp',
+  'Symbol',
+  'BigInt',
+  'parseInt',
+  'parseFloat',
+  'isNaN',
+  'isFinite',
+  'encodeURI',
+  'decodeURI',
+  'encodeURIComponent',
+  'decodeURIComponent',
+  'structuredClone',
+  'console'
 ]);
 
 export type PrintCtx = {
@@ -60,6 +146,7 @@ export type PrintCtx = {
   abortFlag?: string;
   imports?: Map<string, string>;
   hostCells?: Map<string, string>;
+  inits?: Map<string, string>;
   fetchNames?: Set<string>;
   jsonValue?: string;
   bindings?: Set<string>;
@@ -69,6 +156,15 @@ export type PrintCtx = {
   calling?: Set<string>;
   seen?: WeakSet<object>;
 };
+
+function isDeclaredName(name: string, ctx: PrintCtx): boolean {
+  return Boolean(
+    ctx.bindings?.has(name) ||
+      ctx.stores.has(name) ||
+      ctx.hostCells?.has(name) ||
+      name === ctx.nodeParam
+  );
+}
 
 function isFetchCall(name: string | undefined): boolean {
   return name === 'fetch' || Boolean(name?.endsWith('.fetch'));
@@ -231,18 +327,28 @@ function isOpaqueCall(node: AstNode, ctx: PrintCtx): boolean {
   if (name !== undefined && HOST_CTORS.has(name)) return true;
   if (name === 'fetch' || name?.endsWith('.fetch')) return false;
   if (name !== undefined && HOST_METHODS.has(name)) return !ctx.bindings?.has(name);
+  if (callee && isImportNode(callee, ctx)) return true;
+  const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
+  if (method === 'includes' && (isImportNode(object, ctx) || isHostNode(object))) return true;
+  if (callee?.type === 'MemberExpression') {
+    const objectName = identName(object);
+    if (objectName && stubbedReceiver(objectName, ctx)) return true;
+  }
   if (method === undefined || !HOST_METHODS.has(method)) return false;
   if (ctx.bindings?.has(method)) return false;
-  const object = callee?.type === 'MemberExpression' ? asNode(callee.object) : undefined;
   if (ctx.nodeParam && identName(object) === ctx.nodeParam) return true;
-  if (isHostNode(object)) return true;
+  if (isHostNode(object) || isImportNode(object, ctx)) return true;
   return (
     method === 'getBoundingClientRect' ||
     method === 'querySelector' ||
     method === 'querySelectorAll' ||
     method === 'getContext' ||
     method === 'matchMedia' ||
-    method === 'getByteFrequencyData'
+    method === 'getByteFrequencyData' ||
+    method === 'matches' ||
+    method === 'contains' ||
+    method === 'closest' ||
+    method === 'getActiveElement'
   );
 }
 
@@ -250,6 +356,22 @@ function collapseOpaqueMember(objectPrinted: string, prop: string | undefined, c
   if (objectPrinted !== '0' && objectPrinted !== 'undefined') return undefined;
   if (prop && ctx.hostCells) return hostCell(prop, ctx);
   return '0';
+}
+
+function stubbedValue(printed: string, ctx: PrintCtx): boolean {
+  if (printed === '0' || printed === 'undefined') return true;
+  if (/^host_[A-Za-z_$][\w$]*$/.test(printed)) return true;
+  if (ctx.hostCells?.has(printed)) return true;
+  const init = ctx.inits?.get(printed) ?? ctx.hostCells?.get(printed);
+  return init === '0' || init === 'undefined';
+}
+
+function stubbedCtor(printed: string, ctx: PrintCtx): boolean {
+  return stubbedValue(printed, ctx) || HOST_CTORS.has(printed);
+}
+
+function stubbedReceiver(printed: string, ctx: PrintCtx): boolean {
+  return stubbedValue(printed, ctx);
 }
 
 export function printExpr(node: AstNode | undefined, ctx: PrintCtx): string {
@@ -294,6 +416,8 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       return '0';
     }
     if (HOST_ROOTS.has(name) || HOST_CTORS.has(name)) return '0';
+    if (BUILTIN_ROOTS.has(name)) return name;
+    if (!FREE_SKIP.has(name) && /^[A-Za-z_][\w]*$/.test(name)) return '0';
     return name;
   }
   if (node.type === 'Literal') {
@@ -322,7 +446,12 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
         ctx.hostCells.set(name, same ? JSON.stringify(literal.value) : '""');
       }
     }
-    return `(${printExpr(left, ctx)} ${node.operator} ${printExpr(right, ctx)})`;
+    const printedLeft = printExpr(left, ctx);
+    const printedRight = printExpr(right, ctx);
+    if (node.type === 'BinaryExpression' && node.operator === 'instanceof' && stubbedCtor(printedRight, ctx)) {
+      return 'false';
+    }
+    return `(${printedLeft} ${node.operator} ${printedRight})`;
   }
   if (node.type === 'ConditionalExpression') {
     return `(${printExpr(asNode(node.test), ctx)} ? ${printExpr(asNode(node.consequent), ctx)} : ${printExpr(asNode(node.alternate), ctx)})`;
@@ -409,14 +538,35 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (node.type === 'NewExpression') return 'undefined';
     const printedCallee = printExpr(callee, ctx);
     if (printedCallee === '0' || printedCallee === 'undefined') return '0';
+    if (/^host_[A-Za-z_$][\w$]*$/.test(printedCallee)) return opaqueHost(node, ctx);
+    if (
+      ctx.hostCells?.has(printedCallee) &&
+      ctx.hostCells.get(printedCallee) === '0' &&
+      !ctx.functions?.has(printedCallee)
+    ) {
+      return opaqueHost(node, ctx);
+    }
+    if (callee?.type === 'MemberExpression') {
+      const objectPrinted = printExpr(asNode(callee.object), ctx);
+      if (stubbedReceiver(objectPrinted, ctx)) return opaqueHost(node, ctx);
+      const init = ctx.inits?.get(objectPrinted);
+      const receiverIsStub = init === '0' || init === '1' || init === 'true' || init === 'false' || init === 'undefined';
+      if (method && !DATA_METHODS.has(method) && !ctx.functions?.has(method) && receiverIsStub) {
+        return opaqueHost(node, ctx);
+      }
+    }
     const callable = callee?.type === 'ArrowFunctionExpression' || callee?.type === 'FunctionExpression' ? `(${printedCallee})` : printedCallee;
     return `${callable}(${args.join(', ')})`;
   }
   if (node.type === 'AssignmentExpression') {
-    return `${printTarget(asNode(node.left), ctx)} = ${printExpr(asNode(node.right), ctx)}`;
+    const left = asNode(node.left);
+    if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return '0';
+    return `${printTarget(left, ctx)} = ${printExpr(asNode(node.right), ctx)}`;
   }
   if (node.type === 'UpdateExpression') {
-    const target = printTarget(asNode(node.argument), ctx);
+    const argument = asNode(node.argument);
+    if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '0';
+    const target = printTarget(argument, ctx);
     const op = node.operator === '--' ? '-' : '+';
     return `${target} = ${target} ${op} 1`;
   }
@@ -440,9 +590,14 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       .map((item) => {
         const part = asNode(item);
         if (!part) return 'undefined';
-        if (part.type === 'SpreadElement') return `...${printExpr(asNode(part.argument), ctx)}`;
+        if (part.type === 'SpreadElement') {
+          const arg = printExpr(asNode(part.argument), ctx);
+          if (stubbedValue(arg, ctx)) return undefined;
+          return `...${arg}`;
+        }
         return printExpr(part, ctx);
       })
+      .filter((item): item is string => item !== undefined)
       .join(', ')}]`;
   }
   if (node.type === 'ObjectExpression') {
@@ -450,9 +605,15 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       .map((item) => asNode(item))
       .filter((item): item is AstNode => item !== undefined && item.type === 'Property')
       .map((item) => {
+        if (item.computed) {
+          const key = printExpr(asNode(item.key), ctx);
+          if (!(key.startsWith('"') || key.startsWith("'") || /^-?\d+(\.\d+)?$/.test(key))) return undefined;
+          return `${key}: ${printExpr(asNode(item.value), ctx)}`;
+        }
         const key = identName(asNode(item.key)) ?? printExpr(asNode(item.key), ctx);
         return `${key}: ${printExpr(asNode(item.value), ctx)}`;
-      });
+      })
+      .filter((item): item is string => item !== undefined);
     return `{ ${props.join(', ')} }`;
   }
   if (node.type === 'SpreadElement') return printExpr(asNode(node.argument), ctx);
@@ -482,7 +643,11 @@ function printFunction(node: AstNode, ctx: PrintCtx): string {
 
 export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
   if (!node) throw new Error('missing assignment target');
-  if (node.type === 'Identifier') return String(node.name);
+  if (node.type === 'Identifier') {
+    const name = String(node.name);
+    if (!isDeclaredName(name, ctx)) throw new Error(`unbound assignment ${name}`);
+    return name;
+  }
   if (node.type === 'MemberExpression') {
     const object = asNode(node.object);
     const prop = node.computed ? undefined : identName(asNode(node.property));
@@ -577,12 +742,18 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         ctx.bindings?.add(name);
         const init = asNode(decl.init);
         if (init?.type === 'UpdateExpression') {
-          const target = printTarget(asNode(init.argument), ctx);
+          const argument = asNode(init.argument);
+          if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '';
+          const target = printTarget(argument, ctx);
+          if (!ctx.inits) ctx.inits = new Map();
+          ctx.inits.set(name, target);
           return `${printBump(target, init.operator === '--' ? '-' : '+', '1', ctx, pad)}\n${pad}const ${name} = ${target};`;
         }
         if (init?.type === 'CallExpression') {
           const call = calleeName(asNode(init.callee));
           if (call === 'setTimeout' || call === 'setInterval' || call === 'requestAnimationFrame' || call === 'queueMicrotask') {
+            if (!ctx.inits) ctx.inits = new Map();
+            ctx.inits.set(name, '1');
             return `${pad}const ${name} = 1;`;
           }
         }
@@ -591,6 +762,8 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         if (awaited?.type === 'CallExpression' && isFetchCall(calleeName(asNode(awaited.callee)))) {
           ctx.fetchNames?.add(name);
         }
+        if (!ctx.inits) ctx.inits = new Map();
+        ctx.inits.set(name, value);
         return `${pad}const ${name} = ${value};`;
       })
       .filter(Boolean)
@@ -604,7 +777,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
     }
     if (expr.type === 'AssignmentExpression') {
       const right = asNode(expr.right);
-      const target = printTarget(asNode(expr.left), ctx);
+      const left = asNode(expr.left);
+      if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return '';
+      const target = printTarget(left, ctx);
       if (expr.operator === '+=' || expr.operator === '-=') {
         const op = expr.operator === '-=' ? '-' : '+';
         const rhs = right?.type === 'Literal' && typeof right.value === 'number' ? String(right.value) : '1';
@@ -619,7 +794,9 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
       return `${pad}${target} = ${value};`;
     }
     if (expr.type === 'UpdateExpression') {
-      const target = printTarget(asNode(expr.argument), ctx);
+      const argument = asNode(expr.argument);
+      if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return '';
+      const target = printTarget(argument, ctx);
       return printBump(target, expr.operator === '--' ? '-' : '+', '1', ctx, pad);
     }
     const stored = storeSet(expr, ctx);
@@ -817,14 +994,18 @@ export function writesIn(nodes: AstNode[], ctx: PrintCtx): string[] {
     walkAst(node, (part) => {
       if (part.type === 'AssignmentExpression') {
         try {
-          names.add(printTarget(asNode(part.left), ctx));
+          const left = asNode(part.left);
+          if (left?.type === 'Identifier' && !isDeclaredName(String(left.name), ctx)) return;
+          names.add(printTarget(left, ctx));
         } catch {
           return;
         }
       }
       if (part.type === 'UpdateExpression') {
         try {
-          names.add(printTarget(asNode(part.argument), ctx));
+          const argument = asNode(part.argument);
+          if (argument?.type === 'Identifier' && !isDeclaredName(String(argument.name), ctx)) return;
+          names.add(printTarget(argument, ctx));
         } catch {
           return;
         }
@@ -885,4 +1066,137 @@ export function literalInit(node: AstNode | undefined, ctx: PrintCtx): string {
   } catch {
     return '0';
   }
+}
+
+export function safeImportedInit(init: string): string {
+  return isPureLiteralInit(init) ? init : '0';
+}
+
+function isPureLiteralInit(source: string): boolean {
+  let i = 0;
+  const skip = (): void => {
+    while (i < source.length && /\s/.test(source[i]!)) i += 1;
+  };
+  const parseString = (): boolean => {
+    const quote = source[i];
+    if (quote !== '"' && quote !== "'") return false;
+    i += 1;
+    while (i < source.length) {
+      if (source[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (source[i] === quote) {
+        i += 1;
+        return true;
+      }
+      i += 1;
+    }
+    return false;
+  };
+  const parseNumber = (): boolean => {
+    const start = i;
+    if (source[i] === '-') i += 1;
+    if (!/\d/.test(source[i] ?? '')) {
+      i = start;
+      return false;
+    }
+    while (/\d/.test(source[i] ?? '')) i += 1;
+    if (source[i] === '.') {
+      i += 1;
+      if (!/\d/.test(source[i] ?? '')) return false;
+      while (/\d/.test(source[i] ?? '')) i += 1;
+    }
+    return true;
+  };
+  const parseIdent = (): boolean => {
+    const match = source.slice(i).match(/^[A-Za-z_$][\w$]*/);
+    if (!match) return false;
+    i += match[0].length;
+    return true;
+  };
+  const parseValue = (): boolean => {
+    skip();
+    if (source[i] === '"' || source[i] === "'") return parseString();
+    if (source[i] === '-' || /\d/.test(source[i] ?? '')) return parseNumber();
+    if (source.startsWith('true', i) && !/[\w$]/.test(source[i + 4] ?? '')) {
+      i += 4;
+      return true;
+    }
+    if (source.startsWith('false', i) && !/[\w$]/.test(source[i + 5] ?? '')) {
+      i += 5;
+      return true;
+    }
+    if (source.startsWith('null', i) && !/[\w$]/.test(source[i + 4] ?? '')) {
+      i += 4;
+      return true;
+    }
+    if (source.startsWith('undefined', i) && !/[\w$]/.test(source[i + 9] ?? '')) {
+      i += 9;
+      return true;
+    }
+    if (source[i] === '[') {
+      i += 1;
+      skip();
+      if (source[i] === ']') {
+        i += 1;
+        return true;
+      }
+      while (true) {
+        if (!parseValue()) return false;
+        skip();
+        if (source[i] === ',') {
+          i += 1;
+          skip();
+          if (source[i] === ']') {
+            i += 1;
+            return true;
+          }
+          continue;
+        }
+        if (source[i] === ']') {
+          i += 1;
+          return true;
+        }
+        return false;
+      }
+    }
+    if (source[i] === '{') {
+      i += 1;
+      skip();
+      if (source[i] === '}') {
+        i += 1;
+        return true;
+      }
+      while (true) {
+        skip();
+        if (source[i] === '"' || source[i] === "'") {
+          if (!parseString()) return false;
+        } else if (!parseIdent()) return false;
+        skip();
+        if (source[i] !== ':') return false;
+        i += 1;
+        if (!parseValue()) return false;
+        skip();
+        if (source[i] === ',') {
+          i += 1;
+          skip();
+          if (source[i] === '}') {
+            i += 1;
+            return true;
+          }
+          continue;
+        }
+        if (source[i] === '}') {
+          i += 1;
+          return true;
+        }
+        return false;
+      }
+    }
+    return false;
+  };
+  if (!parseValue()) return false;
+  skip();
+  return i === source.length;
 }
