@@ -1084,6 +1084,7 @@ export const config = writable({ ok: true });
   import { onMount } from 'svelte';
   import { SvelteSet, SvelteMap } from 'svelte/reactivity';
   let n = $state(0);
+  let el;
   const seen = new SvelteSet();
   const bag = new Set(0);
   const slots = new Map(false);
@@ -1095,6 +1096,8 @@ export const config = writable({ ok: true });
         bag.add('y');
         slots.set('z', 1);
         reactive.set('w', 2);
+        el.classList.add('active');
+        el.clear();
         n = n + 1;
       }
     }, 10);
@@ -1118,6 +1121,7 @@ export const config = writable({ ok: true });
     expect(source).toMatch(/reactive\.set\s*\(/);
     expect(source).not.toMatch(/new Set\(0\)/);
     expect(source).not.toMatch(/new Map\(false\)/);
+    expect(source).not.toMatch(/classList\.add|el\.clear/);
   });
 
   it('times out pathological tla-ts checks instead of hanging', async () => {

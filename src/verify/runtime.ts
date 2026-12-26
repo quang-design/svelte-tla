@@ -2264,7 +2264,7 @@ export async function confirmFindings(
         };
       }
       if (confirmFaultEpoch === epoch && confirmFault) {
-        if (result?.verdict !== 'CONFIRMED_BUG' && result?.verdict !== 'FALSE_POSITIVE_RULED_OUT') {
+        if (result?.verdict !== 'CONFIRMED_BUG') {
           result = {
             verdict: 'NEEDS_RUNTIME_CHECK',
             evidence: `runtime: confirmer hit uncaught exception for ${finding.file}: ${confirmFault}`

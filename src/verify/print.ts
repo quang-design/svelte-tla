@@ -888,9 +888,16 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         (method === 'forEach' || method === 'map' || method === 'filter' || method === 'reduce' || method === 'some' || method === 'every' || method === 'find') &&
         arrayReceiver;
       if (method && COLLECTION_MUTATORS.has(method)) {
-        const printed = printExpr(expr, ctx);
-        if (!printed || printed === '0' || printed === '1' || printed === 'undefined') return '';
-        return `${pad}${printed};`;
+        const receiverName = identName(receiver);
+        const collection = receiverName ? ctx.inits?.get(receiverName) : receiver?.type === 'NewExpression' ? printExpr(receiver, ctx) : undefined;
+        const isSet = collection?.startsWith('new Set(') ?? false;
+        const isMap = collection?.startsWith('new Map(') ?? false;
+        if ((isSet && method !== 'set') || (isMap && method !== 'add')) {
+          const printed = printExpr(expr, ctx);
+          if (!printed || printed === '0' || printed === '1' || printed === 'undefined') return '';
+          return `${pad}${printed};`;
+        }
+        return '';
       }
       if (!arrayCall) {
         const callee = asNode(expr.callee);
