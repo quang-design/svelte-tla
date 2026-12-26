@@ -108,6 +108,19 @@ function referencedNames(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>)
   return names;
 }
 
+function booleanGuardNames(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): Set<string> {
+  const names = new Set<string>();
+  const bodies = [slice.start.body, slice.cleanup.body, slice.resolve.body, ...slice.steps.map((step) => step.body)];
+  for (const lines of bodies) {
+    for (const line of lines) {
+      for (const match of line.matchAll(/(?:if\s*\(|&&|\|\||!)\s*([A-Za-z_$][\w$]*)\b/g)) {
+        if (match[1]) names.add(match[1]);
+      }
+    }
+  }
+  return names;
+}
+
 function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): string {
   const names = new Set(slice.cells.map((cell) => cell.name));
   const writes = snapshotWrites(slice.writes);
@@ -116,16 +129,20 @@ function emitLifecycle(slice: Extract<FlowSlice, { kind: 'lifecycle-async' }>): 
   const inflight = obs(slice.cells, 'inflight');
   const late = obs(slice.cells, 'late');
   const locals = new Set(slice.start.reinit.map((cell) => cell.name));
+  const guards = booleanGuardNames(slice);
   const referenced = referencedNames(slice);
-  const toggles = slice.cells
-    .filter(
-      (cell) =>
-        (cell.init === 'true' || cell.init === 'false') &&
-        !written.has(cell.name) &&
-        !locals.has(cell.name) &&
-        referenced.has(cell.name)
-    )
-    .slice(0, 3)
+  const toggleCells = slice.cells.filter(
+    (cell) =>
+      (cell.init === 'true' || cell.init === 'false') &&
+      !written.has(cell.name) &&
+      !locals.has(cell.name) &&
+      (guards.has(cell.name) || referenced.has(cell.name))
+  );
+  const orderedToggles = [
+    ...toggleCells.filter((cell) => guards.has(cell.name)),
+    ...toggleCells.filter((cell) => !guards.has(cell.name))
+  ].slice(0, 3);
+  const toggles = orderedToggles
     .map(
       (cell) =>
         `export const ${cell.name}On = () => {\n  ${cell.name} = true;\n};\n\nexport const ${cell.name}Off = () => {\n  ${cell.name} = false;\n};`

@@ -317,11 +317,17 @@ function emptyAsyncPass(error?: string): AsyncPass {
 type TimerControls = (() => void) & { flush: () => void; endDrain: () => void; discard: () => void };
 
 let rejectionSwallowDepth = 0;
+let confirmFault: string | undefined;
 const swallowUnhandledRejection = (): void => {};
-const swallowUncaughtException = (): void => {};
+const swallowUncaughtException = (error: unknown): void => {
+  const message = errorMessage(error);
+  if (/animation was canceled|AbortError|Invalid URL|NotSupportedError/i.test(message)) return;
+  confirmFault = message;
+};
 
 function pushRejectionSwallow(): void {
   if (rejectionSwallowDepth === 0) {
+    confirmFault = undefined;
     process.on('unhandledRejection', swallowUnhandledRejection);
     process.on('uncaughtException', swallowUncaughtException);
   }
@@ -2225,28 +2231,35 @@ export async function confirmFindings(
   const confirmed: HazardFinding[] = [];
   pushRejectionSwallow();
   try {
-  for (const finding of findings) {
-    const file = byFile.get(finding.file);
-    let result: Confirm | undefined;
-    try {
-      result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
-    } catch (error) {
-      result = {
-        verdict: 'NEEDS_RUNTIME_CHECK',
-        evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
-      };
+    for (const finding of findings) {
+      const file = byFile.get(finding.file);
+      let result: Confirm | undefined;
+      const faultBefore = confirmFault;
+      try {
+        result = await withConfirmTimeout(confirmOne(repo, file, finding), finding.file);
+      } catch (error) {
+        result = {
+          verdict: 'NEEDS_RUNTIME_CHECK',
+          evidence: `runtime: confirmer threw for ${finding.file}: ${errorMessage(error)}`
+        };
+      }
+      if (confirmFault && confirmFault !== faultBefore) {
+        result = {
+          verdict: 'NEEDS_RUNTIME_CHECK',
+          evidence: `runtime: confirmer hit uncaught exception for ${finding.file}: ${confirmFault}`
+        };
+      }
+      if (!result) {
+        confirmed.push(finding);
+        continue;
+      }
+      confirmed.push({
+        ...finding,
+        verdict: result.verdict,
+        evidence: finding.evidence ? `${finding.evidence} | ${result.evidence}` : result.evidence
+      });
     }
-    if (!result) {
-      confirmed.push(finding);
-      continue;
-    }
-    confirmed.push({
-      ...finding,
-      verdict: result.verdict,
-      evidence: finding.evidence ? `${finding.evidence} | ${result.evidence}` : result.evidence
-    });
-  }
-  return confirmed;
+    return confirmed;
   } finally {
     popRejectionSwallow();
   }

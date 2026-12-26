@@ -1003,6 +1003,39 @@ export const config = writable({ ok: true });
     expect(ons.length).toBeLessThanOrEqual(3);
   });
 
+  it('prefers if/&&/||/! guard booleans when capping toggles', () => {
+    const source = emitTlaTs({
+      kind: 'lifecycle-async',
+      id: 'toggle-guard',
+      component: 'ToggleGuard',
+      file: 'ToggleGuard.svelte',
+      line: 1,
+      site: 'onmount',
+      bounds: { maxGen: 2, maxInflight: 2, maxNav: 2 },
+      cells: [
+        { name: 'incidentalA', init: 'false' },
+        { name: 'incidentalB', init: 'false' },
+        { name: 'incidentalC', init: 'false' },
+        { name: 'gate', init: 'false' },
+        { name: 'n', init: '0' }
+      ],
+      start: {
+        name: 'onMount',
+        body: ['row = { incidentalA: true, incidentalB: false, incidentalC: true };', 'if (gate) {', 'n = n + 1;', '}'],
+        reinit: [],
+        cancelInflight: false
+      },
+      cleanup: { name: 'onMountCleanup', body: [], reinit: [], cancelInflight: true },
+      resolve: { name: 'onMountThen', body: [], reinit: [], cancelInflight: false },
+      writes: ['n'],
+      steps: []
+    });
+    const ons = [...source.matchAll(/export const (\w+)On =/g)].map((match) => match[1]);
+    expect(ons[0]).toBe('gate');
+    expect(ons).toContain('gate');
+    expect(ons.length).toBeLessThanOrEqual(3);
+  });
+
   it('keeps Set/Map constructors and object spreads so .has guards stay bounded', async () => {
     const root = fixture({
       'src/Dock.svelte': `<script>
@@ -1047,7 +1080,6 @@ export const config = writable({ ok: true });
 
   it('times out pathological tla-ts checks instead of hanging', async () => {
     const previous = process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
-    process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = '1500';
     try {
       const bits = Array.from({ length: 16 }, (_, i) => `let b${i} = false;`).join('\n');
       const toggles = Array.from({ length: 16 }, (_, i) => {
@@ -1081,6 +1113,7 @@ export const onMountThen = () => { if (inflight <= 0) return; inflight = infligh
 export const noLateAfterDestroy = () => late === 0;`,
         'warmup.tla.ts'
       );
+      process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = '1500';
       const started = Date.now();
       const check = await runTlaTs(source, 'pathological.tla.ts');
       expect(Date.now() - started).toBeLessThan(10_000);

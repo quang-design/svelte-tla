@@ -1137,10 +1137,11 @@ export default z;
     if (cached) return cached;
     const source = readFileSync(absPath, 'utf8');
     const outName = `${generate}-${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
-    emitted.set(cacheKey, pathToFileURL(join(dir, outName)).href);
+    const href = pathToFileURL(join(dir, outName)).href;
     if (absPath.endsWith('.json')) {
       writeFileSync(join(dir, outName), `export default ${source};\n`);
-      return pathToFileURL(join(dir, outName)).href;
+      emitted.set(cacheKey, href);
+      return href;
     }
     let js = source;
     if (absPath.endsWith('.svelte')) {
@@ -1157,7 +1158,8 @@ export default z;
     }
     const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
     writeFileSync(join(dir, outName), rewritten);
-    return pathToFileURL(join(dir, outName)).href;
+    emitted.set(cacheKey, href);
+    return href;
   }
 
   const compiler = { dir, emit, rewrite };
