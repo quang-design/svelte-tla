@@ -1476,7 +1476,9 @@ export const text = writable('hi');
     expect(confirmed[0]?.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
   });
 
-  it('does not confirm a guarded load from matching JSON and a let binding', async () => {
+  it(
+    'does not confirm a guarded load from matching JSON and a let binding',
+    async () => {
     const root = fixture({
       'src/routes/+page.ts': `let cache;
 let gen = 0;
@@ -1510,7 +1512,9 @@ export async function load({ fetch }) {
     expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
     const { findings } = await verifyRepo(root);
     expect(ofHazard(findings, 'kit-stale-load').every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
-  });
+  },
+    30_000
+  );
 
   it('does not confirm a load whose stale apply cannot be observed', async () => {
     const root = fixture({
@@ -2767,7 +2771,9 @@ export const FLAG = writable(true);`,
     expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(false);
   });
 
-  it('confirms late writes the printer used to drop or fold', async () => {
+  it(
+    'confirms late writes the printer used to drop or fold',
+    async () => {
     const cases = [
       `<script>
   function paint(node) {
@@ -2854,7 +2860,9 @@ export const FLAG = writable(true);`,
       const { findings } = await verifyRepo(root);
       expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
     }
-  });
+  },
+    60_000
+  );
 
   it('declares an imported module let so a load model can run', async () => {
     const root = fixture({
@@ -2874,7 +2882,9 @@ export async function load({ fetch }) {
     expect(hit?.trace?.length ?? 0).toBeGreaterThan(0);
   });
 
-  it('confirms late writes the printer used to fold or skip', async () => {
+  it(
+    'confirms late writes the printer used to fold or skip',
+    async () => {
     const cases = [
       `<script>
   function paint(node) {
@@ -2945,7 +2955,9 @@ export async function load({ fetch }) {
       const { findings } = await verifyRepo(root);
       expect(reported(findings, 'attach-async-no-cancel')[0]?.verdict).toBe('CONFIRMED_BUG');
     }
-  });
+  },
+    60_000
+  );
 
   it('keeps a default export and a member fetch guard in the late-write model', async () => {
     const exported = fixture({

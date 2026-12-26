@@ -14,3 +14,4 @@ function build(entry, outfile) {
 
 build('src/cli.ts', 'dist/cli.js');
 build('src/index.ts', 'dist/index.js');
+build('src/verify/tla-worker.ts', 'dist/tla-worker.js');

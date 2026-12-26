@@ -240,8 +240,13 @@ function liftProjectRoot(checkout: string): string {
   }
 }
 
+const compilerCache = new Map<string, CompileRepo>();
+
 export function createCompiler(checkout: string, options: CompilerOptions = {}): CompileRepo {
   checkout = liftProjectRoot(checkout);
+  const cacheKey = `${checkout}\0${options.reactivityProbeHref ?? ''}\0${options.svelteClientHref ?? ''}`;
+  const cached = compilerCache.get(cacheKey);
+  if (cached) return cached;
   const dir = join(
     tmpdir(),
     'svelte-tla-eval',
@@ -1132,30 +1137,38 @@ export default z;
     if (cached) return cached;
     const source = readFileSync(absPath, 'utf8');
     const outName = `${generate}-${hash(absPath)}-${relative(checkout, absPath).replace(/[^a-zA-Z0-9._-]+/g, '_')}.js`;
-    emitted.set(cacheKey, pathToFileURL(join(dir, outName)).href);
-    if (absPath.endsWith('.json')) {
-      writeFileSync(join(dir, outName), `export default ${source};\n`);
-      return pathToFileURL(join(dir, outName)).href;
+    const href = pathToFileURL(join(dir, outName)).href;
+    emitted.set(cacheKey, href);
+    try {
+      if (absPath.endsWith('.json')) {
+        writeFileSync(join(dir, outName), `export default ${source};\n`);
+        return href;
+      }
+      let js = source;
+      if (absPath.endsWith('.svelte')) {
+        js = compile(source, { generate, filename: absPath, dev: false }).js.code;
+      } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
+        const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
+        js = compileModule(stripped, {
+          filename: absPath.replace(/\.ts$/, '.js'),
+          generate,
+          dev: false
+        }).js.code;
+      } else if (absPath.endsWith('.ts')) {
+        js = stripTs(source);
+      }
+      const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
+      writeFileSync(join(dir, outName), rewritten);
+      return href;
+    } catch (error) {
+      emitted.delete(cacheKey);
+      throw error;
     }
-    let js = source;
-    if (absPath.endsWith('.svelte')) {
-      js = compile(source, { generate, filename: absPath, dev: false }).js.code;
-    } else if (absPath.endsWith('.svelte.ts') || absPath.endsWith('.svelte.js')) {
-      const stripped = absPath.endsWith('.svelte.ts') ? stripTs(source) : source;
-      js = compileModule(stripped, {
-        filename: absPath.replace(/\.ts$/, '.js'),
-        generate,
-        dev: false
-      }).js.code;
-    } else if (absPath.endsWith('.ts')) {
-      js = stripTs(source);
-    }
-    const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
-    writeFileSync(join(dir, outName), rewritten);
-    return pathToFileURL(join(dir, outName)).href;
   }
 
-  return { dir, emit, rewrite };
+  const compiler = { dir, emit, rewrite };
+  compilerCache.set(cacheKey, compiler);
+  return compiler;
 }
 
 export function compiledHref(checkout: string, file: string): string {

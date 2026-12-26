@@ -971,4 +971,240 @@ export const config = writable({ ok: true });
     const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
     expect(check.status).not.toBe('error');
   });
+
+  it('emits toggles only for referenced booleans and caps them', () => {
+    const root = fixture({
+      'src/ToggleCap.svelte': `<script>
+  import { onMount } from 'svelte';
+  let a = $state(false);
+  let b = $state(false);
+  let c = $state(false);
+  let d = $state(false);
+  let unused = $state(false);
+  let n = $state(0);
+  onMount(() => {
+    if (a || b || c || d) {
+      const id = setInterval(() => {
+        n = n + 1;
+      }, 10);
+      return () => clearInterval(id);
+    }
+  });
+</script>
+<p>{n}{unused}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/unusedOn\s*=/);
+    const ons = [...source.matchAll(/export const (\w+)On =/g)].map((match) => match[1]);
+    expect(ons.length).toBeLessThanOrEqual(3);
+  });
+
+  it('prefers if/&&/||/! guard booleans when capping toggles', () => {
+    const source = emitTlaTs({
+      kind: 'lifecycle-async',
+      id: 'toggle-guard',
+      component: 'ToggleGuard',
+      file: 'ToggleGuard.svelte',
+      line: 1,
+      site: 'onmount',
+      bounds: { maxGen: 2, maxInflight: 2, maxNav: 2 },
+      cells: [
+        { name: 'incidentalA', init: 'false' },
+        { name: 'incidentalB', init: 'false' },
+        { name: 'incidentalC', init: 'false' },
+        { name: 'gate', init: 'false' },
+        { name: 'n', init: '0' }
+      ],
+      start: {
+        name: 'onMount',
+        body: ['row = { incidentalA: true, incidentalB: false, incidentalC: true };', 'if (gate) {', 'n = n + 1;', '}'],
+        reinit: [],
+        cancelInflight: false
+      },
+      cleanup: { name: 'onMountCleanup', body: [], reinit: [], cancelInflight: true },
+      resolve: { name: 'onMountThen', body: [], reinit: [], cancelInflight: false },
+      writes: ['n'],
+      steps: []
+    });
+    const ons = [...source.matchAll(/export const (\w+)On =/g)].map((match) => match[1]);
+    expect(ons[0]).toBe('gate');
+    expect(ons).toContain('gate');
+    expect(ons.length).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps Set/Map constructors and object spreads so .has guards stay bounded', async () => {
+    const root = fixture({
+      'src/Dock.svelte': `<script>
+  import { onMount } from 'svelte';
+  let tabs = $state([]);
+  const dismissed = new Set();
+  function updateProcesses(processes) {
+    const live = new Map(processes.map((process) => [process.id, process]));
+    tabs = tabs.map((tab) => ({ ...tab, ...live.get(tab.id), available: live.has(tab.id) }));
+    const known = new Set(tabs.map((tab) => tab.id));
+    for (const process of processes) {
+      if (!known.has(process.id) && !dismissed.has(process.id)) {
+        tabs = [...tabs, { ...process, offset: 0, loaded: false, available: true, finished: false }];
+      }
+    }
+  }
+  onMount(() => {
+    const id = setInterval(() => {
+      updateProcesses([{ id: 'a' }, { id: 'b' }]);
+    }, 10);
+    return () => clearInterval(id);
+  });
+</script>
+<p>{tabs.length}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(slice!.cells.find((cell) => cell.name === 'dismissed')?.init).toMatch(/new Set\(/);
+    const source = emitTlaTs(slice!);
+    expect(source).toMatch(/new Set\(/);
+    expect(source).toMatch(/new Map\(/);
+    expect(source).toMatch(/\.has\s*\(/);
+    expect(source).toMatch(/\.\.\.process/);
+    expect(source).not.toMatch(/if\s*\(\(!0\s*&&\s*!0\)\)/);
+    const started = Date.now();
+    const check = await runTlaTs(source, 'set-guard.tla.ts');
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(check.status).not.toBe('error');
+  }, 30_000);
+
+  it('emits safe Set/Map ctors, Svelte collections, and collection mutations', () => {
+    const root = fixture({
+      'src/Collections.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { SvelteSet, SvelteMap } from 'svelte/reactivity';
+  let n = $state(0);
+  let el;
+  const seen = new SvelteSet();
+  const bag = new Set(0);
+  const slots = new Map(false);
+  const reactive = new SvelteMap();
+  onMount(() => {
+    const id = setInterval(() => {
+      if (!seen.has('x')) {
+        seen.add('x');
+        bag.add('y');
+        slots.set('z', 1);
+        reactive.set('w', 2);
+        el.classList.add('active');
+        el.clear();
+        n = n + 1;
+      }
+    }, 10);
+    return () => clearInterval(id);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async');
+    expect(slice).toBeDefined();
+    expect(slice!.cells.find((cell) => cell.name === 'seen')?.init).toBe('new Set()');
+    expect(slice!.cells.find((cell) => cell.name === 'bag')?.init).toBe('new Set()');
+    expect(slice!.cells.find((cell) => cell.name === 'slots')?.init).toBe('new Map()');
+    expect(slice!.cells.find((cell) => cell.name === 'reactive')?.init).toBe('new Map()');
+    const source = emitTlaTs(slice!);
+    expect(source).toMatch(/seen\.add\s*\(/);
+    expect(source).toMatch(/bag\.add\s*\(/);
+    expect(source).toMatch(/slots\.set\s*\(/);
+    expect(source).toMatch(/reactive\.set\s*\(/);
+    expect(source).not.toMatch(/new Set\(0\)/);
+    expect(source).not.toMatch(/new Map\(false\)/);
+    expect(source).not.toMatch(/classList\.add|el\.clear/);
+  });
+
+  it('times out pathological tla-ts checks instead of hanging', async () => {
+    const previous = process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
+    try {
+      const bits = Array.from({ length: 16 }, (_, i) => `let b${i} = false;`).join('\n');
+      const toggles = Array.from({ length: 16 }, (_, i) => {
+        return `export const b${i}On = () => {\n  b${i} = true;\n};\n\nexport const b${i}Off = () => {\n  b${i} = false;\n};`;
+      }).join('\n\n');
+      const source = `${bits}
+let attached = true;
+let inflight = 0;
+let late = 0;
+export const onMount = () => {
+  if (!attached) return;
+  if (inflight >= 2) return;
+  inflight = inflight + 1;
+};
+export const onMountCleanup = () => {
+  if (!attached) return;
+  attached = false;
+};
+export const onMountThen = () => {
+  if (inflight <= 0) return;
+  inflight = inflight - 1;
+};
+${toggles}
+export const noLateAfterDestroy = () => late === 0;
+`;
+      await runTlaTs(
+        `let attached = true; let inflight = 0; let late = 0;
+export const onMount = () => { if (!attached) return; if (inflight >= 2) return; inflight = inflight + 1; };
+export const onMountCleanup = () => { if (!attached) return; attached = false; };
+export const onMountThen = () => { if (inflight <= 0) return; inflight = inflight - 1; };
+export const noLateAfterDestroy = () => late === 0;`,
+        'warmup.tla.ts'
+      );
+      process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = '1500';
+      const started = Date.now();
+      const check = await runTlaTs(source, 'pathological.tla.ts');
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(check.status).toBe('error');
+      expect(check.message).toBe('tla-ts timeout');
+    } finally {
+      if (previous === undefined) delete process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
+      else process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = previous;
+    }
+  }, 60_000);
+
+  it('confirms nested $lib timer leaks that previously failed to mount', async () => {
+    const root = fixture({
+      'svelte.config.js': 'export default {};\n',
+      'src/lib/constants.ts': `export const WEBP_BASE64 = 'abc';\n`,
+      'src/lib/components/common/Slide.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { WEBP_BASE64 } from '$lib/constants';
+  export let duration = 5000;
+  let imageUrl = '';
+  onMount(() => {
+    imageUrl = WEBP_BASE64;
+    setInterval(() => {
+      imageUrl = WEBP_BASE64;
+    }, duration);
+  });
+</script>
+<img src={imageUrl} alt="" />`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Slide.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmFindings(root, files, [
+      {
+        file: file!.file,
+        line: 6,
+        hazard: 'onmount-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'onmount starts async work that can finish after teardown (noLateAfterDestroy)'
+      }
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(result[0]?.evidence ?? '').toMatch(/callbacksAfterUnmount|continued after unmount/i);
+    expect(result[0]?.evidence ?? '').not.toMatch(/missing \$lib|could not mount/i);
+  });
 });

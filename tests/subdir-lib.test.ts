@@ -86,6 +86,37 @@ export const user = writable({ role: 'user' });
     expect(model.flows.some((flow) => flow.kind === 'lifecycle-async')).toBe(true);
   });
 
+  it('does not cache a failed emit so a fixed file can compile', () => {
+    const root = fixture({
+      'src/Broken.svelte': `<script>
+  let x = $state(
+</script>
+<p>{x}</p>`
+    });
+    const abs = join(root, 'src/Broken.svelte');
+    const compiler = createCompiler(root);
+    expect(() => compiler.emit(abs)).toThrow();
+    writeFileSync(
+      abs,
+      `<script>
+  let x = $state(0);
+</script>
+<p>{x}</p>`
+    );
+    const href = compiler.emit(abs);
+    expect(href).toMatch(/\.js$/);
+  });
+
+  it('breaks circular imports without overflowing the stack', () => {
+    const root = fixture({
+      'src/a.ts': `import { b } from './b.ts';\nexport const a = () => b;\n`,
+      'src/b.ts': `import { a } from './a.ts';\nexport const b = () => a;\n`
+    });
+    const compiler = createCompiler(root);
+    const href = compiler.emit(join(root, 'src/a.ts'));
+    expect(href).toMatch(/\.js$/);
+  });
+
   it('verifies a nested --repo subdir that imports $lib', async () => {
     const root = fixture({
       'svelte.config.js': 'export default {};\n',
