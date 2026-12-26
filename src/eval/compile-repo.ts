@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'acorn';
 import { compile, compileModule } from 'svelte/compiler';
@@ -222,7 +222,26 @@ export type CompilerOptions = {
   svelteClientHref?: string;
 };
 
+function liftProjectRoot(checkout: string): string {
+  let current = resolve(checkout);
+  const original = current;
+  while (true) {
+    if (
+      isFile(join(current, 'svelte.config.js')) ||
+      isFile(join(current, 'svelte.config.ts')) ||
+      isFile(join(current, 'svelte.config.mjs')) ||
+      (isFile(join(current, 'package.json')) && isDirectory(join(current, 'src/lib')))
+    ) {
+      return current;
+    }
+    const parent = dirname(current);
+    if (parent === current) return original;
+    current = parent;
+  }
+}
+
 export function createCompiler(checkout: string, options: CompilerOptions = {}): CompileRepo {
+  checkout = liftProjectRoot(checkout);
   const dir = join(
     tmpdir(),
     'svelte-tla-eval',

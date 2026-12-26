@@ -248,7 +248,12 @@ function isExternalSource(source: string): boolean {
   return !source.startsWith('.') && !source.startsWith('/') && !source.startsWith('$');
 }
 
+const parseLooseCache = new Map<string, ParsedFile | null>();
+
 function parseLoose(abs: string, source: string, root: string): ParsedFile | undefined {
+  const cached = parseLooseCache.get(abs);
+  if (cached !== undefined) return cached ?? undefined;
+  let parsed: ParsedFile | undefined;
   try {
     if (abs.endsWith('.svelte')) {
       const ast = parse(source, { modern: true, filename: abs }) as {
@@ -269,25 +274,28 @@ function parseLoose(abs: string, source: string, root: string): ParsedFile | und
       };
       const fragment = asNode(ast.fragment);
       if (fragment) file.template = fragment;
-      return file;
+      parsed = file;
+    } else {
+      const ts = abs.endsWith('.ts') || abs.endsWith('.svelte.ts');
+      const open = ts ? '<script module lang="ts">' : '<script module>';
+      const wrapped = `${open}\n${source}\n</script>`;
+      const ast = parse(wrapped, { modern: true, filename: abs }) as { module?: { content?: unknown } | null };
+      const programs: AstNode[] = [];
+      if (asNode(ast.module?.content)) programs.push(asNode(ast.module?.content)!);
+      parsed = {
+        file: relative(root, abs) || abs,
+        abs,
+        source,
+        lineOffset: 1,
+        astOffset: open.length + 1,
+        programs
+      };
     }
-    const ts = abs.endsWith('.ts') || abs.endsWith('.svelte.ts');
-    const open = ts ? '<script module lang="ts">' : '<script module>';
-    const wrapped = `${open}\n${source}\n</script>`;
-    const ast = parse(wrapped, { modern: true, filename: abs }) as { module?: { content?: unknown } | null };
-    const programs: AstNode[] = [];
-    if (asNode(ast.module?.content)) programs.push(asNode(ast.module?.content)!);
-    return {
-      file: relative(root, abs) || abs,
-      abs,
-      source,
-      lineOffset: 1,
-      astOffset: open.length + 1,
-      programs
-    };
   } catch {
-    return undefined;
+    parsed = undefined;
   }
+  parseLooseCache.set(abs, parsed ?? null);
+  return parsed;
 }
 
 function resolveLocalFile(fromAbs: string, spec: string, files: ParsedFile[]): ParsedFile | undefined {
@@ -333,7 +341,22 @@ function repoRoot(fromAbs: string, files: ParsedFile[]): string {
   return dirname(fromAbs);
 }
 
+const resolveImportCache = new WeakMap<ParsedFile[], Map<string, ParsedFile | null>>();
+
 function resolveImportFile(fromAbs: string, spec: string, files: ParsedFile[]): ParsedFile | undefined {
+  let cache = resolveImportCache.get(files);
+  if (!cache) {
+    cache = new Map();
+    resolveImportCache.set(files, cache);
+  }
+  const key = `${fromAbs}\0${spec}`;
+  if (cache.has(key)) return cache.get(key) ?? undefined;
+  const resolved = resolveImportFileUncached(fromAbs, spec, files);
+  cache.set(key, resolved ?? null);
+  return resolved;
+}
+
+function resolveImportFileUncached(fromAbs: string, spec: string, files: ParsedFile[]): ParsedFile | undefined {
   const local = resolveLocalFile(fromAbs, spec, files);
   if (local) return local;
   const rel = libRelPath(spec);
@@ -2003,6 +2026,7 @@ function childCallsProp(child: ParsedFile, prop: string): { async: boolean; line
 }
 
 export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BOUNDS): AppModel {
+  parseLooseCache.clear();
   const components: ComponentIr[] = [];
   const cells: CellIr[] = [];
   const flows: Flow[] = [];
