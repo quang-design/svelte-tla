@@ -10,8 +10,13 @@ export type TlaTsResult = {
   message?: string;
 };
 
-const TLA_TIMEOUT_COLD_MS = 45_000;
-const TLA_TIMEOUT_WARM_MS = 15_000;
+function tlaTimeoutColdMs(): number {
+  return Number(process.env.SVELTE_TLA_TLA_TIMEOUT_COLD_MS) || 45_000;
+}
+
+function tlaTimeoutWarmMs(): number {
+  return Number(process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS) || 15_000;
+}
 
 function asTraceValue(value: unknown): TraceValue {
   if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
@@ -120,7 +125,7 @@ export async function runTlaTs(source: string, fileName = 'slice.tla.ts'): Promi
       let settled = false;
       let timedOut = false;
       const worker = getWorker();
-      const timeoutMs = workerWarmed ? TLA_TIMEOUT_WARM_MS : TLA_TIMEOUT_COLD_MS;
+      const timeoutMs = workerWarmed ? tlaTimeoutWarmMs() : tlaTimeoutColdMs();
       const finish = (value: TlaTsResult) => {
         if (settled) return;
         settled = true;

@@ -1004,11 +1004,14 @@ export const config = writable({ ok: true });
   });
 
   it('times out pathological tla-ts checks instead of hanging', async () => {
-    const bits = Array.from({ length: 14 }, (_, i) => `let b${i} = false;`).join('\n');
-    const toggles = Array.from({ length: 14 }, (_, i) => {
-      return `export const b${i}On = () => {\n  b${i} = true;\n};\n\nexport const b${i}Off = () => {\n  b${i} = false;\n};`;
-    }).join('\n\n');
-    const source = `${bits}
+    const previous = process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
+    process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = '1500';
+    try {
+      const bits = Array.from({ length: 16 }, (_, i) => `let b${i} = false;`).join('\n');
+      const toggles = Array.from({ length: 16 }, (_, i) => {
+        return `export const b${i}On = () => {\n  b${i} = true;\n};\n\nexport const b${i}Off = () => {\n  b${i} = false;\n};`;
+      }).join('\n\n');
+      const source = `${bits}
 let attached = true;
 let inflight = 0;
 let late = 0;
@@ -1028,20 +1031,24 @@ export const onMountThen = () => {
 ${toggles}
 export const noLateAfterDestroy = () => late === 0;
 `;
-    await runTlaTs(
-      `let attached = true; let inflight = 0; let late = 0;
+      await runTlaTs(
+        `let attached = true; let inflight = 0; let late = 0;
 export const onMount = () => { if (!attached) return; if (inflight >= 2) return; inflight = inflight + 1; };
 export const onMountCleanup = () => { if (!attached) return; attached = false; };
 export const onMountThen = () => { if (inflight <= 0) return; inflight = inflight - 1; };
 export const noLateAfterDestroy = () => late === 0;`,
-      'warmup.tla.ts'
-    );
-    const started = Date.now();
-    const check = await runTlaTs(source, 'pathological.tla.ts');
-    expect(Date.now() - started).toBeLessThan(25_000);
-    expect(check.status).toBe('error');
-    expect(check.message).toBe('tla-ts timeout');
-  }, 90_000);
+        'warmup.tla.ts'
+      );
+      const started = Date.now();
+      const check = await runTlaTs(source, 'pathological.tla.ts');
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(check.status).toBe('error');
+      expect(check.message).toBe('tla-ts timeout');
+    } finally {
+      if (previous === undefined) delete process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS;
+      else process.env.SVELTE_TLA_TLA_TIMEOUT_WARM_MS = previous;
+    }
+  }, 60_000);
 
   it('confirms nested $lib timer leaks that previously failed to mount', async () => {
     const root = fixture({
