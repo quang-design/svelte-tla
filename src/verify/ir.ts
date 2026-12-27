@@ -485,8 +485,14 @@ function functionNamedInFile(file: ParsedFile, name: string): AstNode | undefine
   })?.fn;
 }
 
+const fileBindingsCache = new WeakMap<ParsedFile, ImportBinding[]>();
+
 function fileBindings(file: ParsedFile): ImportBinding[] {
-  return file.programs.flatMap((program) => importBindings(program));
+  const cached = fileBindingsCache.get(file);
+  if (cached) return cached;
+  const bindings = file.programs.flatMap((program) => importBindings(program));
+  fileBindingsCache.set(file, bindings);
+  return bindings;
 }
 
 function exportedFunction(file: ParsedFile, name: string): ResolvedCallable | undefined {
@@ -646,6 +652,8 @@ function factoryReturnFunction(factory: ResolvedCallable, prop?: string): Resolv
   return undefined;
 }
 
+const resolveCallableCache = new WeakMap<ParsedFile, WeakMap<AstNode, ResolvedCallable | null>>();
+
 function resolveCallable(
   file: ParsedFile,
   files: ParsedFile[],
@@ -653,6 +661,24 @@ function resolveCallable(
   expr: AstNode | undefined
 ): ResolvedCallable | undefined {
   if (!expr) return undefined;
+  let byExpr = resolveCallableCache.get(file);
+  if (!byExpr) {
+    byExpr = new WeakMap();
+    resolveCallableCache.set(file, byExpr);
+  }
+  const cached = byExpr.get(expr);
+  if (cached !== undefined) return cached ?? undefined;
+  const resolved = resolveCallableUncached(file, files, program, expr);
+  if (typeof expr.start === 'number' && expr.start !== 0) byExpr.set(expr, resolved ?? null);
+  return resolved;
+}
+
+function resolveCallableUncached(
+  file: ParsedFile,
+  files: ParsedFile[],
+  program: AstNode,
+  expr: AstNode
+): ResolvedCallable | undefined {
   if (FUNCTION_TYPES.has(expr.type) && expr.type !== 'FunctionDeclaration') {
     return { fn: expr, program, file };
   }
@@ -908,40 +934,67 @@ function cleanupFunctions(fn: AstNode, program: AstNode): AstNode[] {
   return cleanups;
 }
 
-function walkWithCallees(
-  fn: AstNode,
-  program: AstNode,
-  visit: (node: AstNode) => void,
-  seen = new Set<AstNode>(),
-  depth = 0
-): void {
-  if (seen.has(fn) || depth > 8) return;
-  seen.add(fn);
+let analysisOwner: ParsedFile | undefined;
+let thenCallbackCache = new Map<AstNode, AstNode[]>();
+let asyncWorkCache = new Map<AstNode, boolean>();
+let helperAsyncCache = new Map<AstNode, AstNode[]>();
+let calleeCache = new Map<AstNode, AstNode[]>();
+let timerCallbackCache = new Map<AstNode, AstNode[]>();
+let importCallbackCache = new Map<AstNode, AstNode[]>();
+const asyncWorkVisiting = new Set<AstNode>();
+const thenCallbackVisiting = new Set<AstNode>();
+const timerCallbackVisiting = new Set<AstNode>();
+const importCallbackVisiting = new Set<AstNode>();
+
+function syncAnalysisCache(): void {
+  if (analysisOwner === extractOwner) return;
+  analysisOwner = extractOwner;
+  thenCallbackCache = new Map();
+  asyncWorkCache = new Map();
+  helperAsyncCache = new Map();
+  calleeCache = new Map();
+  timerCallbackCache = new Map();
+  importCallbackCache = new Map();
+}
+
+function resolvedCallee(fn: AstNode, program: AstNode, expr: AstNode | undefined): AstNode | undefined {
+  return (
+    functionFromArg(program, expr) ??
+    functionFromArg(fn, expr) ??
+    (extractOwner ? resolveCallable(extractOwner, extractFiles, program, expr)?.fn : undefined)
+  );
+}
+
+function calleesOf(fn: AstNode, program: AstNode): AstNode[] {
+  syncAnalysisCache();
+  const cached = calleeCache.get(fn);
+  if (cached) return cached;
+  const found: AstNode[] = [];
+  const add = (node: AstNode | undefined) => {
+    if (node && !found.includes(node)) found.push(node);
+  };
   walkAst(fn, (node) => {
-    visit(node);
-    if (node.type === 'NewExpression' || node.type === 'CallExpression') {
-      for (const item of Array.isArray(node.arguments) ? node.arguments : []) {
-        const arg = asNode(item);
-        if (!arg) continue;
-        if (FUNCTION_TYPES.has(arg.type)) walkWithCallees(arg, program, visit, seen, depth + 1);
-        else {
-          const resolved = functionFromArg(program, arg) ?? functionFromArg(fn, arg);
-          if (resolved) walkWithCallees(resolved, program, visit, seen, depth + 1);
-        }
-      }
-      const callee = asNode(node.callee);
-      const local =
-        functionFromArg(program, callee) ??
-        functionFromArg(fn, callee) ??
-        (extractOwner ? resolveCallable(extractOwner, extractFiles, program, callee)?.fn : undefined);
-      if (local) walkWithCallees(local, program, visit, seen, depth + 1);
+    if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
+    for (const item of Array.isArray(node.arguments) ? node.arguments : []) {
+      const arg = asNode(item);
+      if (!arg) continue;
+      if (FUNCTION_TYPES.has(arg.type)) add(arg);
+      else add(resolvedCallee(fn, program, arg));
     }
+    add(resolvedCallee(fn, program, asNode(node.callee)));
   });
+  calleeCache.set(fn, found);
+  return found;
 }
 
 function thenCallbacks(fn: AstNode, program: AstNode): AstNode[] {
+  syncAnalysisCache();
+  const cached = thenCallbackCache.get(fn);
+  if (cached) return cached;
+  if (thenCallbackVisiting.has(fn)) return [];
+  thenCallbackVisiting.add(fn);
   const found: AstNode[] = [];
-  walkWithCallees(fn, program, (node) => {
+  walkAst(fn, (node) => {
     if (node.type !== 'CallExpression') return;
     const callee = asNode(node.callee);
     const method = callee?.type === 'MemberExpression' ? identName(asNode(callee.property)) : calleeName(callee);
@@ -950,7 +1003,15 @@ function thenCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
   });
-  return found.sort((left, right) => Number(left.start ?? 0) - Number(right.start ?? 0));
+  for (const callee of calleesOf(fn, program)) {
+    for (const item of thenCallbacks(callee, program)) {
+      if (!found.includes(item)) found.push(item);
+    }
+  }
+  thenCallbackVisiting.delete(fn);
+  const sorted = found.sort((left, right) => Number(left.start ?? 0) - Number(right.start ?? 0));
+  thenCallbackCache.set(fn, sorted);
+  return sorted;
 }
 
 function thenMethod(node: AstNode, program: AstNode, fn: AstNode): string | undefined {
@@ -971,19 +1032,24 @@ function thenMethod(node: AstNode, program: AstNode, fn: AstNode): string | unde
 }
 
 function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
+  syncAnalysisCache();
+  const cached = timerCallbackCache.get(fn);
+  if (cached) return cached;
+  if (timerCallbackVisiting.has(fn)) return [];
+  timerCallbackVisiting.add(fn);
   const found: AstNode[] = [];
-  walkWithCallees(fn, program, (node) => {
-    if (node.type !== 'CallExpression') return;
-    const name = calleeName(asNode(node.callee));
-    if (!name || !TIMER_START.has(name)) return;
-    const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
-    if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
-    else if (arg) {
-      const resolved = functionFromArg(program, arg);
-      if (resolved) found.push(resolved);
-    }
-  });
   walkAst(fn, (node) => {
+    if (node.type === 'CallExpression') {
+      const name = calleeName(asNode(node.callee));
+      if (!name || !TIMER_START.has(name)) return;
+      const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
+      if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
+      else if (arg) {
+        const resolved = functionFromArg(program, arg);
+        if (resolved) found.push(resolved);
+      }
+      return;
+    }
     if (node.type !== 'AssignmentExpression') return;
     const left = asNode(node.left);
     if (left?.type !== 'MemberExpression' || left.computed) return;
@@ -996,12 +1062,26 @@ function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
       if (resolved) found.push(resolved);
     }
   });
+  for (const callee of calleesOf(fn, program)) {
+    for (const item of timerCallbacks(callee, program)) {
+      if (!found.includes(item)) found.push(item);
+    }
+  }
+  timerCallbackVisiting.delete(fn);
+  timerCallbackCache.set(fn, found);
   return found;
 }
 
 function importCallbacks(fn: AstNode, program: AstNode): AstNode[] {
+  syncAnalysisCache();
+  const cached = importCallbackCache.get(fn);
+  if (cached) return cached;
+  if (importCallbackVisiting.has(fn)) return [];
+  importCallbackVisiting.add(fn);
   const found: AstNode[] = [];
-  walkWithCallees(fn, program, (node) => {
+  let sawImport = false;
+  walkAst(fn, (node) => {
+    if (node.type === 'ImportExpression') sawImport = true;
     if (node.type !== 'CallExpression') return;
     const callee = asNode(node.callee);
     if (callee?.type !== 'MemberExpression' || identName(asNode(callee.property)) !== 'then') return;
@@ -1010,17 +1090,38 @@ function importCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
   });
-  walkWithCallees(fn, program, (node) => {
-    if (node.type !== 'ImportExpression') return;
-    const parentThen = thenCallbacks(fn, program);
-    for (const cb of parentThen) found.push(cb);
-  });
+  for (const callee of calleesOf(fn, program)) {
+    for (const item of importCallbacks(callee, program)) {
+      if (!found.includes(item)) found.push(item);
+    }
+    if (!sawImport && importTreeHasImport(callee, program)) sawImport = true;
+  }
+  if (sawImport) {
+    for (const cb of thenCallbacks(fn, program)) found.push(cb);
+  }
+  importCallbackVisiting.delete(fn);
+  importCallbackCache.set(fn, found);
   return found;
 }
 
-function hasAsyncWork(fn: AstNode, program: AstNode): boolean {
+function importTreeHasImport(fn: AstNode, program: AstNode, seen = new Set<AstNode>()): boolean {
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  let found = false;
+  walkAst(fn, (node) => {
+    if (node.type === 'ImportExpression') found = true;
+  });
+  if (found) return true;
+  for (const callee of calleesOf(fn, program)) {
+    if (importTreeHasImport(callee, program, seen)) return true;
+  }
+  return false;
+}
+
+function localAsyncWork(fn: AstNode): boolean {
   let found = Boolean(fn.async);
-  walkWithCallees(fn, program, (node) => {
+  walkAst(fn, (node) => {
+    if (found) return;
     if (node.type === 'AwaitExpression' || node.type === 'ImportExpression') found = true;
     if (node.type === 'CallExpression') {
       const name = calleeName(asNode(node.callee));
@@ -1043,7 +1144,30 @@ function hasAsyncWork(fn: AstNode, program: AstNode): boolean {
   return found;
 }
 
+function hasAsyncWork(fn: AstNode, program: AstNode): boolean {
+  syncAnalysisCache();
+  const cached = asyncWorkCache.get(fn);
+  if (cached !== undefined) return cached;
+  if (asyncWorkVisiting.has(fn)) return false;
+  asyncWorkVisiting.add(fn);
+  let found = localAsyncWork(fn);
+  if (!found) {
+    for (const callee of calleesOf(fn, program)) {
+      if (hasAsyncWork(callee, program)) {
+        found = true;
+        break;
+      }
+    }
+  }
+  asyncWorkVisiting.delete(fn);
+  asyncWorkCache.set(fn, found);
+  return found;
+}
+
 function helperAsyncFns(fn: AstNode, program: AstNode): AstNode[] {
+  syncAnalysisCache();
+  const cached = helperAsyncCache.get(fn);
+  if (cached) return cached;
   const found: AstNode[] = [];
   walkAst(fn, (node) => {
     if (node.type !== 'CallExpression') return;
@@ -1054,6 +1178,7 @@ function helperAsyncFns(fn: AstNode, program: AstNode): AstNode[] {
       (extractOwner ? resolveCallable(extractOwner, extractFiles, program, callee)?.fn : undefined);
     if (local && hasAsyncWork(local, program)) found.push(local);
   });
+  helperAsyncCache.set(fn, found);
   return found;
 }
 
@@ -2079,7 +2204,7 @@ function importValues(file: ParsedFile, files: ParsedFile[], program: AstNode, c
       init = exportedInit(program, binding.imported);
       if (init) break;
     }
-    if (init) values.set(binding.local, safeImportedInit(literalInit(init, ctx)));
+    if (init && !FUNCTION_TYPES.has(init.type)) values.set(binding.local, safeImportedInit(literalInit(init, ctx)));
   }
   return values;
 }
@@ -2290,10 +2415,12 @@ function markFetchParams(fn: AstNode | undefined, ctx: PrintCtx, owner?: AstNode
   return ctx;
 }
 
-function fetchThen(owner: AstNode, scope: AstNode, callback: AstNode): boolean {
+function fetchThen(owner: AstNode, scope: AstNode, callback: AstNode, seen = new Set<AstNode>()): boolean {
+  if (seen.has(owner)) return false;
+  seen.add(owner);
   let found = false;
-  walkWithCallees(owner, scope, (node) => {
-    if (node.type !== 'CallExpression') return;
+  walkAst(owner, (node) => {
+    if (found || node.type !== 'CallExpression') return;
     const callee = asNode(node.callee);
     const isThen =
       (callee?.type === 'MemberExpression' && identName(asNode(callee.property)) === 'then') ||
@@ -2311,7 +2438,11 @@ function fetchThen(owner: AstNode, scope: AstNode, callback: AstNode): boolean {
       if (awaitedName === 'fetch' || awaitedName?.endsWith('.fetch')) found = true;
     }
   });
-  return found;
+  if (found) return true;
+  for (const callee of calleesOf(owner, scope)) {
+    if (fetchThen(callee, scope, callback, seen)) return true;
+  }
+  return false;
 }
 
 function abortName(cells: ModelCell[]): string {
@@ -2413,6 +2544,13 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
   parseLooseCache.clear();
   extractFiles = files;
   extractOwner = undefined;
+  analysisOwner = undefined;
+  thenCallbackCache = new Map();
+  asyncWorkCache = new Map();
+  helperAsyncCache = new Map();
+  calleeCache = new Map();
+  timerCallbackCache = new Map();
+  importCallbackCache = new Map();
   const components: ComponentIr[] = [];
   const cells: CellIr[] = [];
   const flows: Flow[] = [];
@@ -2621,7 +2759,6 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         extractOwner = previous;
       });
     }
-
     for (const scope of file.programs) {
       const imported = new Set<string>();
       const importedCells: ModelCell[] = [];

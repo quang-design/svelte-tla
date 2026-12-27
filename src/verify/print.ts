@@ -497,59 +497,7 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     if (nodeCell) return nodeCell;
     const object = asNode(target.object);
     const printedObject = printExpr(object, ctx);
-    const objectInit = ctx.inits?.get(printedObject);
-    if (
-      printedObject === 'undefined' ||
-      printedObject === 'null' ||
-      objectInit === 'undefined' ||
-      objectInit === 'null'
-    ) {
-      return 'undefined';
-    }
-    if (object?.type === 'ThisExpression') {
-      const propName = identName(asNode(target.property));
-      if (propName && ctx.thisFields?.has(propName)) return propName;
-      if (propName && ctx.hostCells) return hostCell(`self_${propName}`, ctx);
-      return '0';
-    }
-    if (
-      object &&
-      (object.type === 'CallExpression' || object.type === 'NewExpression') &&
-      isOpaqueCall(object, ctx)
-    ) {
-      const propName = identName(asNode(target.property));
-      if (propName && ctx.hostCells) return hostCell(propName, ctx);
-      return '0';
-    }
-    if (isHostNode(target) && object?.type !== 'CallExpression') {
-      const prop = identName(asNode(target.property));
-      if (prop && ctx.hostCells) return hostCell(prop, ctx);
-      return opaqueHost(target, ctx);
-    }
-    if (isImportNode(target, ctx)) {
-      const root = rootName(target)!;
-      const known = ctx.imports?.get(root);
-      if (known && known !== '0') return `${known}.${identName(asNode(target.property)) ?? 'value'}`;
-      return hostCell(`${root}_${identName(asNode(target.property)) ?? 'value'}`, ctx);
-    }
-    const prop = target.computed ? printExpr(asNode(target.property), ctx) : (identName(asNode(target.property)) ?? printExpr(asNode(target.property), ctx));
-    if (ctx.nodeParam && identName(object) === ctx.nodeParam && !target.computed) return String(prop);
-    if (ctx.abortFlag && !target.computed && prop === 'aborted') return ctx.abortFlag;
-    if (!target.computed && prop === 'ok' && ctx.fetchNames?.has(identName(object) ?? '')) {
-      const name = hostCell('response_ok', ctx);
-      if (ctx.hostCells) ctx.hostCells.set(name, 'true');
-      return name;
-    }
-    if (!target.computed && prop === 'status' && ctx.fetchNames?.has(identName(object) ?? '')) {
-      const name = hostCell('response_status', ctx);
-      if (ctx.hostCells) ctx.hostCells.set(name, '200');
-      return name;
-    }
-    const objectPrinted = printExpr(object, ctx);
-    const collapsed = collapseOpaqueMember(objectPrinted, target.computed ? undefined : identName(asNode(target.property)), ctx);
-    if (collapsed !== undefined) return collapsed;
-    if (target.computed) return `${objectPrinted}[${prop}]`;
-    return `${objectPrinted}.${prop}`;
+    return printMember(target, ctx, object, printedObject);
   }
   if (node.type === 'AwaitExpression') return awaitedValue(asNode(node.argument), ctx);
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
@@ -589,7 +537,15 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
       }
       return 'undefined';
     }
-    const printedCallee = printExpr(callee, ctx);
+    const memberCallee = callee?.type === 'MemberExpression' ? callee : undefined;
+    const memberObject = memberCallee ? asNode(memberCallee.object) : undefined;
+    const memberCell = memberCallee ? nodePathCell(memberCallee, ctx) : undefined;
+    const objectPrinted = memberObject ? printExpr(memberObject, ctx) : undefined;
+    const printedCallee = memberCell
+      ? memberCell
+      : memberCallee
+        ? printMember(memberCallee, ctx, memberObject, objectPrinted ?? 'undefined')
+        : printExpr(callee, ctx);
     if (printedCallee === '0' || printedCallee === 'undefined') return '0';
     if (/^host_[A-Za-z_$][\w$]*$/.test(printedCallee)) return opaqueHost(node, ctx);
     if (
@@ -599,8 +555,7 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     ) {
       return opaqueHost(node, ctx);
     }
-    if (callee?.type === 'MemberExpression') {
-      const objectPrinted = printExpr(asNode(callee.object), ctx);
+    if (memberCallee && objectPrinted !== undefined) {
       if (stubbedReceiver(objectPrinted, ctx)) return opaqueHost(node, ctx);
       const init = ctx.inits?.get(objectPrinted);
       const receiverIsStub = init === '0' || init === '1' || init === 'true' || init === 'false' || init === 'undefined';
@@ -683,6 +638,66 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     return 'self';
   }
   throw new Error(`unsupported expression ${node.type}`);
+}
+
+function printMember(
+  target: AstNode,
+  ctx: PrintCtx,
+  object: AstNode | undefined,
+  printedObject: string
+): string {
+  const objectInit = ctx.inits?.get(printedObject);
+  if (
+    printedObject === 'undefined' ||
+    printedObject === 'null' ||
+    objectInit === 'undefined' ||
+    objectInit === 'null'
+  ) {
+    return 'undefined';
+  }
+  if (object?.type === 'ThisExpression') {
+    const propName = identName(asNode(target.property));
+    if (propName && ctx.thisFields?.has(propName)) return propName;
+    if (propName && ctx.hostCells) return hostCell(`self_${propName}`, ctx);
+    return '0';
+  }
+  if (
+    object &&
+    (object.type === 'CallExpression' || object.type === 'NewExpression') &&
+    isOpaqueCall(object, ctx)
+  ) {
+    const propName = identName(asNode(target.property));
+    if (propName && ctx.hostCells) return hostCell(propName, ctx);
+    return '0';
+  }
+  if (isHostNode(target) && object?.type !== 'CallExpression') {
+    const prop = identName(asNode(target.property));
+    if (prop && ctx.hostCells) return hostCell(prop, ctx);
+    return opaqueHost(target, ctx);
+  }
+  if (isImportNode(target, ctx)) {
+    const root = rootName(target)!;
+    const known = ctx.imports?.get(root);
+    if (known && known !== '0') return `${known}.${identName(asNode(target.property)) ?? 'value'}`;
+    return hostCell(`${root}_${identName(asNode(target.property)) ?? 'value'}`, ctx);
+  }
+  const prop = target.computed ? printExpr(asNode(target.property), ctx) : (identName(asNode(target.property)) ?? printExpr(asNode(target.property), ctx));
+  if (ctx.nodeParam && identName(object) === ctx.nodeParam && !target.computed) return String(prop);
+  if (ctx.abortFlag && !target.computed && prop === 'aborted') return ctx.abortFlag;
+  if (!target.computed && prop === 'ok' && ctx.fetchNames?.has(identName(object) ?? '')) {
+    const name = hostCell('response_ok', ctx);
+    if (ctx.hostCells) ctx.hostCells.set(name, 'true');
+    return name;
+  }
+  if (!target.computed && prop === 'status' && ctx.fetchNames?.has(identName(object) ?? '')) {
+    const name = hostCell('response_status', ctx);
+    if (ctx.hostCells) ctx.hostCells.set(name, '200');
+    return name;
+  }
+  const collapsed = collapseOpaqueMember(printedObject, target.computed ? undefined : identName(asNode(target.property)), ctx);
+  if (collapsed !== undefined) return collapsed;
+  if (target.computed) return `${printedObject}[${prop}]`;
+  return `${printedObject}.${prop}`;
 }
 
 function printFunction(node: AstNode, ctx: PrintCtx): string {
