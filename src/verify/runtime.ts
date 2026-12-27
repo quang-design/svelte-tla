@@ -314,7 +314,12 @@ function emptyAsyncPass(error?: string): AsyncPass {
   };
 }
 
-type TimerControls = (() => void) & { flush: () => void; endDrain: () => void; discard: () => void };
+type TimerControls = (() => void) & {
+  flush: () => void;
+  endDrain: () => void;
+  discard: () => void;
+  beginTeardown: () => void;
+};
 
 let rejectionSwallowDepth = 0;
 let confirmEpoch = 0;
@@ -396,7 +401,8 @@ function installTimerProbe(counts: Record<string, number>): TimerControls {
         }
       },
       endDrain: () => {},
-      discard
+      discard,
+      beginTeardown: () => {}
     }
   );
 }
@@ -418,8 +424,9 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
   const ownedBeforeUnmount = new WeakSet<object>();
   const ownedTimerIds = new Set<ReturnType<typeof setTimeout> | number>();
   let drainingPreUnmountWork = false;
+  let tearingDown = false;
   const noteOwned = (id: ReturnType<typeof setTimeout> | number, token: object) => {
-    if (!unmounted.value || drainingPreUnmountWork) {
+    if ((!unmounted.value && !tearingDown) || drainingPreUnmountWork) {
       ownedBeforeUnmount.add(token);
       ownedTimerIds.add(id);
     }
@@ -519,6 +526,9 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
       },
       discard: () => {
         held.length = 0;
+      },
+      beginTeardown: () => {
+        tearingDown = true;
       }
     }
   );
@@ -629,9 +639,10 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     } else if (!wantsTimers) {
       restoreTimers.flush();
     }
-    unmounted.value = true;
+    restoreTimers.beginTeardown();
     unmount(instance as never);
     flushSync();
+    unmounted.value = true;
     const htmlBefore = pageMark(target);
     const detachedBefore = nodes.map((node) => node.textContent ?? '');
     if (!resolveBeforeUnmount) {
