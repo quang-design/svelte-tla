@@ -464,24 +464,11 @@ function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | 
   if (name) {
     const local = functionIndex(program).get(name);
     if (local) return local;
-    const nested = nestedFunction(program, name);
-    if (nested) return nested;
+  } else if (arg.type !== 'MemberExpression' && arg.type !== 'CallExpression') {
+    return undefined;
   }
   if (!extractOwner) return undefined;
   return resolveCallable(extractOwner, extractFiles, program, arg)?.fn;
-}
-
-function nestedFunction(program: AstNode, name: string): AstNode | undefined {
-  let found: AstNode | undefined;
-  walkAst(program, (node) => {
-    if (found) return;
-    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
-    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
-      const init = asNode(node.init);
-      if (init && FUNCTION_TYPES.has(init.type)) found = init;
-    }
-  });
-  return found;
 }
 
 function functionNamedInFile(file: ParsedFile, name: string): AstNode | undefined {
