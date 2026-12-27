@@ -733,7 +733,7 @@ export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
     if (nodeCell) return nodeCell;
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && prop) return prop;
     if (object?.type === 'ThisExpression' && prop && ctx.thisFields?.has(prop)) return prop;
-    if (prop) return printMember(node, ctx, object, printExpr(object, ctx));
+    if (prop) return `${printableMemberObject(printExpr(object, ctx))}.${prop}`;
     return printExpr(node, ctx);
   }
   throw new Error(`unsupported assignment target ${node.type}`);

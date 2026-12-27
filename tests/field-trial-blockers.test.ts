@@ -1386,6 +1386,55 @@ export const noLateAfterDestroy = () => late === 0;`,
     expect(result.evidence ?? '').not.toMatch(/hit async APIs/);
   });
 
+  it('keeps attach models checkable when a helper writes a host field on a local node', async () => {
+    const root = fixture({
+      'src/playback.ts': `export function createPlayback() {
+  let stageEl;
+  let timer;
+  function play() {
+    if (!stageEl) return;
+    stageEl.innerHTML = '';
+    timer = setTimeout(() => {
+      ticks = ticks + 1;
+    }, 5);
+  }
+  const attach = (el) => {
+    stageEl = el;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries[0] && entries[0].isIntersecting) play();
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      stageEl = undefined;
+    };
+  };
+  return { attach };
+}
+`,
+      'src/Card.svelte': `<script>
+  import { createPlayback } from './playback.ts';
+  let ticks = $state(0);
+  const playback = createPlayback();
+</script>
+<div {@attach playback.attach}></div>
+<p>{ticks}</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async' && item.file.endsWith('Card.svelte'));
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/\blet undefined\b/);
+    expect(source).not.toMatch(/^\s*undefined\s*=/m);
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+    const result = await verifyRepo(root);
+    const attach = result.findings.find((finding) => finding.hazard === 'attach-async-no-cancel');
+    expect(attach?.message ?? '').not.toMatch(/tla-ts check failed/);
+  }, 60_000);
+
   it('mounts a component that imports bits-ui LinkPreview', async () => {
     const root = fixture({
       'src/Preview.svelte': `<script>

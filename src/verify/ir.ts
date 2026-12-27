@@ -1190,6 +1190,25 @@ function helperAsyncFns(fn: AstNode, program: AstNode): AstNode[] {
   return found;
 }
 
+function calledFromOwnBody(fn: AstNode, helper: AstNode, program: AstNode): boolean {
+  let found = false;
+  const visit = (node: AstNode | undefined) => {
+    if (!node || found) return;
+    if (node !== fn && FUNCTION_TYPES.has(node.type)) return;
+    if (node.type === 'CallExpression') {
+      const callee = asNode(node.callee);
+      const local =
+        functionFromArg(program, callee) ??
+        functionFromArg(fn, callee) ??
+        (extractOwner ? resolveCallable(extractOwner, extractFiles, program, callee)?.fn : undefined);
+      if (local === helper) found = true;
+    }
+    for (const child of childNodes(node)) visit(child);
+  };
+  for (const stmt of bodyOf(fn)) visit(stmt);
+  return found;
+}
+
 function attachmentBody(file: ParsedFile, expr: AstNode | undefined): AstNode | undefined {
   return resolveAttachment(file, extractFiles, expr)?.fn;
 }
@@ -1733,11 +1752,17 @@ function continuationOf(
       ...(nodeParam ? { nodeParam } : {})
     };
   }
-  for (const helper of helperAsyncFns(fn, program)) {
+  const helpers = helperAsyncFns(fn, program);
+  const ordered = [
+    ...helpers.filter((helper) => calledFromOwnBody(fn, helper, program)),
+    ...helpers.filter((helper) => !calledFromOwnBody(fn, helper, program))
+  ];
+  for (const helper of ordered) {
     const nested = continuationOf(helper, program, seen);
     if (nested.resolve.length > 0) {
+      const prefix = stmts.filter((stmt) => stmt.type !== 'ReturnStatement');
       return {
-        prefix: [...stmts.filter((stmt) => stmt.type !== 'ReturnStatement'), ...nested.prefix],
+        prefix: calledFromOwnBody(fn, helper, program) ? [...prefix, ...nested.prefix] : prefix,
         resolve: nested.resolve,
         ...(nested.resolveFn ? { resolveFn: nested.resolveFn } : {}),
         ...(nodeParam ? { nodeParam } : nested.nodeParam ? { nodeParam: nested.nodeParam } : {})
