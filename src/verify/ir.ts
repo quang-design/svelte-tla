@@ -450,6 +450,7 @@ type ClassSurface = {
   file: ParsedFile;
   className: string;
   cells: string[];
+  fields: string[];
   methods: { name: string; fn: AstNode; async: boolean }[];
 };
 
@@ -463,9 +464,24 @@ function functionFromArg(program: AstNode, arg: AstNode | undefined): AstNode | 
   if (name) {
     const local = functionIndex(program).get(name);
     if (local) return local;
+    const nested = nestedFunction(program, name);
+    if (nested) return nested;
   }
   if (!extractOwner) return undefined;
   return resolveCallable(extractOwner, extractFiles, program, arg)?.fn;
+}
+
+function nestedFunction(program: AstNode, name: string): AstNode | undefined {
+  let found: AstNode | undefined;
+  walkAst(program, (node) => {
+    if (found) return;
+    if (node.type === 'FunctionDeclaration' && identName(asNode(node.id)) === name) found = node;
+    if (node.type === 'VariableDeclarator' && identName(asNode(node.id)) === name) {
+      const init = asNode(node.init);
+      if (init && FUNCTION_TYPES.has(init.type)) found = init;
+    }
+  });
+  return found;
 }
 
 function functionNamedInFile(file: ParsedFile, name: string): AstNode | undefined {
@@ -501,10 +517,66 @@ function exportedFunction(file: ParsedFile, name: string): ResolvedCallable | un
       }
       continue;
     }
-    const found = functionIndex(program).get(name);
-    if (found) return { fn: found, program, file };
+    const exported = exportedCallable(program, name);
+    if (exported) return { fn: exported, program, file };
     const init = exportedInitSafe(program, name);
     if (init && FUNCTION_TYPES.has(init.type)) return { fn: init, program, file };
+  }
+  return undefined;
+}
+
+function exportedCallable(program: AstNode, name: string): AstNode | undefined {
+  for (const stmt of Array.isArray(program.body) ? program.body : []) {
+    const node = asNode(stmt);
+    if (!node) continue;
+    if (node.type === 'ExportNamedDeclaration') {
+      const decl = asNode(node.declaration);
+      if (decl?.type === 'FunctionDeclaration' && identName(asNode(decl.id)) === name) return decl;
+      if (decl?.type === 'VariableDeclaration') {
+        for (const item of Array.isArray(decl.declarations) ? decl.declarations : []) {
+          const part = asNode(item);
+          const init = asNode(part?.init);
+          if (identName(asNode(part?.id)) === name && init && FUNCTION_TYPES.has(init.type)) return init;
+        }
+      }
+      for (const item of Array.isArray(node.specifiers) ? node.specifiers : []) {
+        const spec = asNode(item);
+        const exported = identName(asNode(spec?.exported)) ?? identName(asNode(spec?.local));
+        const local = identName(asNode(spec?.local));
+        if (exported !== name || !local) continue;
+        const found = topLevelFunction(program, local);
+        if (found) return found;
+      }
+    }
+  }
+  return topLevelFunction(program, name);
+}
+
+function topLevelFunction(program: AstNode, name: string): AstNode | undefined {
+  for (const stmt of Array.isArray(program.body) ? program.body : []) {
+    const node = asNode(stmt);
+    if (!node) continue;
+    const decl = node.type === 'ExportNamedDeclaration' ? asNode(node.declaration) : node;
+    if (!decl) continue;
+    if (decl.type === 'FunctionDeclaration' && identName(asNode(decl.id)) === name) return decl;
+    if (decl.type !== 'VariableDeclaration') continue;
+    for (const item of Array.isArray(decl.declarations) ? decl.declarations : []) {
+      const part = asNode(item);
+      const init = asNode(part?.init);
+      if (identName(asNode(part?.id)) === name && init && FUNCTION_TYPES.has(init.type)) return init;
+    }
+  }
+  return undefined;
+}
+
+function defaultExportName(file: ParsedFile): string | undefined {
+  for (const program of file.programs) {
+    for (const stmt of Array.isArray(program.body) ? program.body : []) {
+      const node = asNode(stmt);
+      if (!node || node.type !== 'ExportDefaultDeclaration') continue;
+      const decl = asNode(node.declaration);
+      return identName(decl) ?? identName(asNode(decl?.id));
+    }
   }
   return undefined;
 }
@@ -690,6 +762,7 @@ function classSurfaces(file: ParsedFile): ClassSurface[] {
       if (!className) return;
       const body = asNode(node.body);
       const cells: string[] = [];
+      const fields: string[] = [];
       const methods: ClassSurface['methods'] = [];
       for (const item of Array.isArray(body?.body) ? body.body : []) {
         const member = asNode(item);
@@ -697,6 +770,7 @@ function classSurfaces(file: ParsedFile): ClassSurface[] {
         if (member.type === 'PropertyDefinition' || member.type === 'FieldDefinition') {
           const initName = runeName(asNode(member.value));
           const field = identName(asNode(member.key)) ?? (asNode(member.key)?.type === 'Literal' ? String(asNode(member.key)?.value) : undefined);
+          if (field) fields.push(field);
           if (field && (initName === '$state' || initName === '$state.raw')) cells.push(field);
           const value = asNode(member.value);
           if (field && value && FUNCTION_TYPES.has(value.type)) {
@@ -711,7 +785,7 @@ function classSurfaces(file: ParsedFile): ClassSurface[] {
           }
         }
       }
-      if (cells.length > 0) out.push({ file, className, cells, methods });
+      if (cells.length > 0) out.push({ file, className, cells, fields, methods });
     });
   }
   return out;
@@ -758,8 +832,9 @@ function componentClassInstances(
       if (!binding) return;
       const target = resolveImportFile(file.abs, binding.source, files);
       if (!target) return;
+      const exported = binding.kind === 'default' ? defaultExportName(target) : binding.imported;
       const surface = classSurfaces(target).find(
-        (item) => item.className === (binding.kind === 'default' ? item.className : binding.imported) || item.className === className
+        (item) => item.className === exported || item.className === className
       );
       if (surface) found.push({ local, surface });
     });
@@ -1016,6 +1091,7 @@ function localsIn(fn: AstNode, ctx: PrintCtx): ModelCell[] {
       if (names.length === 0) continue;
       const init = asNode(decl?.init);
       if (init?.type === 'AwaitExpression') continue;
+      if (init && FUNCTION_TYPES.has(init.type)) continue;
       const printed = names.length === 1 && identName(asNode(decl?.id)) ? literalInit(init, ctx) : '0';
       for (const name of names) locals.push({ name, init: printed });
     }
@@ -1103,8 +1179,7 @@ function enclosingFunctions(scope: AstNode, target: AstNode): AstNode[] {
     const isFn = FUNCTION_TYPES.has(node.type) && node !== scope;
     if (isFn) stack.push(node);
     if (node === target) {
-      found = [...stack];
-      if (isFn) stack.pop();
+      found = isFn ? stack.slice(0, -1) : [...stack];
       return;
     }
     for (const child of childNodes(node)) visit(child);
@@ -2410,13 +2485,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     const imported = importedModelCells(owner, files, scope, cells);
     const baseCtx = printCtx(bounds, stores, split.nodeParam, undefined, imports, hostCells);
     seedDeclared(baseCtx, scope, imported.map((cell) => cell.name));
-    const enclosed = enclosingCells(scope, node, baseCtx);
+    const enclosed = uniqueCells([...enclosingCells(scope, node, baseCtx), ...enclosingCells(scope, fn, baseCtx)]);
     const fileCells = uniqueCells([
       ...topLevelCells(scope, baseCtx, file, files),
       ...imported,
       ...missingStoreCells(stores, [...topLevelCells(scope, baseCtx, file, files), ...imported], imports, cells),
       ...enclosed
     ]);
+    bindNames(baseCtx, fileCells, scope);
     const localsGuess = localsIn(fn, baseCtx);
     const aborted = usesAbort([fn, cleanupFn, ...split.resolve])
       ? abortName([...fileCells, ...localsGuess])
@@ -2425,8 +2501,9 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
     seedDeclared(ctx, scope, imported.map((cell) => cell.name));
     bindNames(ctx, [...fileCells, ...localsGuess], scope);
     bindParams(ctx, fn);
+    for (const owner of enclosingFunctions(scope, fn)) bindParams(ctx, owner);
     if (split.nodeParam) ctx.bindings?.add(split.nodeParam);
-    const locals = localsIn(fn, ctx);
+    const locals = uniqueCells([...localsIn(fn, ctx), ...enclosingCells(scope, fn, ctx)]);
     bindNames(ctx, locals);
     const calledWrites: AstNode[] = [];
     for (const part of split.resolve) {
@@ -2436,12 +2513,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
         if (local) calledWrites.push(local);
       });
     }
-    const writes = writesIn([...split.prefix, ...split.resolve, ...calledWrites], ctx);
+    const writes = writesIn([...split.prefix, ...split.resolve, ...calledWrites], ctx).filter((name) =>
+      /^[A-Za-z_$][\w$]*$/.test(name)
+    );
     const modelCells = uniqueCells([
       ...fileCells,
       ...paramCells(fn),
       ...locals,
-      ...writes.filter((name) => !name.includes('.')).map((name) => ({ name, init: name === 'textContent' ? '""' : '0' })),
+      ...writes.map((name) => ({ name, init: name === 'textContent' ? '""' : '0' })),
       ...(aborted ? [abortCell(aborted)] : [])
     ]);
     const base = ident(
@@ -2504,7 +2583,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           uniqueCells([...modelCells, ...nested.cells, ...calledFunctionCells([fn, ...split.resolve, ...(cleanupFn ? [cleanupFn] : [])], scope, ctx)]),
           scope,
           ctx
-        ),
+        ).filter((cell) => cell.name !== base),
         hostCells
       ),
       start: action(base, startBody, locals),
@@ -2711,8 +2790,8 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       const sliceBounds = writeBounds(bounds);
       const hostCells = new Map<string, string>();
       const ctx = printCtx(sliceBounds, stores, undefined, undefined, undefined, hostCells);
-      ctx.thisFields = new Set(surface.cells);
-      const classCells = surface.cells.map((name) => ({
+      ctx.thisFields = new Set(surface.fields);
+      const classCells = surface.fields.map((name) => ({
         name,
         init: classFieldInit(surface.file, surface.className, name, ctx)
       }));
@@ -2733,7 +2812,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             if (!writesName(other.fn, cell, scope)) continue;
             editorParams.push(...paramCells(other.fn, ctx.editValue));
             const editorCtx = scopedPrint(other.fn, ctx);
-            editorCtx.ctx.thisFields = new Set(surface.cells);
+            editorCtx.ctx.thisFields = new Set(surface.fields);
             const body = [
               ...editorCtx.binds,
               ...safePrint(bodyOf(other.fn), editorCtx.ctx, errors, file.file, lineOf(surface.file, other.fn), other.name)
@@ -2749,7 +2828,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           const startBody = safePrint(split.prefix, ctx, errors, file.file, line, method.name);
           const thenCtx = cloneCtx(ctx);
           thenCtx.editValue = ctx.awaitValue;
-          thenCtx.thisFields = new Set(surface.cells);
+          thenCtx.thisFields = new Set(surface.fields);
           const resolveStmts = split.resolve.length > 0 ? split.resolve : bodyOf(method.fn);
           const resolveBody = [
             ...(split.resolveFns ?? (split.resolveFn ? [split.resolveFn] : [])).flatMap((item) => paramBinds(item, thenCtx)),
@@ -2764,7 +2843,21 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             file: file.file,
             line,
             cells: withHostCells(
-              uniqueCells([...classCells, ...prefixLocals, ...paramCells(method.fn), ...editorParams]),
+              withReferencedFunctions(
+                uniqueCells([
+                  ...classCells,
+                  ...prefixLocals,
+                  ...paramCells(method.fn),
+                  ...editorParams,
+                  ...calledFunctionCells(
+                    [method.fn, ...split.resolve, ...surface.methods.filter((item) => !item.async).map((item) => item.fn)],
+                    scope,
+                    ctx
+                  )
+                ]),
+                scope,
+                ctx
+              ),
               hostCells
             ),
             start: action(ident(method.name, 'startAsync'), startBody, prefixLocals),

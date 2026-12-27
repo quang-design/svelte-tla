@@ -154,11 +154,19 @@ function installIntersectingObserver(): () => void {
   };
 }
 
+function attachPropNames(file: ParsedFile): Set<string> {
+  const names = new Set<string>();
+  for (const match of file.source.matchAll(/\{@attach\s+([A-Za-z_$][\w$]*)/g)) names.add(match[1]!);
+  for (const match of file.source.matchAll(/\buse:([A-Za-z_$][\w$]*)/g)) names.add(match[1]!);
+  return names;
+}
+
 function functionPropDrivers(file: ParsedFile): Record<string, unknown> {
   const props: Record<string, unknown> = {};
   if (!/\bIntersectionObserver\b/.test(relatedSource(file))) return props;
+  const attachProps = attachPropNames(file);
   for (const name of propsFromFile(file)) {
-    if (/^on[A-Z]/.test(name)) continue;
+    if (/^on[A-Z]/.test(name) || !attachProps.has(name)) continue;
     props[name] = (...args: unknown[]) => {
       const el = args.find((item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object));
       if (!el) return () => {};
@@ -175,14 +183,41 @@ function functionPropDrivers(file: ParsedFile): Record<string, unknown> {
   return props;
 }
 
+const MOUNT_HAZARDS = new Set([
+  'async-onmount-cleanup',
+  'effect-async-no-cancel',
+  'attach-async-no-cancel',
+  'onmount-async-no-cancel',
+  'stale-async-write',
+  'effect-cleanup-stale-ref',
+  'create-subscriber-lifecycle',
+  'form-half-apply'
+]);
+
+function importSpecs(source: string): string[] {
+  return [...source.matchAll(/(?:from|import)\s+['"]([^'"]+)['"]/g)].map((match) => match[1]!);
+}
+
+function specHitsHelper(fromAbs: string, spec: string, helper: ParsedFile, files: ParsedFile[]): boolean {
+  if (!spec.startsWith('.') && !spec.startsWith('/') && !spec.startsWith('$lib') && !spec.startsWith('#lib')) return false;
+  const root = files[0] ? files[0].abs.slice(0, files[0].abs.length - files[0].file.length).replace(/[\\/]$/, '') : dirname(fromAbs);
+  const base = spec.startsWith('$lib/')
+    ? join(root, 'src/lib', spec.slice(5))
+    : spec.startsWith('#lib/')
+      ? join(root, 'src/lib', spec.slice(5))
+      : spec.startsWith('/')
+        ? spec
+        : resolve(dirname(fromAbs), spec);
+  const candidates = [base, `${base}.ts`, `${base}.js`, `${base}.svelte`, `${base}.svelte.ts`, `${base}.svelte.js`];
+  if (base.endsWith('.js')) candidates.push(`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.svelte.ts`);
+  return candidates.includes(helper.abs);
+}
+
 function importingComponent(files: ParsedFile[], finding: HazardFinding, file: ParsedFile | undefined): ParsedFile | undefined {
   if (file?.abs.endsWith('.svelte')) return file;
-  const helper = finding.file.replace(/\\/g, '/');
-  const base = helper.split('/').pop() ?? helper;
+  if (!file || !MOUNT_HAZARDS.has(finding.hazard)) return file;
   return files.find(
-    (item) =>
-      item.abs.endsWith('.svelte') &&
-      (item.source.includes(base) || item.source.includes(helper) || item.source.includes(base.replace(/\.(svelte\.)?[jt]s$/, '')))
+    (item) => item.abs.endsWith('.svelte') && importSpecs(item.source).some((spec) => specHitsHelper(item.abs, spec, file, files))
   );
 }
 
@@ -2415,7 +2450,8 @@ export async function confirmFindings(
   pushRejectionSwallow();
   try {
     for (const finding of findings) {
-      const file = importingComponent(files, finding, byFile.get(finding.file)) ?? byFile.get(finding.file);
+      const source = byFile.get(finding.file);
+      const file = importingComponent(files, finding, source) ?? source;
       let result: Confirm | undefined;
       confirmEpoch += 1;
       const epoch = confirmEpoch;

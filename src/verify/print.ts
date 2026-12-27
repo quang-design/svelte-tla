@@ -496,6 +496,16 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     const nodeCell = nodePathCell(target, ctx);
     if (nodeCell) return nodeCell;
     const object = asNode(target.object);
+    const printedObject = printExpr(object, ctx);
+    const objectInit = ctx.inits?.get(printedObject);
+    if (
+      printedObject === 'undefined' ||
+      printedObject === 'null' ||
+      objectInit === 'undefined' ||
+      objectInit === 'null'
+    ) {
+      return 'undefined';
+    }
     if (object?.type === 'ThisExpression') {
       const propName = identName(asNode(target.property));
       if (propName && ctx.thisFields?.has(propName)) return propName;
