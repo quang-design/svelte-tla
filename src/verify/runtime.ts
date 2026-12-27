@@ -94,6 +94,7 @@ function relatedSource(file: ParsedFile): string {
     if (base.endsWith('.js')) candidates.push(`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.svelte.ts`);
     for (const candidate of candidates) {
       if (!existsSync(candidate)) continue;
+      if (candidate.endsWith('.svelte')) break;
       try {
         chunks.push(readFileSync(candidate, 'utf8'));
       } catch {

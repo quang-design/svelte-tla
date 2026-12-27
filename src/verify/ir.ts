@@ -987,12 +987,7 @@ function calleesOf(fn: AstNode, program: AstNode): AstNode[] {
   return found;
 }
 
-function thenCallbacks(fn: AstNode, program: AstNode): AstNode[] {
-  syncAnalysisCache();
-  const cached = thenCallbackCache.get(fn);
-  if (cached) return cached;
-  if (thenCallbackVisiting.has(fn)) return [];
-  thenCallbackVisiting.add(fn);
+function thenCallbacks(fn: AstNode, program: AstNode, followCallees = true): AstNode[] {
   const found: AstNode[] = [];
   walkAst(fn, (node) => {
     if (node.type !== 'CallExpression') return;
@@ -1003,6 +998,12 @@ function thenCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
   });
+  if (!followCallees) return found.sort((left, right) => Number(left.start ?? 0) - Number(right.start ?? 0));
+  syncAnalysisCache();
+  const cached = thenCallbackCache.get(fn);
+  if (cached) return cached;
+  if (thenCallbackVisiting.has(fn)) return [];
+  thenCallbackVisiting.add(fn);
   for (const callee of calleesOf(fn, program)) {
     for (const item of thenCallbacks(callee, program)) {
       if (!found.includes(item)) found.push(item);
@@ -1031,12 +1032,7 @@ function thenMethod(node: AstNode, program: AstNode, fn: AstNode): string | unde
   return method;
 }
 
-function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
-  syncAnalysisCache();
-  const cached = timerCallbackCache.get(fn);
-  if (cached) return cached;
-  if (timerCallbackVisiting.has(fn)) return [];
-  timerCallbackVisiting.add(fn);
+function timerCallbacks(fn: AstNode, program: AstNode, followCallees = true): AstNode[] {
   const found: AstNode[] = [];
   walkAst(fn, (node) => {
     if (node.type === 'CallExpression') {
@@ -1062,6 +1058,12 @@ function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
       if (resolved) found.push(resolved);
     }
   });
+  if (!followCallees) return found;
+  syncAnalysisCache();
+  const cached = timerCallbackCache.get(fn);
+  if (cached) return cached;
+  if (timerCallbackVisiting.has(fn)) return found;
+  timerCallbackVisiting.add(fn);
   for (const callee of calleesOf(fn, program)) {
     for (const item of timerCallbacks(callee, program)) {
       if (!found.includes(item)) found.push(item);
@@ -1072,12 +1074,7 @@ function timerCallbacks(fn: AstNode, program: AstNode): AstNode[] {
   return found;
 }
 
-function importCallbacks(fn: AstNode, program: AstNode): AstNode[] {
-  syncAnalysisCache();
-  const cached = importCallbackCache.get(fn);
-  if (cached) return cached;
-  if (importCallbackVisiting.has(fn)) return [];
-  importCallbackVisiting.add(fn);
+function importCallbacks(fn: AstNode, program: AstNode, followCallees = true): AstNode[] {
   const found: AstNode[] = [];
   let sawImport = false;
   walkAst(fn, (node) => {
@@ -1090,6 +1087,17 @@ function importCallbacks(fn: AstNode, program: AstNode): AstNode[] {
     const arg = asNode(Array.isArray(node.arguments) ? node.arguments[0] : undefined);
     if (arg && FUNCTION_TYPES.has(arg.type)) found.push(arg);
   });
+  if (!followCallees) {
+    if (sawImport) {
+      for (const cb of thenCallbacks(fn, program, false)) found.push(cb);
+    }
+    return found;
+  }
+  syncAnalysisCache();
+  const cached = importCallbackCache.get(fn);
+  if (cached) return cached;
+  if (importCallbackVisiting.has(fn)) return [];
+  importCallbackVisiting.add(fn);
   for (const callee of calleesOf(fn, program)) {
     for (const item of importCallbacks(callee, program)) {
       if (!found.includes(item)) found.push(item);
@@ -1671,9 +1679,9 @@ function continuationOf(
       ...(nodeParam ? { nodeParam } : {})
     };
   }
-  const thens = thenCallbacks(fn, program);
-  const timers = timerCallbacks(fn, program);
-  const imports = importCallbacks(fn, program);
+  const thens = thenCallbacks(fn, program, false);
+  const timers = timerCallbacks(fn, program, false);
+  const imports = importCallbacks(fn, program, false);
   const chain = thens.filter((item) => thenMethod(item, program, fn) === 'then');
   const branched = thens.some((item) => {
     const method = thenMethod(item, program, fn);
@@ -2698,7 +2706,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       ...safePrint(resolveStmts, markFetchParams(split.resolveFn, thenCtx, fn, scope), errors, file.file, line, `${base}Then`)
     ];
     if (errors.length > before) return;
-    const continuationIsTimer = timerCallbacks(fn, scope).length > 0 && thenCallbacks(fn, scope).length === 0;
+    const continuationIsTimer = timerCallbacks(fn, scope, false).length > 0 && thenCallbacks(fn, scope, false).length === 0;
     const nested = nestedSteps(fn, scope, ctx, errors, file.file, line, base);
     if (errors.length > before) return;
     flows.push({

@@ -723,7 +723,8 @@ export function bitsModule(emptyHref: string): string {
     'Toggle',
     'ToggleGroup',
     'Toolbar',
-    'Tooltip'
+    'Tooltip',
+    'LinkPreview'
   ];
   const body = parts
     .map(

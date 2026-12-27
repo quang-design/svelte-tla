@@ -391,6 +391,10 @@ function collapseOpaqueMember(objectPrinted: string, prop: string | undefined, c
   return '0';
 }
 
+function printableMemberObject(printed: string): string {
+  return /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(printed) ? `(${printed})` : printed;
+}
+
 function stubbedValue(printed: string, ctx: PrintCtx): boolean {
   if (printed === '0' || printed === 'undefined') return true;
   if (/^host_[A-Za-z_$][\w$]*$/.test(printed)) return true;
@@ -697,7 +701,7 @@ function printMember(
   const collapsed = collapseOpaqueMember(printedObject, target.computed ? undefined : identName(asNode(target.property)), ctx);
   if (collapsed !== undefined) return collapsed;
   if (target.computed) return `${printedObject}[${prop}]`;
-  return `${printedObject}.${prop}`;
+  return `${printableMemberObject(printedObject)}.${prop}`;
 }
 
 function printFunction(node: AstNode, ctx: PrintCtx): string {
@@ -729,7 +733,7 @@ export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
     if (nodeCell) return nodeCell;
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && prop) return prop;
     if (object?.type === 'ThisExpression' && prop && ctx.thisFields?.has(prop)) return prop;
-    if (prop) return `${printExpr(object, ctx)}.${prop}`;
+    if (prop) return printMember(node, ctx, object, printExpr(object, ctx));
     return printExpr(node, ctx);
   }
   throw new Error(`unsupported assignment target ${node.type}`);
@@ -860,7 +864,11 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
         const rhs = right?.type === 'Literal' && typeof right.value === 'number' ? String(right.value) : '1';
         return printBump(target, op, rhs, ctx, pad);
       }
-      if (/^0\./.test(target)) return '';
+      if (/^0\./.test(target) || /^\(0\)\./.test(target)) return '';
+      if (left?.type === 'MemberExpression') {
+        const objectPrinted = printExpr(asNode(left.object), ctx);
+        if (objectPrinted === '0' || objectPrinted === 'undefined' || objectPrinted === 'null') return '';
+      }
       const value = right?.type === 'AwaitExpression' ? awaitedValue(asNode(right.argument), ctx) : printExpr(right, ctx);
       const awaited = right?.type === 'AwaitExpression' ? asNode(right.argument) : undefined;
       if (awaited?.type === 'CallExpression' && isFetchCall(calleeName(asNode(awaited.callee))) && asNode(expr.left)?.type === 'Identifier') {
@@ -988,6 +996,7 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
     if (stmt.type === 'ForOfStatement' || stmt.type === 'ForInStatement') {
       const binding = names.length === 1 && pattern?.type === 'Identifier' ? names[0] : undefined;
       const right = printExpr(asNode(stmt.right), ctx);
+      const iterable = printableMemberObject(right);
       const lines = [`${pad}{`, `${pad}  let loopDone = false;`];
       const bindAt = (index: string, lead: string, at: string) => {
         if (binding) {
@@ -999,7 +1008,7 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
             const prop = asNode(item);
             const key = identName(asNode(prop?.key));
             const name = identName(asNode(prop?.value)) ?? key;
-            if (key && name) lines.push(`${at}${lead}${name} = ${right}[${index}].${key};`);
+            if (key && name) lines.push(`${at}${lead}${name} = ${iterable}[${index}].${key};`);
           }
         }
         if (pattern?.type === 'ArrayPattern') {
@@ -1011,8 +1020,8 @@ export function printStmt(stmt: AstNode, indent: number, ctx: PrintCtx): string 
       };
       if ((binding || pattern?.type === 'ObjectPattern' || pattern?.type === 'ArrayPattern') && stmt.type === 'ForOfStatement') {
         bindAt('0', 'let ', `${pad}  `);
-        lines.push(`${pad}  if (${right} && ${right}.length > 0) {`, pass(`${pad}    `), `${pad}    if (loopState === "break") loopDone = true;`, `${pad}  }`);
-        lines.push(`${pad}  if (!loopDone && ${right} && ${right}.length > 1) {`);
+        lines.push(`${pad}  if (${right} && ${iterable}.length > 0) {`, pass(`${pad}    `), `${pad}    if (loopState === "break") loopDone = true;`, `${pad}  }`);
+        lines.push(`${pad}  if (!loopDone && ${right} && ${iterable}.length > 1) {`);
         bindAt('1', '', `${pad}    `);
         lines.push(pass(`${pad}    `), `${pad}  }`);
       } else {

@@ -1308,4 +1308,110 @@ export const noLateAfterDestroy = () => late === 0;`,
     expect(result[0]?.evidence ?? '').toMatch(/callbacksAfterUnmount|continued after unmount/i);
     expect(result[0]?.evidence ?? '').not.toMatch(/missing \$lib|could not mount/i);
   });
+
+  it('prints a stubbed for-of iterable so tla-ts can parse member length', async () => {
+    const root = fixture({
+      'src/audio.ts': `export async function play() {
+  await Promise.resolve();
+  for (const tone of unknownTones) {
+    if (tone.delay) continue;
+  }
+}
+`,
+      'src/Toast.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { play } from './audio.ts';
+  onMount(() => {
+    void play();
+  });
+</script>
+<p>toast</p>`
+    });
+    const files = discoverRepo(root);
+    const model = extractAppModel(files);
+    const slice = slicesOf(model).find((item) => item.kind === 'lifecycle-async' && item.file.endsWith('Toast.svelte'));
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/(?<![\w.$)])\d+\.length/);
+    const parsed = source.replaceAll('export ', '');
+    expect(() => new Function(parsed)).not.toThrow();
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+    expect(check.message ?? '').not.toMatch(/numeric literal/);
+  });
+
+  it('does not treat a child component timer as the parent onMount async work', async () => {
+    const root = fixture({
+      'src/Child.svelte': `<script>
+  import { onMount } from 'svelte';
+  let canvas;
+  onMount(() => {
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const draw = () => {
+      context.fillRect(0, 0, 1, 1);
+      requestAnimationFrame(draw);
+    };
+    requestAnimationFrame(draw);
+    return () => {};
+  });
+</script>
+<canvas bind:this={canvas}></canvas>`,
+      'src/Parent.svelte': `<script>
+  import { onMount } from 'svelte';
+  import Child from './Child.svelte';
+  let label = '';
+  async function load() {
+    label = 'ready';
+  }
+  onMount(() => {
+    load();
+  });
+</script>
+<Child />
+<p>{label}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Parent.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 9,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount starts async work that can finish after teardown (noLateAfterDestroy)'
+    });
+    expect(result.verdict).toBe('FALSE_POSITIVE_RULED_OUT');
+    expect(result.evidence ?? '').not.toMatch(/hit async APIs/);
+  });
+
+  it('mounts a component that imports bits-ui LinkPreview', async () => {
+    const root = fixture({
+      'src/Preview.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { LinkPreview } from 'bits-ui';
+  let open = $state(false);
+  onMount(() => {
+    open = true;
+  });
+</script>
+<LinkPreview.Root bind:open>
+  <LinkPreview.Trigger>open</LinkPreview.Trigger>
+  <LinkPreview.Content>preview</LinkPreview.Content>
+</LinkPreview.Root>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Preview.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 6,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount starts async work that can finish after teardown (noLateAfterDestroy)'
+    });
+    expect(result.evidence ?? '').not.toMatch(/LinkPreview|could not mount/);
+  });
 });
