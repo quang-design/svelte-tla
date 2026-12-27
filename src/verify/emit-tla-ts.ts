@@ -311,14 +311,17 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   const resolves = Array.from({ length: slots }, (_, slot) => {
     const live = slotCell(slice.cells, 'live', slot);
     const edited = slotCell(slice.cells, 'edited', slot);
+    const written = [...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])].filter((name) =>
+      names.has(name.split(/[.\[]/)[0] ?? name)
+    );
     const body = [
       `  if (!${live}) return;`,
       `  ${live} = false;`,
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
-      ...snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).before,
+      ...snapshotWrites(written).before,
       ...wrapApply(asState(slice.resolve.body, names), names),
-      `  if ((${snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).changed}) && ${edited}) ${stale} = 1;`
+      `  if ((${snapshotWrites(written).changed}) && ${edited}) ${stale} = 1;`
     ];
     return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
   }).join('\n\n');

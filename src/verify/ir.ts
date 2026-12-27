@@ -2846,10 +2846,12 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           if (!writesName(fn, cell, scope) && !writesIn(split.resolve, ctx).includes(cell)) continue;
           const editors: ActionIr[] = [];
           const editorParams: ModelCell[] = [];
+          const editorFns: AstNode[] = [];
           for (const other of namedFunctions(scope)) {
             if (other.name === name) continue;
             if (other.fn.async || containsAwait(other.fn)) continue;
             if (!writesName(other.fn, cell, scope)) continue;
+            editorFns.push(other.fn);
             editorParams.push(...paramCells(other.fn, ctx.editValue));
             const editorCtx = scopedPrint(other.fn, ctx);
             const body = [
@@ -2898,7 +2900,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
                   ...paramCells(fn),
                   ...editorParams,
                   ...childEdits.cells,
-                  ...calledFunctionCells([fn, ...split.resolve], scope, ctx)
+                  ...calledFunctionCells([fn, ...split.resolve, ...editorFns], scope, ctx)
                 ]),
                 scope,
                 ctx

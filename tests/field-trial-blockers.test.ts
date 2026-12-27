@@ -1500,6 +1500,67 @@ export const user = writable({ id: 'u1', name: 'n' });
     expect(check.status).not.toBe('error');
   }, 60_000);
 
+  it('declares helpers that an editor calls while an async write is in flight', async () => {
+    const root = fixture({
+      'src/Board.svelte': `<script>
+  let text = $state('hi');
+  const addNode = (next) => {
+    text = next;
+    return next;
+  };
+  const place = () => {
+    addNode('placed');
+  };
+  const load = async () => {
+    const res = await fetch('/board');
+    text = await res.text();
+  };
+</script>
+<button onclick={place}>place</button>
+<button onclick={() => load()}>load</button>
+<p>{text}</p>`
+    });
+    const files = discoverRepo(root);
+    const slice = slicesOf(extractAppModel(files)).find(
+      (item) => item.kind === 'stale-write' && item.file.endsWith('Board.svelte')
+    );
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).toMatch(/\blet addNode = /);
+    const check = await runTlaTs(source, 'stale-write.tla.ts');
+    expect(check.message ?? '').not.toMatch(/addNode is not defined/);
+    expect(check.status).not.toBe('error');
+  }, 60_000);
+
+  it('does not snapshot a for-of loop local as a stale-write cell', async () => {
+    const root = fixture({
+      'src/Import.svelte': `<script>
+  let nodes = $state([]);
+  const edit = () => {
+    nodes = [...nodes, { file: 'a' }];
+  };
+  const importJson = async () => {
+    const parsed = { nodes: [{ type: 'file', file: '/x' }] };
+    for (const node of parsed.nodes) {
+      const res = await fetch(node.file);
+      node.file = await res.text();
+    }
+    nodes = parsed.nodes;
+  };
+</script>
+<button onclick={edit}>edit</button>
+<button onclick={() => importJson()}>import</button>`
+    });
+    const files = discoverRepo(root);
+    const slice = slicesOf(extractAppModel(files)).find(
+      (item) => item.kind === 'stale-write' && item.file.endsWith('Import.svelte')
+    );
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    expect(source).not.toMatch(/\bconst before_node\b/);
+    expect(source).toMatch(/\blet node = /);
+  }, 60_000);
+
   it('mounts a component that imports bits-ui LinkPreview', async () => {
     const root = fixture({
       'src/Preview.svelte': `<script>
