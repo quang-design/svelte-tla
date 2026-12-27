@@ -1,6 +1,6 @@
 {
   "name": "@quang.design/svelte-tla",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "description": "Bounded TLA+ models and app-as-model verify for Svelte 5 and SvelteKit",
   "type": "module",
   "license": "MIT",

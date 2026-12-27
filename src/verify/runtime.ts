@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isRedirect, isHttpError, redirect, error } from '@sveltejs/kit';
 import { ensureDom, loadSvelte } from '../harness/runtime.ts';
 import { createCompiler } from '../eval/compile-repo.ts';
 import { repoRoot, resolvePackageFile } from '../models.ts';
 import type { HazardFinding } from '../types.ts';
-import { walkAst, type AstNode, type ParsedFile } from './discover.ts';
+import { discoverRepo, walkAst, type AstNode, type ParsedFile } from './discover.ts';
 import { writeContextShim } from './context-shim.ts';
 import { deepProps, fallbackContextMap, isMissingPropError, withPropOverlays } from './deep-props.ts';
 import { extractAppModel, type FormHalfApplyFlow } from './ir.ts';
@@ -83,6 +83,107 @@ function asNode(value: unknown): AstNode | undefined {
 
 function identName(node: AstNode | undefined): string | undefined {
   return node?.type === 'Identifier' && typeof node.name === 'string' ? node.name : undefined;
+}
+
+function relatedSource(file: ParsedFile): string {
+  const chunks = [file.source];
+  const specs = [...file.source.matchAll(/from\s+['"](\.[^'"]+)['"]/g)].map((match) => match[1]!);
+  for (const spec of specs) {
+    const base = resolve(dirname(file.abs), spec);
+    const candidates = [base, `${base}.ts`, `${base}.js`, `${base}.svelte.ts`, `${base}.svelte.js`, `${base}.svelte`];
+    if (base.endsWith('.js')) candidates.push(`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.svelte.ts`);
+    for (const candidate of candidates) {
+      if (!existsSync(candidate)) continue;
+      try {
+        chunks.push(readFileSync(candidate, 'utf8'));
+      } catch {
+        continue;
+      }
+      break;
+    }
+  }
+  return chunks.join('\n');
+}
+
+function installIntersectingObserver(): () => void {
+  const original = globalThis.IntersectionObserver;
+  const schedule = globalThis.queueMicrotask.bind(globalThis);
+  class ImmediateObserver {
+    root = null;
+    rootMargin = '';
+    thresholds: number[] = [];
+    #callback: IntersectionObserverCallback;
+    #targets = new Set<Element>();
+    constructor(callback: IntersectionObserverCallback) {
+      this.#callback = callback;
+    }
+    observe(target: Element): void {
+      this.#targets.add(target);
+      schedule(() => {
+        if (!this.#targets.has(target)) return;
+        const rect = target.getBoundingClientRect?.() ?? {};
+        this.#callback(
+          [
+            {
+              target,
+              isIntersecting: true,
+              intersectionRatio: 1,
+              time: 0,
+              boundingClientRect: rect,
+              intersectionRect: rect,
+              rootBounds: null
+            } as IntersectionObserverEntry
+          ],
+          this as unknown as IntersectionObserver
+        );
+      });
+    }
+    unobserve(target: Element): void {
+      this.#targets.delete(target);
+    }
+    disconnect(): void {
+      this.#targets.clear();
+    }
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+  globalThis.IntersectionObserver = ImmediateObserver as unknown as typeof IntersectionObserver;
+  return () => {
+    globalThis.IntersectionObserver = original;
+  };
+}
+
+function functionPropDrivers(file: ParsedFile): Record<string, unknown> {
+  const props: Record<string, unknown> = {};
+  if (!/\bIntersectionObserver\b/.test(relatedSource(file))) return props;
+  for (const name of propsFromFile(file)) {
+    if (/^on[A-Z]/.test(name)) continue;
+    props[name] = (...args: unknown[]) => {
+      const el = args.find((item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object));
+      if (!el) return () => {};
+      const id = setTimeout(() => {
+        try {
+          el.setAttribute('data-svelte-tla-fn', '1');
+        } catch {
+          /* detached */
+        }
+      }, 10);
+      return () => clearTimeout(id);
+    };
+  }
+  return props;
+}
+
+function importingComponent(files: ParsedFile[], finding: HazardFinding, file: ParsedFile | undefined): ParsedFile | undefined {
+  if (file?.abs.endsWith('.svelte')) return file;
+  const helper = finding.file.replace(/\\/g, '/');
+  const base = helper.split('/').pop() ?? helper;
+  return files.find(
+    (item) =>
+      item.abs.endsWith('.svelte') &&
+      (item.source.includes(base) || item.source.includes(helper) || item.source.includes(base.replace(/\.(svelte\.)?[jt]s$/, '')))
+  );
 }
 
 function calleeName(node: AstNode | undefined): string | undefined {
@@ -565,15 +666,17 @@ function installXhrIntercepts(counts: Record<string, number>, unmounted: { value
 }
 
 async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount: boolean): Promise<AsyncPass> {
-  const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(file.source));
+  const source = relatedSource(file);
+  const intercepts = installAsyncIntercepts(/\bfetch\s*\(/.test(source));
   const counts: Record<string, number> = {};
   const unmounted = { value: false };
-  const restoreXhr = /\bXMLHttpRequest\b/.test(file.source)
+  const restoreXhr = /\bXMLHttpRequest\b/.test(source)
     ? installXhrIntercepts(counts, unmounted)
     : Object.assign(() => {}, { flush: () => {} });
   const wantsTimers =
-    /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(file.source) ||
-    /\bIntersectionObserver\b/.test(file.source);
+    /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(source) ||
+    /\bIntersectionObserver\b/.test(source);
+  const restoreObserver = /\bIntersectionObserver\b/.test(source) ? installIntersectingObserver() : () => {};
   const restoreTimers: TimerControls = wantsTimers
     ? installTimerIntercepts(unmounted, counts)
     : installTimerProbe(counts);
@@ -593,7 +696,10 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
   try {
     const href = createCompiler(repo, { svelteClientHref: shimHref }).emit(file.abs);
     const mod = (await import(`${href}?t=${Date.now()}${Math.random()}`)) as { default: unknown };
-    const primary = withPropOverlays(deepProps(), asyncCallbackProps(file, counts, unmounted));
+    const primary = withPropOverlays(deepProps(), {
+      ...asyncCallbackProps(file, counts, unmounted),
+      ...functionPropDrivers(file)
+    });
     const attempts: Record<string, unknown>[] = [primary, { active: true }, {}];
     let instance: unknown;
     let lastError: unknown;
@@ -616,9 +722,9 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     flushSync();
     if (!wantsTimers) restoreTimers.flush();
     await Promise.resolve();
-    const wantsFetch = /\bfetch\s*\(/.test(file.source);
-    const wantsGum = /\bgetUserMedia\b/.test(file.source);
-    const wantsXhr = /\bXMLHttpRequest\b/.test(file.source);
+    const wantsFetch = /\bfetch\s*\(/.test(source);
+    const wantsGum = /\bgetUserMedia\b/.test(source);
+    const wantsXhr = /\bXMLHttpRequest\b/.test(source);
     const timerWaitMs = () =>
       (counts.timerCalls ?? 0) > 0 || wantsFetch || wantsGum || wantsXhr ? 20 : 0;
     if (wantsFetch || wantsGum) {
@@ -687,6 +793,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     intercepts.restore();
     restoreTimers();
     restoreXhr();
+    restoreObserver();
   }
 }
 
@@ -779,6 +886,8 @@ async function confirmStaleAsyncWrite(
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale async write check' };
   }
   if (!file.abs.endsWith('.svelte')) {
+    const importer = importingComponent(discoverRepo(repo), finding, file);
+    if (importer) return confirmStaleAsyncWrite(repo, importer, finding);
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file} is not a component, stale async write was not mounted`
@@ -822,20 +931,45 @@ async function confirmStaleAsyncWrite(
     flushSync();
     await yieldRuntime(flushSync);
     textBefore = viewSnapshot(target);
+    const form = target.querySelector('form');
+    const boundFields = [...target.querySelectorAll('input, textarea')].filter(
+      (node): node is HTMLInputElement | HTMLTextAreaElement =>
+        node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
+    );
+    for (const field of boundFields) {
+      if (field.value) continue;
+      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'user-edit';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      counts.edit = (counts.edit ?? 0) + 1;
+    }
     const buttons = [...target.querySelectorAll('button, [data-expand]')].filter(
       (node): node is HTMLElement => node instanceof HTMLElement
     );
     const expand = buttons.find((node) => !/edit/i.test(node.textContent ?? '')) ?? buttons[0];
     const editBtn = buttons.find((node) => /edit|start-edit/i.test(node.textContent ?? '')) ?? buttons[1];
-    expand?.click();
+    if (form) {
+      const submit =
+        form.querySelector('button[type="submit"], input[type="submit"]') ?? form.querySelector('button');
+      if (submit instanceof HTMLElement) submit.click();
+      else if (typeof (form as HTMLFormElement).requestSubmit === 'function') (form as HTMLFormElement).requestSubmit();
+    } else {
+      expand?.click();
+    }
     flushSync();
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
-    editBtn?.click();
-    const staleFlow = extractAppModel([file]).flows.find(
-      (item) => item.kind === 'stale-write' && item.line === finding.line
+    if (!form) editBtn?.click();
+    const staleFlow = extractAppModel(discoverRepo(repo)).flows.find(
+      (item) => item.kind === 'stale-write' && item.file === file.file && item.line === finding.line
+    ) ?? extractAppModel(discoverRepo(repo)).flows.find((item) => item.kind === 'stale-write' && item.file === file.file);
+    const droveBind = driveBoundEdit(
+      target,
+      textAfterEdit,
+      file,
+      staleFlow?.kind === 'stale-write' ? staleFlow.cellName : boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined
     );
-    const droveBind = driveBoundEdit(target, textAfterEdit, file, staleFlow?.kind === 'stale-write' ? staleFlow.cellName : undefined);
+    if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
     if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source)) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
@@ -897,6 +1031,8 @@ export async function confirmEffectAsync(
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for async effect check' };
   }
   if (!file.abs.endsWith('.svelte')) {
+    const importer = importingComponent(discoverRepo(repo), finding, file);
+    if (importer) return confirmEffectAsync(repo, importer, finding);
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file} is not a component, async effect was not mounted`
@@ -918,9 +1054,9 @@ export async function confirmEffectAsync(
       evidence: `runtime: could not remount ${file.file}: ${experiment.error ?? 'unknown error'}`
     };
   }
-  if (
+    if (
     control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
-    !/\b(?:XMLHttpRequest|Promise)\b/.test(file.source)
+    !/\b(?:XMLHttpRequest|Promise)\b/.test(relatedSource(file))
   ) {
     return {
       verdict: 'FALSE_POSITIVE_RULED_OUT',
@@ -931,13 +1067,15 @@ export async function confirmEffectAsync(
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
   const lateWrite = finding.hazard === 'attach-async-no-cancel' && experiment.lateWrite;
+  const stoppedCleanly =
+    experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1;
   const label =
     finding.hazard === 'attach-async-no-cancel'
       ? '{@attach}'
       : finding.hazard === 'onmount-async-no-cancel'
         ? 'onMount'
         : '$effect';
-  if (tracksLeaked || callbackRan || mutated || lateWrite) {
+  if (tracksLeaked || mutated || lateWrite || (callbackRan && !stoppedCleanly)) {
     return {
       verdict: 'CONFIRMED_BUG',
       evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, lateWrite=${lateWrite}, controlStopCalls=${control.stopCalls})`
@@ -1934,7 +2072,9 @@ async function confirmFormHalfApply(
     watch,
     new Map(watch.map((name) => [name, inits.get(name) ?? '']))
   );
-  if (watch.length < 2 || !templateHasWatch(file, watch) || watch.some((name) => !inits.has(name)) || !initText) {
+  const boundWatch = fieldBinds(file).filter((name): name is string => Boolean(name && watch.includes(name)));
+  const observable = templateHasWatch(file, watch) || boundWatch.length > 0;
+  if (watch.length < 2 || !observable || watch.some((name) => !inits.has(name))) {
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file}:${finding.line} form cells were not observable from source interpolations`
@@ -1964,9 +2104,10 @@ async function confirmFormHalfApply(
     await yieldRuntime(flushSync);
     const actions = (finding.trace ?? []).map((step) => step.action).filter(Boolean);
     const replay = actions.join(' -> ') || `${flow.start.name} -> ${flow.resolve.name}`;
-    const hosts = watchHostNodes(target, initText);
+    const hosts = initText ? watchHostNodes(target, initText) : [];
     const button = buttonForAction(file, target, formActionName(finding, flow));
-    if (hosts.length === 0 || !button) {
+    const fields = [...target.querySelectorAll('input, textarea')];
+    if ((hosts.length === 0 && fields.length === 0) || !button) {
       unmount(instance as never);
       flushSync();
       return {
@@ -1974,12 +2115,24 @@ async function confirmFormHalfApply(
         evidence: `runtime: replayed tla-ts trace ${replay}; ${file.file}:${finding.line} form apply was not observable`
       };
     }
+    for (const field of fields) {
+      if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) || field.value) continue;
+      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'user-edit';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     button.click();
     flushSync();
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
+    const fieldObserved = fields
+      .map((field) => (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ? field.value : field.textContent ?? ''))
+      .join('');
+    const buttonLabel = button.textContent ?? '';
     const changed = hosts.filter((host) => (host.textContent ?? '') !== initText);
-    const observed = observedHostText(changed.length > 0 ? changed : hosts, watch, inits, writes);
+    const observed =
+      observedHostText(changed.length > 0 ? changed : hosts, watch, inits, writes) ??
+      (hosts.length === 0 ? `${fieldObserved}${buttonLabel}` : undefined);
     unmount(instance as never);
     flushSync();
     const decoded = observed ? decodeWatch(observed, watch, inits, writes) : undefined;
@@ -2262,7 +2415,7 @@ export async function confirmFindings(
   pushRejectionSwallow();
   try {
     for (const finding of findings) {
-      const file = byFile.get(finding.file);
+      const file = importingComponent(files, finding, byFile.get(finding.file)) ?? byFile.get(finding.file);
       let result: Confirm | undefined;
       confirmEpoch += 1;
       const epoch = confirmEpoch;

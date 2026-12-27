@@ -93,6 +93,8 @@ async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
     engine: 'tla-ts',
     bounds
   };
+  const toolText = `${result.message ?? ''} ${result.name ?? ''}`;
+  const toolFailure = /ReferenceError:|is not defined|undeclared/i.test(toolText);
   if (result.status === 'ok') {
     return {
       ...base,
@@ -101,7 +103,7 @@ async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
       evidence: `tla-ts: ${invariant} held at maxGen=${bounds.maxGen} maxInflight=${bounds.maxInflight} maxNav=${bounds.maxNav}`
     };
   }
-  if (result.status === 'violation') {
+  if (result.status === 'violation' && !toolFailure) {
     const traceText = formatTrace(result.trace);
     return {
       ...base,
@@ -112,7 +114,7 @@ async function checkSlice(slice: FlowSlice): Promise<HazardFinding> {
   }
   return {
     ...base,
-    message: `tla-ts check failed: ${invariant}`,
+    message: toolFailure ? 'extract failed' : `tla-ts check failed: ${invariant}`,
     evidence: result.message ?? 'tla-ts error'
   };
 }

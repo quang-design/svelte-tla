@@ -175,6 +175,7 @@ export type PrintCtx = {
   functions?: Set<string>;
   calling?: Set<string>;
   seen?: WeakSet<object>;
+  thisFields?: Set<string>;
 };
 
 function isDeclaredName(name: string, ctx: PrintCtx): boolean {
@@ -497,6 +498,7 @@ function printExprBody(node: AstNode, ctx: PrintCtx): string {
     const object = asNode(target.object);
     if (object?.type === 'ThisExpression') {
       const propName = identName(asNode(target.property));
+      if (propName && ctx.thisFields?.has(propName)) return propName;
       if (propName && ctx.hostCells) return hostCell(`self_${propName}`, ctx);
       return '0';
     }
@@ -701,6 +703,7 @@ export function printTarget(node: AstNode | undefined, ctx: PrintCtx): string {
     const nodeCell = nodePathCell(node, ctx);
     if (nodeCell) return nodeCell;
     if (ctx.nodeParam && identName(object) === ctx.nodeParam && prop) return prop;
+    if (object?.type === 'ThisExpression' && prop && ctx.thisFields?.has(prop)) return prop;
     if (prop) return `${printExpr(object, ctx)}.${prop}`;
     return printExpr(node, ctx);
   }
