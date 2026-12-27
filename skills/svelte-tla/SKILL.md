@@ -9,15 +9,13 @@ Use this skill mid-task when a Svelte 5 or SvelteKit change touches modeled APIs
 
 ## Install
 
-Install from this GitHub checkout or a packed `svelte-tla-0.10.0.tgz`. Do not `bun add svelte-tla` or `npm install svelte-tla` from the public registry: that unscoped name currently resolves to an unrelated `0.0.0` placeholder owned by another maintainer. Not published to npm yet.
-
 ```sh
-bun add -d /path/to/svelte-tla-0.10.0.tgz svelte@5.59.2
+bun add -d @quang.design/svelte-tla svelte@5.59.2
 ./node_modules/.bin/svelte-tla --help
 ./node_modules/.bin/svelte-tla skill
 ```
 
-Node 22+ also works after `npm pack` / `npm install ./svelte-tla-0.10.0.tgz svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`.
+Node 22+: `npm install -D @quang.design/svelte-tla svelte@5.59.2`. Pins: `svelte.version` = `5.59.2`, `kit.version` = `2.70.4`. Do not install the unscoped npm name `svelte-tla`; it is an unrelated placeholder.
 
 ## Two-layer exhaustive audit
 

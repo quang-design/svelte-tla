@@ -1171,6 +1171,71 @@ export const noLateAfterDestroy = () => late === 0;`,
     }
   }, 60_000);
 
+  it('does not confirm a setTimeout scheduled inside onDestroy as a leak', async () => {
+    const root = fixture({
+      'src/FocusRestore.svelte': `<script>
+  import { onMount, onDestroy } from 'svelte';
+  let closed = false;
+  let opener;
+  const mobile = false;
+  onMount(() => {
+    opener = document.body;
+  });
+  onDestroy(() => {
+    closed = true;
+    setTimeout(() => {
+      if (!mobile && opener?.isConnected) opener.focus();
+    }, 0);
+  });
+</script>
+<p>{closed}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('FocusRestore.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 6,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(result.verdict).not.toBe('CONFIRMED_BUG');
+    expect(result.evidence ?? '').not.toMatch(/callbacksAfterUnmount=[1-9]/);
+  });
+
+  it('still confirms a lifetime setInterval leak when onDestroy also schedules a timer', async () => {
+    const root = fixture({
+      'src/LeakAndDestroy.svelte': `<script>
+  import { onMount, onDestroy } from 'svelte';
+  let n = $state(0);
+  onMount(() => {
+    setInterval(() => {
+      n = n + 1;
+    }, 5);
+  });
+  onDestroy(() => {
+    setTimeout(() => {}, 0);
+  });
+</script>
+<p>{n}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('LeakAndDestroy.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    expect(result.verdict).toBe('CONFIRMED_BUG');
+    expect(result.evidence ?? '').toMatch(/callbacksAfterUnmount=[1-9]/);
+  });
+
   it('confirms nested $lib timer leaks that previously failed to mount', async () => {
     const root = fixture({
       'svelte.config.js': 'export default {};\n',
