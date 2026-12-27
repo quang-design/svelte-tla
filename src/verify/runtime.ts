@@ -629,9 +629,9 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     } else if (!wantsTimers) {
       restoreTimers.flush();
     }
+    unmounted.value = true;
     unmount(instance as never);
     flushSync();
-    unmounted.value = true;
     const htmlBefore = pageMark(target);
     const detachedBefore = nodes.map((node) => node.textContent ?? '');
     if (!resolveBeforeUnmount) {

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in svelte-tla 0.10.0.
+Instructions for coding agents in `@quang.design/svelte-tla` 0.10.3.
 
 ## Runtime
 
@@ -48,7 +48,7 @@ Class vocabulary: [docs/reframe-async-classes.md](docs/reframe-async-classes.md)
 
 - Promote `CONFIRMED_BUG` only after real Svelte/Kit runtime reproduces the break, then a manual check of the user file. Static hits stay `NEEDS_RUNTIME_CHECK`.
 - Do not weaken an invariant to get a pass.
-- Never commit `evals/repos` or `evals/.cache`. Do not publish the unscoped npm name while it is an unrelated placeholder.
+- Never commit `evals/repos` or `evals/.cache`. Publish as `@quang.design/svelte-tla` only (scoped, public). Do not publish the unscoped `svelte-tla` name.
 - Reject Java / TLC / `tla2tools`; checker is everystate.
 
 ## Exit codes

@@ -1,9 +1,28 @@
 {
-  "name": "svelte-tla",
+  "name": "@quang.design/svelte-tla",
   "version": "0.10.3",
   "description": "Bounded TLA+ models and app-as-model verify for Svelte 5 and SvelteKit",
   "type": "module",
   "license": "MIT",
+  "author": "Quang",
+  "homepage": "https://github.com/quang-design/svelte-tla#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quang-design/svelte-tla.git"
+  },
+  "bugs": {
+    "url": "https://github.com/quang-design/svelte-tla/issues"
+  },
+  "keywords": [
+    "svelte",
+    "sveltekit",
+    "tla+",
+    "tla-ts",
+    "model-checking",
+    "verify",
+    "async",
+    "lifecycle"
+  ],
   "engines": {
     "node": ">=22"
   },
@@ -21,10 +40,16 @@
     "dist",
     "models",
     "skills",
+    "LICENSE",
     "README.md",
     "llms.txt",
-    "AGENTS.md"
+    "AGENTS.md",
+    "svelte.version",
+    "kit.version"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "bun scripts/build.mjs",
     "prepack": "bun scripts/build.mjs",
