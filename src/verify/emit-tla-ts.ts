@@ -15,10 +15,31 @@ function callableInit(init: string): boolean {
   );
 }
 
+function initNames(init: string): string[] {
+  return [...init.matchAll(/\b[A-Za-z_$][\w$]*\b/g)].map((match) => match[0]!);
+}
+
+function orderedRest(cells: ModelCell[]): ModelCell[] {
+  const names = new Set(cells.map((cell) => cell.name));
+  const pending = [...cells];
+  const ordered: ModelCell[] = [];
+  const placed = new Set<string>();
+  while (pending.length > 0) {
+    const index = pending.findIndex((cell) =>
+      initNames(cell.init).every((name) => name === cell.name || !names.has(name) || placed.has(name))
+    );
+    if (index < 0) return [...ordered, ...pending];
+    const [cell] = pending.splice(index, 1);
+    ordered.push(cell!);
+    placed.add(cell!.name);
+  }
+  return ordered;
+}
+
 function declared(cells: ModelCell[]): string[] {
   const hosts = cells.filter((cell) => cell.name.startsWith('host_'));
   const fns = cells.filter((cell) => !cell.name.startsWith('host_') && callableInit(cell.init));
-  const rest = cells.filter((cell) => !cell.name.startsWith('host_') && !callableInit(cell.init));
+  const rest = orderedRest(cells.filter((cell) => !cell.name.startsWith('host_') && !callableInit(cell.init)));
   return [...hosts, ...fns, ...rest].map((cell) => `let ${cell.name} = ${cell.init};`);
 }
 

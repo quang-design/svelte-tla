@@ -1698,9 +1698,13 @@ function continuationOf(
       ...(nodeParam ? { nodeParam } : {})
     };
   }
-  const thens = thenCallbacks(fn, program, false);
-  const timers = timerCallbacks(fn, program, false);
-  const imports = importCallbacks(fn, program, false);
+  const localThens = thenCallbacks(fn, program, false);
+  const localTimers = timerCallbacks(fn, program, false);
+  const localImports = importCallbacks(fn, program, false);
+  const followCallees = localThens.length === 0 && localTimers.length === 0 && localImports.length === 0;
+  const thens = followCallees ? thenCallbacks(fn, program) : localThens;
+  const timers = followCallees ? timerCallbacks(fn, program) : localTimers;
+  const imports = followCallees ? importCallbacks(fn, program) : localImports;
   const chain = thens.filter((item) => thenMethod(item, program, fn) === 'then');
   const branched = thens.some((item) => {
     const method = thenMethod(item, program, fn);
@@ -2731,7 +2735,12 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
       ...safePrint(resolveStmts, markFetchParams(split.resolveFn, thenCtx, fn, scope), errors, file.file, line, `${base}Then`)
     ];
     if (errors.length > before) return;
-    const continuationIsTimer = timerCallbacks(fn, scope, false).length > 0 && thenCallbacks(fn, scope, false).length === 0;
+    const localTimers = timerCallbacks(fn, scope, false);
+    const localThens = thenCallbacks(fn, scope, false);
+    const continuationIsTimer =
+      localTimers.length === 0 && localThens.length === 0
+        ? timerCallbacks(fn, scope).length > 0 && thenCallbacks(fn, scope).length === 0
+        : localTimers.length > 0 && localThens.length === 0;
     const nested = nestedSteps(fn, scope, ctx, errors, file.file, line, base);
     if (errors.length > before) return;
     flows.push({

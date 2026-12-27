@@ -1435,6 +1435,71 @@ export const noLateAfterDestroy = () => late === 0;`,
     expect(attach?.message ?? '').not.toMatch(/tla-ts check failed/);
   }, 60_000);
 
+  it('keeps an onMount that only registers a helper timer in the lifecycle model', async () => {
+    const root = fixture({
+      'src/Dropdown.svelte': `<script>
+  import { onMount, onDestroy } from 'svelte';
+  let settleTimers = [];
+  function scheduleSettled() {
+    settleTimers.push(setTimeout(() => {
+      settleTimers = [];
+    }, 5));
+  }
+  onMount(() => {
+    window.addEventListener('resize', scheduleSettled);
+  });
+  onDestroy(() => {
+    for (const timer of settleTimers) clearTimeout(timer);
+    window.removeEventListener('resize', scheduleSettled);
+  });
+</script>
+<p>menu</p>`
+    });
+    const files = discoverRepo(root);
+    const slice = slicesOf(extractAppModel(files)).find(
+      (item) => item.kind === 'lifecycle-async' && item.file.endsWith('Dropdown.svelte')
+    );
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.status).not.toBe('error');
+  }, 60_000);
+
+  it('declares a store before a local that reads it in the model init', async () => {
+    const root = fixture({
+      'src/user.ts': `import { writable } from 'svelte/store';
+export const user = writable({ id: 'u1', name: 'n' });
+`,
+      'src/Board.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { user } from './user.ts';
+  const me = { id: $user?.id ?? '', name: $user?.name ?? '' };
+  let others = [];
+  onMount(() => {
+    const timer = setTimeout(() => {
+      others = [{ name: me.name }];
+    }, 5);
+    return () => clearTimeout(timer);
+  });
+</script>
+<p>{others.length}</p>`
+    });
+    const files = discoverRepo(root);
+    const slice = slicesOf(extractAppModel(files)).find(
+      (item) => item.kind === 'lifecycle-async' && item.file.endsWith('Board.svelte')
+    );
+    expect(slice).toBeDefined();
+    const source = emitTlaTs(slice!);
+    const userAt = source.indexOf('let user =');
+    const meAt = source.indexOf('let me =');
+    expect(userAt).toBeGreaterThan(-1);
+    expect(meAt).toBeGreaterThan(-1);
+    expect(userAt).toBeLessThan(meAt);
+    const check = await runTlaTs(source, 'lifecycle-async.tla.ts');
+    expect(check.message ?? '').not.toMatch(/before initialization/);
+    expect(check.status).not.toBe('error');
+  }, 60_000);
+
   it('mounts a component that imports bits-ui LinkPreview', async () => {
     const root = fixture({
       'src/Preview.svelte': `<script>
