@@ -15,10 +15,31 @@ function callableInit(init: string): boolean {
   );
 }
 
+function initNames(init: string): string[] {
+  return [...init.matchAll(/\b[A-Za-z_$][\w$]*\b/g)].map((match) => match[0]!);
+}
+
+function orderedRest(cells: ModelCell[]): ModelCell[] {
+  const names = new Set(cells.map((cell) => cell.name));
+  const pending = [...cells];
+  const ordered: ModelCell[] = [];
+  const placed = new Set<string>();
+  while (pending.length > 0) {
+    const index = pending.findIndex((cell) =>
+      initNames(cell.init).every((name) => name === cell.name || !names.has(name) || placed.has(name))
+    );
+    if (index < 0) return [...ordered, ...pending];
+    const [cell] = pending.splice(index, 1);
+    ordered.push(cell!);
+    placed.add(cell!.name);
+  }
+  return ordered;
+}
+
 function declared(cells: ModelCell[]): string[] {
   const hosts = cells.filter((cell) => cell.name.startsWith('host_'));
   const fns = cells.filter((cell) => !cell.name.startsWith('host_') && callableInit(cell.init));
-  const rest = cells.filter((cell) => !cell.name.startsWith('host_') && !callableInit(cell.init));
+  const rest = orderedRest(cells.filter((cell) => !cell.name.startsWith('host_') && !callableInit(cell.init)));
   return [...hosts, ...fns, ...rest].map((cell) => `let ${cell.name} = ${cell.init};`);
 }
 
@@ -290,14 +311,17 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   const resolves = Array.from({ length: slots }, (_, slot) => {
     const live = slotCell(slice.cells, 'live', slot);
     const edited = slotCell(slice.cells, 'edited', slot);
+    const written = [...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])].filter((name) =>
+      names.has(name.split(/[.\[]/)[0] ?? name)
+    );
     const body = [
       `  if (!${live}) return;`,
       `  ${live} = false;`,
       `  ${inflight} = ${inflight} - 1;`,
       ...restoreLocals(slice.cells, locals, slot),
-      ...snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).before,
+      ...snapshotWrites(written).before,
       ...wrapApply(asState(slice.resolve.body, names), names),
-      `  if ((${snapshotWrites([...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])]).changed}) && ${edited}) ${stale} = 1;`
+      `  if ((${snapshotWrites(written).changed}) && ${edited}) ${stale} = 1;`
     ];
     return `export const ${resolveName(slice.resolve.name, slot)} = () => {\n${body.join('\n')}\n};`;
   }).join('\n\n');
