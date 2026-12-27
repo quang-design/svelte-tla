@@ -1205,6 +1205,42 @@ export const noLateAfterDestroy = () => late === 0;`,
     expect(result.evidence ?? '').not.toMatch(/callbacksAfterUnmount=[1-9]/);
   });
 
+  it.each([
+    ['onDestroy', `onDestroy(() => { onClose(); });`, false],
+    ['effect cleanup', `$effect(() => { return () => { onClose(); }; });`, false],
+    ['late fetch', `onMount(() => { fetch('/data').then(() => onClose()); });`, true]
+  ])('counts parent callbacks after unmount only for late work: %s', async (_name, body, late) => {
+    const root = fixture({
+      'src/Notify.svelte': `<script>
+  import { onMount, onDestroy } from 'svelte';
+  let { onClose } = $props();
+  onMount(() => {
+    const timer = setTimeout(() => {}, 1000);
+    return () => clearTimeout(timer);
+  });
+  ${body}
+</script>
+<p>notify</p>`
+    });
+    const file = discoverRepo(root).find((item) => item.file.endsWith('Notify.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 4,
+      hazard: 'onmount-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'onMount'
+    });
+    if (late) {
+      expect(result.verdict).toBe('CONFIRMED_BUG');
+      expect(result.evidence).toMatch(/callbacksAfterUnmount=[1-9]/);
+    } else {
+      expect(result.verdict).toBe('NEEDS_RUNTIME_CHECK');
+      expect(result.evidence).toContain('late-resolve outcome was inconclusive');
+    }
+  });
+
   it('still confirms a lifetime setInterval leak when onDestroy also schedules a timer', async () => {
     const root = fixture({
       'src/LeakAndDestroy.svelte': `<script>
