@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import { discoverRepo } from '../src/verify/discover.ts';
+import { extractAppModel } from '../src/verify/ir.ts';
 import { verifyRepo } from '../src/verify/index.ts';
 import { confirmEffectAsync, confirmFindings } from '../src/verify/runtime.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
@@ -286,4 +287,37 @@ describe('cross-module verify', () => {
       true
     );
   }, 60_000);
+
+  it('extracts circular imported helpers that eventually await', () => {
+    const root = fixture({
+      'src/worker.ts': `import { get } from 'svelte/store';
+export async function startWorker() {
+  get;
+  await Promise.resolve();
+}
+`,
+      'src/queue.ts': `import { get } from 'svelte/store';
+import { schedule } from './scheduler.ts';
+export function itemDone() {
+  get;
+  schedule();
+}
+`,
+      'src/scheduler.ts': `import { get } from 'svelte/store';
+import { itemDone } from './queue.ts';
+import { startWorker } from './worker.ts';
+export function schedule() {
+  get;
+  itemDone();
+  startWorker();
+}
+`,
+      'src/App.svelte': `<script>
+  import { schedule } from './scheduler.ts';
+  schedule();
+</script>`
+    });
+    const model = extractAppModel(discoverRepo(root));
+    expect(model.errors.filter((error) => error.includes('extract failed'))).toEqual([]);
+  });
 });

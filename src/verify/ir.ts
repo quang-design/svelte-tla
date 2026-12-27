@@ -1526,11 +1526,16 @@ function cleanupCancelsTimer(fn: AstNode | undefined, continuationIsTimer: boole
 
 function continuationOf(
   fn: AstNode,
-  program: AstNode
+  program: AstNode,
+  seen = new Set<AstNode>()
 ): { prefix: AstNode[]; resolve: AstNode[]; nodeParam?: string; resolveFn?: AstNode; resolveFns?: AstNode[] } {
   const stmts = bodyOf(fn);
-  const awaitIndex = stmts.findIndex((stmt) => containsAwait(stmt));
   const nodeParam = identName(asNode(Array.isArray(fn.params) ? fn.params[0] : undefined));
+  if (seen.has(fn)) {
+    return { prefix: stmts.filter((stmt) => stmt.type !== 'ReturnStatement'), resolve: [], ...(nodeParam ? { nodeParam } : {}) };
+  }
+  seen.add(fn);
+  const awaitIndex = stmts.findIndex((stmt) => containsAwait(stmt));
   if (awaitIndex >= 0) {
     const first = stmts[awaitIndex]!;
     const rest = stmts.slice(awaitIndex + 1);
@@ -1596,7 +1601,7 @@ function continuationOf(
     };
   }
   for (const helper of helperAsyncFns(fn, program)) {
-    const nested = continuationOf(helper, program);
+    const nested = continuationOf(helper, program, seen);
     if (nested.resolve.length > 0) {
       return {
         prefix: [...stmts.filter((stmt) => stmt.type !== 'ReturnStatement'), ...nested.prefix],
