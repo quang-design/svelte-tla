@@ -285,14 +285,43 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     );
   }
 
-  function appRuntimePackage(specifier: string): boolean {
-    return /^(animejs|gsap|@tweenjs\/tween\.js|raf-ticker)(\/|$)/.test(specifier);
+  function stubbedAppPackage(specifier: string): boolean {
+    if (specifier === 'cn' || specifier.endsWith('.css')) return true;
+    if (specifier.includes('$types') || specifier.startsWith('@atproto/')) return true;
+    if (specifier.startsWith('$app/') || specifier.startsWith('$env/')) return true;
+    const names = [
+      '@lucide/svelte',
+      'lucide-svelte',
+      'phosphor-svelte',
+      'clsx',
+      'tailwind-merge',
+      'tailwind-variants',
+      'svelte-sonner',
+      'mode-watcher',
+      'embla-carousel-svelte',
+      'bits-ui',
+      'shiki',
+      'svelte-toolbelt',
+      '@svecodocs/kit',
+      'esm-env',
+      'runed',
+      'three',
+      '@floating-ui/dom',
+      '@floating-ui/core',
+      'tabbable',
+      '@internationalized/date',
+      'dequal',
+      'lz-string',
+      'zod'
+    ];
+    return names.some((name) => specifier === name || specifier.startsWith(name + '/'));
   }
 
   function installedHref(specifier: string): string | undefined {
+    if (stubbedAppPackage(specifier)) return undefined;
     const fromTool = toolHref(specifier);
     if (fromTool) return fromTool;
-    if (!appRequire || pinnedRuntime(specifier) || !appRuntimePackage(specifier)) return undefined;
+    if (!appRequire || pinnedRuntime(specifier)) return undefined;
     try {
       const resolved = appRequire.resolve(specifier);
       if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
@@ -1141,7 +1170,9 @@ export default z;
     }
     const workspace = resolveWorkspace(specifier);
     if (workspace) return emit(workspace, generate);
-    if (specifier.startsWith('$app/') || specifier.startsWith('$env/')) return stubHref(specifier, statement);
+    if (specifier.startsWith('$app/') || specifier.startsWith('$env/') || stubbedAppPackage(specifier)) {
+      return stubHref(specifier, statement);
+    }
     const installed = installedHref(specifier);
     if (installed) return installed;
     return stubHref(specifier, statement);

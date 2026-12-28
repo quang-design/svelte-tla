@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1589,4 +1589,103 @@ export const user = writable({ id: 'u1', name: 'n' });
     });
     expect(result.evidence ?? '').not.toMatch(/LinkPreview|could not mount/);
   });
+
+  it('resolves a non-allowlisted app package that starts requestAnimationFrame', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'frame-loop-app',
+        type: 'module',
+        dependencies: { 'frame-loop': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/frame-loop/package.json': JSON.stringify({
+        name: 'frame-loop',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/frame-loop/index.js': `export function start(el) {
+  let live = true;
+  let frame = 0;
+  const tick = () => {
+    if (!live) return;
+    el.setAttribute('data-frame-loop', '1');
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+  return () => { live = false; cancelAnimationFrame(frame); };
+}
+`,
+      'src/playback.ts': `import type { Attachment } from 'svelte/attachments';
+import { start } from 'frame-loop';
+export function createPlayback() {
+  let ticks = 0;
+  const attach: Attachment<HTMLElement> = (el) => {
+    start(el);
+    setTimeout(() => {
+      ticks += 1;
+      el.setAttribute('data-ticks', String(ticks));
+    }, 10000);
+  };
+  return { attach };
+}
+`,
+      'src/Card.svelte': `<script>
+  import { createPlayback } from './playback.ts';
+  const playback = createPlayback();
+</script>
+<div {@attach playback.attach}></div>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain('node_modules/frame-loop');
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('stubs installed @lucide/svelte icon entrypoints', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'lucide-app',
+        type: 'module',
+        dependencies: { '@lucide/svelte': '1.81.0', svelte: '5.59.2' }
+      }),
+      'node_modules/@lucide/svelte/package.json': JSON.stringify({
+        name: '@lucide/svelte',
+        type: 'module',
+        exports: {
+          './icons/*': {
+            svelte: './dist/icons/*.js',
+            default: './dist/icons/*.js'
+          }
+        }
+      }),
+      'node_modules/@lucide/svelte/dist/icons/mail.js': `export { default } from "./mail.svelte";\n`,
+      'node_modules/@lucide/svelte/dist/icons/mail.svelte': `<svg></svg>\n`,
+      'src/Mail.svelte': `<script>
+  import MailIcon from '@lucide/svelte/icons/mail';
+  let email = $state('');
+  async function save() {
+    const res = await fetch('/save');
+    const data = await res.json();
+    email = data.content?.[0]?.text ?? email;
+  }
+</script>
+<form>
+  <MailIcon />
+  <input bind:value={email} />
+  <button type="button" onclick={save}>Save</button>
+</form>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Mail.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain('node_modules/@lucide/svelte');
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => (finding.evidence ?? '').includes('MailIcon is not a function'))).toBe(false);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(true);
+  }, 60_000);
 });
