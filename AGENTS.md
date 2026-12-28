@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for coding agents in `@quang.design/svelte-tla` 0.10.4.
+Instructions for coding agents in `@quang.design/svelte-tla` 0.10.5.
 
 ## Runtime
 
