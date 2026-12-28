@@ -5,7 +5,7 @@ import { describe, expect, it } from 'bun:test';
 import { verifyRepo } from '../src/verify/index.ts';
 import { discoverRepo } from '../src/verify/discover.ts';
 import { detectHazards } from '../src/verify/hazards.ts';
-import { confirmFindings } from '../src/verify/runtime.ts';
+import { confirmEffectAsync, confirmFindings } from '../src/verify/runtime.ts';
 import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
 import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import { runTlaTs } from '../src/verify/tla-check.ts';
@@ -3431,4 +3431,77 @@ export async function load({ fetch }) {
     expect((await runTlaTs(gatedModel)).status).toBe('ok');
     expect(reported((await verifyRepo(gated)).findings, 'stale-async-write')).toHaveLength(0);
   }, 30000);
+
+  it('resolves default intercept fetch as an array for list stores', async () => {
+    const root = fixture({
+      'src/Folders.svelte': `<script>
+  import { writable } from 'svelte/store';
+  const folders = writable([]);
+  $effect(() => {
+    let live = true;
+    fetch('/api/v1/folders').then((res) => res.json()).then((data) => {
+      if (!live) return;
+      if (!Array.isArray(data)) throw new Error('fetch body was not an array');
+      folders.set(data);
+    });
+    return () => {
+      live = false;
+    };
+  });
+</script>
+<p>{$folders.map((folder) => folder.name ?? '').join(',')}</p>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Folders.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 4,
+      hazard: 'effect-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'effect'
+    });
+    expect(result.evidence ?? '').not.toMatch(/map is not a function/);
+    expect(result.evidence ?? '').not.toMatch(/could not mount/);
+  });
+
+  it('confirms a telescopic fromFetch overwrite when expand guards are removed', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  let text = $state('hi');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    const sentence = data.content?.[0]?.text;
+    if (typeof sentence !== 'string') return;
+    text = sentence;
+  };
+  const edit = () => {
+    text = 'edited';
+  };
+</script>
+<button onclick={() => onWordClick()}>go</button>
+<button onclick={() => edit()}>edit</button>
+<p>{text}</p>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Expand.svelte',
+        line: 3,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Expand.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
+  });
 });

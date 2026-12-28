@@ -413,7 +413,7 @@ function installAsyncIntercepts(wrapFetch: boolean): AsyncIntercepts {
   return state;
 }
 
-function resolveIntercepts(state: AsyncIntercepts): void {
+function resolveIntercepts(state: AsyncIntercepts, fetchBody: unknown = []): void {
   for (const resolve of state.gumResolvers.splice(0)) {
     state.streamDelivered = true;
     resolve(
@@ -424,12 +424,7 @@ function resolveIntercepts(state: AsyncIntercepts): void {
   }
   for (const resolve of state.fetchResolvers.splice(0)) {
     state.fetchDelivered = true;
-    resolve(
-      new Response(JSON.stringify({ content: [{ text: 'fromFetch' }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      })
-    );
+    resolve(jsonResponse(fetchBody));
   }
 }
 
@@ -1028,7 +1023,7 @@ async function confirmStaleAsyncWrite(
     const midEdit = viewSnapshot(target);
     const typed = fieldShows(target, textAfterEdit) || midEdit.includes(textAfterEdit);
     const editLanded = typed || (liveEditFields(target).length === 0 && midEdit !== beforeEdit);
-    resolveIntercepts(intercepts);
+    resolveIntercepts(intercepts, { content: [{ text: 'fromFetch' }] });
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {
       await new Promise<void>((resolve) => {
