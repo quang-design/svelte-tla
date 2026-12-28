@@ -311,9 +311,12 @@ function emitStale(slice: Extract<FlowSlice, { kind: 'stale-write' }>): string {
   const resolves = Array.from({ length: slots }, (_, slot) => {
     const live = slotCell(slice.cells, 'live', slot);
     const edited = slotCell(slice.cells, 'edited', slot);
-    const written = [...new Set([slice.cellName, ...writtenPaths(slice.resolve.body)])].filter((name) =>
-      names.has(name.split(/[.\[]/)[0] ?? name)
-    );
+    const written = [
+      ...new Set([
+        slice.cellName,
+        ...writtenPaths(slice.resolve.body).filter((name) => (name.split(/[.\[]/)[0] ?? name) === slice.cellName)
+      ])
+    ].filter((name) => names.has(name.split(/[.\[]/)[0] ?? name));
     const body = [
       `  if (!${live}) return;`,
       `  ${live} = false;`,

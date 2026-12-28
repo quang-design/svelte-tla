@@ -26,7 +26,11 @@ function reported(findings: HazardFinding[], hazard: HazardKind): HazardFinding[
   return ofHazard(findings, hazard).filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS');
 }
 
-function editorPageFiles(options: { guards: boolean; bumpGenOnSetText: boolean }): Record<string, string> {
+function editorPageFiles(options: {
+  guards: boolean;
+  bumpGenOnSetText: boolean;
+  clearLoadingInFinally?: boolean;
+}): Record<string, string> {
   const afterAwait = options.guards
     ? `      if (token !== this.gen || this.editing) return;
 `
@@ -35,11 +39,20 @@ function editorPageFiles(options: { guards: boolean; bumpGenOnSetText: boolean }
     ? `    this.text = next;
     this.gen += 1;`
     : `    this.text = next;`;
+  const loadingField = options.clearLoadingInFinally ? `  loading = $state(false);\n` : '';
+  const loadingStart = options.clearLoadingInFinally ? `    this.loading = true;\n` : '';
+  const loadingFinally = options.clearLoadingInFinally
+    ? `    } finally {
+      this.loading = false;
+    }
+`
+    : `    }
+`;
   return {
     'src/editor.svelte.ts': `export class EditorState {
   text = $state('hi');
   editing = $state(false);
-  gen = 0;
+${loadingField}  gen = 0;
   snap = '';
   setEditing(next) {
     this.editing = next;
@@ -54,7 +67,7 @@ ${setTextBody}
     if (this.editing) return;
     const token = ++this.gen;
     this.snap = this.text;
-    try {
+${loadingStart}    try {
       const res = await fetch('/expand');
       const data = await res.json();
 ${afterAwait}      const sentence = data.content?.[0]?.text;
@@ -65,8 +78,7 @@ ${afterAwait}      const sentence = data.content?.[0]?.text;
       this.text = sentence;
     } catch {
 ${afterAwait}      this.text = this.snap;
-    }
-  }
+${loadingFinally}  }
 }
 `,
     'src/Editor.svelte': `<script>
@@ -369,6 +381,16 @@ describe('cross-module verify', () => {
 
   it('does not confirm a guarded class expand and prefers a bounds pass for the gated text cell', async () => {
     const root = fixture(editorPageFiles({ guards: true, bumpGenOnSetText: false }));
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  }, 60_000);
+
+  it('verifies a guarded class expand whose finally writes a different cell', async () => {
+    const root = fixture(editorPageFiles({ guards: true, bumpGenOnSetText: false, clearLoadingInFinally: true }));
     const { findings } = await verifyRepo(root);
     const hits = ofHazard(findings, 'stale-async-write');
     expect(hits.length).toBeGreaterThan(0);
