@@ -164,21 +164,42 @@ function attachPropNames(file: ParsedFile): Set<string> {
 
 function functionPropDrivers(file: ParsedFile): Record<string, unknown> {
   const props: Record<string, unknown> = {};
-  if (!/\bIntersectionObserver\b/.test(relatedSource(file))) return props;
+  const source = relatedSource(file);
+  const wantsAttachDrivers = /\bIntersectionObserver\b/.test(source);
+  const wantsAnimateDrivers = /\banimate\b/i.test(source) || wantsAttachDrivers;
+  if (!wantsAttachDrivers && !wantsAnimateDrivers) return props;
   const attachProps = attachPropNames(file);
   for (const name of propsFromFile(file)) {
-    if (/^on[A-Z]/.test(name) || !attachProps.has(name)) continue;
+    if (/^on[A-Z]/.test(name)) continue;
+    if (!attachProps.has(name) && !/^animate/i.test(name)) continue;
     props[name] = (...args: unknown[]) => {
-      const el = args.find((item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object));
+      const el = args.find(
+        (item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object)
+      );
       if (!el) return () => {};
-      const id = setTimeout(() => {
+      let live = true;
+      const timers = new Set<ReturnType<typeof setTimeout>>();
+      const touch = () => {
+        if (!live) return;
         try {
           el.setAttribute('data-svelte-tla-fn', '1');
         } catch {
-          /* detached */
+          live = false;
         }
-      }, 10);
-      return () => clearTimeout(id);
+      };
+      timers.add(setTimeout(touch, 5));
+      timers.add(
+        setTimeout(() => {
+          touch();
+          if (!live) return;
+          timers.add(setTimeout(touch, 5));
+        }, 10)
+      );
+      return () => {
+        live = false;
+        for (const id of timers) clearTimeout(id);
+        timers.clear();
+      };
     };
   }
   return props;
@@ -256,8 +277,14 @@ function collectPatternNames(node: AstNode | undefined, names: string[]): void {
     for (const item of props) {
       const prop = asNode(item);
       if (!prop) continue;
-      if (prop.type === 'RestElement') collectPatternNames(prop, names);
-      else collectPatternNames(asNode(prop.value) ?? asNode(prop.key), names);
+      if (prop.type === 'RestElement') {
+        collectPatternNames(prop, names);
+        continue;
+      }
+      const key = asNode(prop.key);
+      const keyName = !prop.computed ? identName(key) : undefined;
+      if (keyName) names.push(keyName);
+      else collectPatternNames(asNode(prop.value) ?? key, names);
     }
     return;
   }
