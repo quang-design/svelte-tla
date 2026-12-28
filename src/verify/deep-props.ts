@@ -4,7 +4,30 @@ export function deepProps(): Record<string, unknown> {
     const store = new Set<unknown>();
     const fn = function () {};
     return new Proxy(fn, {
-      apply() {
+      apply(_target, _thisArg, args) {
+        const el = (Array.isArray(args) ? args : []).find(
+          (item): item is Element =>
+            Boolean(item) && typeof item === 'object' && 'nodeType' in item && (item as Element).nodeType === 1
+        );
+        if (el) {
+          let live = true;
+          let frame = 0;
+          const tick = () => {
+            if (!live) return;
+            try {
+              el.setAttribute('data-svelte-tla-raf', '1');
+            } catch {
+              live = false;
+              return;
+            }
+            frame = requestAnimationFrame(tick);
+          };
+          frame = requestAnimationFrame(tick);
+          return () => {
+            live = false;
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+          };
+        }
         const value = make();
         return new Proxy(value as object, {
           get(target, prop, recv) {

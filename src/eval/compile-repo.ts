@@ -256,12 +256,15 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const emitted = new Map<string, string>();
   const require = createRequire(join(repoRoot(), 'package.json'));
+  const appRequire = existsSync(join(checkout, 'package.json'))
+    ? createRequire(join(checkout, 'package.json'))
+    : undefined;
   const packages = new Map<string, string>();
   walkPackages(checkout, packages);
   const aliasCache = new Map<string, AliasRule[]>();
   const proxyHrefs = new Set<string>();
 
-  function installedHref(specifier: string): string | undefined {
+  function toolHref(specifier: string): string | undefined {
     try {
       return pathToFileURL(require.resolve(specifier)).href;
     } catch {
@@ -270,6 +273,26 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
       } catch {
         return undefined;
       }
+    }
+  }
+
+  function pinnedRuntime(specifier: string): boolean {
+    return (
+      specifier === 'svelte' ||
+      specifier.startsWith('svelte/') ||
+      specifier === '@sveltejs/kit' ||
+      specifier.startsWith('@sveltejs/kit/')
+    );
+  }
+
+  function installedHref(specifier: string): string | undefined {
+    const fromTool = toolHref(specifier);
+    if (fromTool) return fromTool;
+    if (!appRequire || pinnedRuntime(specifier)) return undefined;
+    try {
+      return pathToFileURL(appRequire.resolve(specifier)).href;
+    } catch {
+      return undefined;
     }
   }
 

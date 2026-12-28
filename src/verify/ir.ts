@@ -3008,6 +3008,32 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             ...safePrint(resolveStmts, markFetchParams(split.resolveFn, thenCtx, method.fn, scope), errors, file.file, line, `${method.name}Resolve`)
           ];
           if (errors.length > before) continue;
+          const resolveGatesEditing =
+            surface.fields.includes('editing') && resolveBody.some((line) => /\bediting\b/.test(line));
+          const genNames = new Set(
+            [...resolveBody.join('\n').matchAll(/\b([A-Za-z_$][\w$]*)\b/g)]
+              .map((match) => match[1]!)
+              .filter((name) => name === 'gen' || name === 'expandGen' || /Gen$/.test(name))
+          );
+          const editorBumpsGen = (body: string[]): boolean =>
+            body.some((line) =>
+              [...genNames].some(
+                (name) =>
+                  new RegExp(`\\b${name}\\s*=`).test(line) || new RegExp(`if \\(\\s*${name}\\s*<`).test(line)
+              )
+            );
+          const gatedEditors = resolveGatesEditing
+            ? editors.map((editor) =>
+                editor.body.some((line) => /^\s*editing\s*=/.test(line)) || editorBumpsGen(editor.body)
+                  ? editor
+                  : action(
+                      editor.name,
+                      [`  editing = ${ctx.editValue};`, ...editor.body],
+                      editor.reinit,
+                      editor.cancelInflight
+                    )
+              )
+            : editors;
           flows.push({
             kind: 'stale-write',
             id: `${file.file}:${line}:${cell}:class`,
@@ -3035,7 +3061,7 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
             ),
             start: action(ident(method.name, 'startAsync'), startBody, prefixLocals),
             resolve: action(`${ident(method.name, 'startAsync')}Resolve`, resolveBody),
-            editors: uniqueActions(editors),
+            editors: uniqueActions(gatedEditors),
             optOutLastWriteWins: nearbyOptOut(surface.file, method.fn)
           });
         }

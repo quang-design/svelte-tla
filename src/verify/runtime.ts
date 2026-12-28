@@ -397,7 +397,12 @@ function resolveIntercepts(state: AsyncIntercepts): void {
   }
   for (const resolve of state.fetchResolvers.splice(0)) {
     state.fetchDelivered = true;
-    resolve(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    resolve(
+      new Response(JSON.stringify({ content: [{ text: 'fromFetch' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
   }
 }
 
@@ -489,61 +494,6 @@ function popRejectionSwallow(): void {
   }
 }
 
-function installTimerProbe(counts: Record<string, number>): TimerControls {
-  const originalTimeout = globalThis.setTimeout.bind(globalThis);
-  const originalInterval = globalThis.setInterval.bind(globalThis);
-  const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
-  const originalRaf =
-    typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
-  const held: Array<() => void> = [];
-  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalTimeout(handler as never, timeout, ...args);
-  }) as unknown as typeof setTimeout;
-  globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalInterval(handler as never, timeout, ...args);
-  }) as unknown as typeof setInterval;
-  if (originalRaf) {
-    globalThis.requestAnimationFrame = ((handler: FrameRequestCallback) => {
-      counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-      return originalRaf(handler);
-    }) as typeof requestAnimationFrame;
-  }
-  globalThis.queueMicrotask = ((handler: VoidFunction) => {
-    held.push(handler);
-  }) as typeof queueMicrotask;
-  const discard = () => {
-    held.length = 0;
-  };
-  return Object.assign(
-    () => {
-      discard();
-      globalThis.setTimeout = originalTimeout as typeof setTimeout;
-      globalThis.setInterval = originalInterval as typeof setInterval;
-      if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
-      globalThis.queueMicrotask = originalMicrotask;
-    },
-    {
-      flush: () => {
-        while (held.length > 0) {
-          const run = held.shift();
-          if (run) {
-            try {
-              run();
-            } catch {
-              /* mount/effect noise */
-            }
-          }
-        }
-      },
-      endDrain: () => {},
-      discard,
-      beginTeardown: () => {}
-    }
-  );
-}
-
 function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): TimerControls {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
@@ -625,7 +575,6 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
     }) as typeof requestAnimationFrame;
   }
   globalThis.queueMicrotask = ((handler: VoidFunction) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
     held.push(handler);
   }) as typeof queueMicrotask;
   const restore = Object.assign(
@@ -713,9 +662,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(source) ||
     /\bIntersectionObserver\b/.test(source);
   const restoreObserver = /\bIntersectionObserver\b/.test(source) ? installIntersectingObserver() : () => {};
-  const restoreTimers: TimerControls = wantsTimers
-    ? installTimerIntercepts(unmounted, counts)
-    : installTimerProbe(counts);
+  const restoreTimers: TimerControls = installTimerIntercepts(unmounted, counts);
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
@@ -913,6 +860,45 @@ function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, ce
   return false;
 }
 
+function cellFromFinding(finding: HazardFinding): string | undefined {
+  const match = /concurrent edit of (?:\S+#)?([A-Za-z_$][\w$]*)/.exec(finding.message);
+  return match?.[1];
+}
+
+function liveEditFields(target: HTMLElement): HTMLElement[] {
+  return [...target.querySelectorAll('input, textarea, [contenteditable]')].filter(
+    (node): node is HTMLElement => node instanceof HTMLElement
+  );
+}
+
+function driveLiveEdit(target: HTMLElement, value: string): boolean {
+  const fields = liveEditFields(target);
+  const editable =
+    fields.find((node) => node.hasAttribute('contenteditable')) ??
+    fields.find((node) => node instanceof HTMLTextAreaElement) ??
+    fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
+  if (!editable) return false;
+  if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
+    editable.value = value;
+    editable.dispatchEvent(new Event('input', { bubbles: true }));
+    editable.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  editable.textContent = value;
+  editable.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+}
+
+function clickMatchingButton(target: HTMLElement, pattern: RegExp): boolean {
+  const buttons = [...target.querySelectorAll('button, [role="button"]')].filter(
+    (node): node is HTMLElement => node instanceof HTMLElement
+  );
+  const hit = buttons.find((node) => pattern.test((node.textContent ?? '').trim()));
+  if (!hit) return false;
+  hit.click();
+  return true;
+}
+
 async function confirmStaleAsyncWrite(
   repo: string,
   file: ParsedFile | undefined,
@@ -996,22 +982,25 @@ async function confirmStaleAsyncWrite(
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
     if (!form) editBtn?.click();
-    const staleFlow = extractAppModel(discoverRepo(repo)).flows.find(
-      (item) => item.kind === 'stale-write' && item.file === file.file && item.line === finding.line
-    ) ?? extractAppModel(discoverRepo(repo)).flows.find((item) => item.kind === 'stale-write' && item.file === file.file);
-    const droveBind = driveBoundEdit(
-      target,
-      textAfterEdit,
-      file,
-      staleFlow?.kind === 'stale-write' ? staleFlow.cellName : boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined
-    );
+    flushSync();
+    await yieldRuntime(flushSync);
+    const cell = cellFromFinding(finding);
+    const droveBind =
+      driveBoundEdit(target, textAfterEdit, file, cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)) ||
+      driveLiveEdit(target, textAfterEdit);
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
-    if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source)) {
+    if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source) && /\$props\s*\(/.test(file.source)) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
     flushSync();
+    if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+      counts.edit = (counts.edit ?? 0) + 1;
+      flushSync();
+      await yieldRuntime(flushSync);
+    }
     const midEdit = viewSnapshot(target);
-    const editLanded = midEdit !== beforeEdit || fieldShows(target, textAfterEdit);
+    const typed = fieldShows(target, textAfterEdit) || midEdit.includes(textAfterEdit);
+    const editLanded = typed || (liveEditFields(target).length === 0 && midEdit !== beforeEdit);
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {
@@ -1090,15 +1079,6 @@ export async function confirmEffectAsync(
       evidence: `runtime: could not remount ${file.file}: ${experiment.error ?? 'unknown error'}`
     };
   }
-    if (
-    control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
-    !/\b(?:XMLHttpRequest|Promise)\b/.test(relatedSource(file))
-  ) {
-    return {
-      verdict: 'FALSE_POSITIVE_RULED_OUT',
-      evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`
-    };
-  }
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
@@ -1115,6 +1095,15 @@ export async function confirmEffectAsync(
     return {
       verdict: 'CONFIRMED_BUG',
       evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, lateWrite=${lateWrite}, controlStopCalls=${control.stopCalls})`
+    };
+  }
+  if (
+    control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
+    !/\b(?:XMLHttpRequest|Promise)\b/.test(relatedSource(file))
+  ) {
+    return {
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`
     };
   }
   if (experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1) {
