@@ -285,12 +285,18 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     );
   }
 
+  function appRuntimePackage(specifier: string): boolean {
+    return /^(animejs|gsap|@tweenjs\/tween\.js|raf-ticker)(\/|$)/.test(specifier);
+  }
+
   function installedHref(specifier: string): string | undefined {
     const fromTool = toolHref(specifier);
     if (fromTool) return fromTool;
-    if (!appRequire || pinnedRuntime(specifier)) return undefined;
+    if (!appRequire || pinnedRuntime(specifier) || !appRuntimePackage(specifier)) return undefined;
     try {
-      return pathToFileURL(appRequire.resolve(specifier)).href;
+      const resolved = appRequire.resolve(specifier);
+      if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
+      return pathToFileURL(resolved).href;
     } catch {
       return undefined;
     }
