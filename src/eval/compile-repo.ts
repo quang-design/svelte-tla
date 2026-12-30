@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'acorn';
 import { compile, compileModule } from 'svelte/compiler';
 import { repoRoot, resolvePackageFile } from '../models.ts';
@@ -322,19 +322,46 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     return names.some((name) => specifier === name || specifier.startsWith(name + '/'));
   }
 
-  function installedHref(specifier: string): string | undefined {
+  function installedPath(specifier: string): string | undefined {
     if (stubbedAppPackage(specifier)) return undefined;
-    const fromTool = toolHref(specifier);
-    if (fromTool) return fromTool;
+    try {
+      const fromTool = require.resolve(specifier);
+      if (isFile(fromTool)) return fromTool;
+    } catch {
+      try {
+        const href = import.meta.resolve(specifier);
+        if (href.startsWith('file:')) {
+          const resolved = fileURLToPath(href);
+          if (isFile(resolved)) return resolved;
+        }
+      } catch {
+      }
+    }
     if (!appRequire || pinnedRuntime(specifier)) return undefined;
     try {
       const resolved = appRequire.resolve(specifier);
       if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
       if (!isFile(resolved)) return undefined;
-      return pathToFileURL(resolved).href;
+      return resolved;
     } catch {
       return undefined;
     }
+  }
+
+  function installedNeedsEmit(absPath: string): boolean {
+    if (absPath.endsWith('.ts') || absPath.endsWith('.mts') || absPath.endsWith('.cts')) return true;
+    if (!absPath.endsWith('.js') && !absPath.endsWith('.mjs')) return false;
+    try {
+      return /['"]\$(?:app|env|lib)\//.test(readFileSync(absPath, 'utf8'));
+    } catch {
+      return false;
+    }
+  }
+
+  function installedHref(specifier: string): string | undefined {
+    const resolved = installedPath(specifier);
+    if (!resolved || installedNeedsEmit(resolved)) return undefined;
+    return pathToFileURL(resolved).href;
   }
 
   function writeOut(name: string, source: string): string {
@@ -1180,8 +1207,8 @@ export default z;
     if (specifier.startsWith('$app/') || specifier.startsWith('$env/') || stubbedAppPackage(specifier)) {
       return stubHref(specifier, statement);
     }
-    const installed = installedHref(specifier);
-    if (installed) return installed;
+    const installed = installedPath(specifier);
+    if (installed) return installedNeedsEmit(installed) ? emit(installed, generate) : pathToFileURL(installed).href;
     return stubHref(specifier, statement);
   }
 

@@ -1779,4 +1779,48 @@ export function createPlayback() {
     const hits = findings.filter((finding) => finding.hazard === 'async-onmount-cleanup');
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   }, 60_000);
+
+  it('rewrites $app imports from an installed TypeScript package', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'kit-ui-app',
+        type: 'module',
+        dependencies: { 'kit-ui': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/kit-ui/package.json': JSON.stringify({
+        name: 'kit-ui',
+        type: 'module',
+        exports: { '.': './index.ts' }
+      }),
+      'node_modules/kit-ui/index.ts': `import { page } from '$app/state';
+export function path() {
+  return page.url.pathname;
+}
+`,
+      'src/App.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { path } from 'kit-ui';
+  let href = $state('');
+  onMount(() => {
+    href = path();
+  });
+</script>
+<p>{href}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain(join(root, 'node_modules/kit-ui/index.ts'));
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('/');
+    unmount(instance);
+    target.remove();
+  });
 });
