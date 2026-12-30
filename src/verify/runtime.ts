@@ -413,7 +413,7 @@ function installAsyncIntercepts(wrapFetch: boolean): AsyncIntercepts {
   return state;
 }
 
-function resolveIntercepts(state: AsyncIntercepts, fetchBody: unknown = []): void {
+function resolveIntercepts(state: AsyncIntercepts, fetchBody?: unknown): void {
   for (const resolve of state.gumResolvers.splice(0)) {
     state.streamDelivered = true;
     resolve(
@@ -424,7 +424,7 @@ function resolveIntercepts(state: AsyncIntercepts, fetchBody: unknown = []): voi
   }
   for (const resolve of state.fetchResolvers.splice(0)) {
     state.fetchDelivered = true;
-    resolve(jsonResponse(fetchBody));
+    resolve(fetchBody === undefined ? defaultFetchResponse() : jsonResponse(fetchBody));
   }
 }
 
@@ -2055,6 +2055,34 @@ function observedHostText(
 
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+function defaultFetchJson(): unknown[] {
+  const content = [{ text: 'fromFetch' }];
+  return new Proxy([] as unknown[], {
+    get(target, prop, receiver) {
+      if (prop === 'content') return content;
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (prop === 'content') return true;
+      return Reflect.has(target, prop);
+    }
+  });
+}
+
+function defaultFetchResponse(): Response {
+  const payload = defaultFetchJson();
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'Content-Type': 'application/json' }),
+    json: async () => payload,
+    text: async () => '[]',
+    clone() {
+      return defaultFetchResponse();
+    }
+  } as unknown as Response;
 }
 
 const TIMEOUT = Symbol('timeout');

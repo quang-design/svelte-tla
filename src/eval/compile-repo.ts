@@ -319,13 +319,18 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
 
   function installedHref(specifier: string): string | undefined {
     if (stubbedAppPackage(specifier)) return undefined;
-    const fromTool = toolHref(specifier);
-    if (fromTool) return fromTool;
-    if (!appRequire || pinnedRuntime(specifier)) return undefined;
+    return toolHref(specifier);
+  }
+
+  function appPackagePath(specifier: string): string | undefined {
+    if (stubbedAppPackage(specifier) || pinnedRuntime(specifier)) return undefined;
+    if (toolHref(specifier)) return undefined;
+    if (!appRequire) return undefined;
     try {
       const resolved = appRequire.resolve(specifier);
       if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
-      return pathToFileURL(resolved).href;
+      if (!isFile(resolved)) return undefined;
+      return resolved;
     } catch {
       return undefined;
     }
@@ -1153,6 +1158,7 @@ export default z;
       const base = bare.startsWith('/') ? bare : join(dirname(fromFile), bare);
       const found = resolveFile(base);
       if (isAsset) return emitAssetModule(found, query, `${fromFile}:${specifier}`);
+      if (bare.endsWith('.css') || found?.endsWith('.css')) return stubHref(bare, statement);
       if (!found) throw new Error(`missing relative import ${specifier} from ${fromFile}`);
       return emit(found, generate);
     }
@@ -1175,6 +1181,8 @@ export default z;
     }
     const installed = installedHref(specifier);
     if (installed) return installed;
+    const appPath = appPackagePath(specifier);
+    if (appPath) return emit(appPath, generate);
     return stubHref(specifier, statement);
   }
 

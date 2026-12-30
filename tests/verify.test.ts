@@ -3466,6 +3466,34 @@ export async function load({ fetch }) {
     expect(result.evidence ?? '').not.toMatch(/could not mount/);
   });
 
+  it('resolves default intercept fetch with nested content for object-field continuations', async () => {
+    const root = fixture({
+      'src/Expand.svelte': `<script>
+  function paint(node) {
+    fetch('/expand').then((res) => res.json()).then((data) => {
+      node.textContent = data.content[0].text;
+    });
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Expand.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 8,
+      hazard: 'attach-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'attach'
+    });
+    expect(result.evidence ?? '').not.toMatch(/could not mount/);
+    expect(result.evidence ?? '').not.toMatch(/Cannot read propert/);
+    expect(result.verdict).toBe('CONFIRMED_BUG');
+    expect(result.evidence ?? '').toMatch(/lateWrite=true/);
+  });
+
   it('confirms a telescopic fromFetch overwrite when expand guards are removed', async () => {
     const root = fixture({
       'src/Expand.svelte': `<script>

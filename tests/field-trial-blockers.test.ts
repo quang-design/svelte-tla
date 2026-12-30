@@ -1639,7 +1639,72 @@ export function createPlayback() {
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
     const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
     const emitted = readFileSync(fileURLToPath(href), 'utf8');
-    expect(emitted).toContain('node_modules/frame-loop');
+    expect(emitted).toContain('svelte-tla-eval');
+    expect(emitted).not.toContain(join(root, 'node_modules/frame-loop'));
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('rewrites nested app package imports through emit', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'raf-kit-app',
+        type: 'module',
+        dependencies: { 'raf-kit': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/raf-kit/package.json': JSON.stringify({
+        name: 'raf-kit',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/raf-kit/index.js': `export { start } from './child.js';\n`,
+      'node_modules/raf-kit/child.js': `export function start(el) {
+  let live = true;
+  let frame = 0;
+  const tick = () => {
+    if (!live) return;
+    el.setAttribute('data-raf-kit', '1');
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+  return () => { live = false; cancelAnimationFrame(frame); };
+}
+`,
+      'src/playback.ts': `import type { Attachment } from 'svelte/attachments';
+import { start } from 'raf-kit';
+export function createPlayback() {
+  let ticks = 0;
+  const attach: Attachment<HTMLElement> = (el) => {
+    start(el);
+    setTimeout(() => {
+      ticks += 1;
+      el.setAttribute('data-ticks', String(ticks));
+    }, 10000);
+  };
+  return { attach };
+}
+`,
+      'src/Card.svelte': `<script>
+  import { createPlayback } from './playback.ts';
+  const playback = createPlayback();
+</script>
+<div {@attach playback.attach}></div>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const compiler = createCompiler(root);
+    const href = compiler.emit(join(root, 'src/playback.ts'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain('svelte-tla-eval');
+    expect(emitted).not.toContain(join(root, 'node_modules/raf-kit'));
+    const entryHref = compiler.emit(join(root, 'node_modules/raf-kit/index.js'));
+    const entry = readFileSync(fileURLToPath(entryHref), 'utf8');
+    expect(entryHref).toContain('svelte-tla-eval');
+    expect(entry).toContain('svelte-tla-eval');
+    expect(entry).not.toContain(join(root, 'node_modules/raf-kit/child.js'));
+    expect(entry).not.toMatch(/from ['"]\.\/child\.js['"]/);
     const { findings } = await verifyRepo(root);
     const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
