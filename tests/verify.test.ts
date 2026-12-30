@@ -3768,4 +3768,70 @@ export async function load({ fetch }) {
     expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
     expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
   });
+
+  it('confirms a child draft textarea overwrite when a hidden or extra input desyncs field order', async () => {
+    const root = fixture({
+      'src/Editor.svelte': `<script>
+  let { editor } = $props();
+  let draft = $state('');
+  function handleClick() {
+    if (!editor.editing) {
+      draft = editor.text;
+      editor.setEditing(true);
+      return;
+    }
+    editor.setText(draft);
+    editor.setEditing(false);
+  }
+</script>
+<button onclick={handleClick}>{editor.editing ? 'Done' : 'Edit'}</button>
+{#if editor.editing}
+  <textarea bind:value={draft}></textarea>
+{:else}
+  <p>{editor.text}</p>
+{/if}`,
+      'src/Page.svelte': `<script>
+  import Editor from './Editor.svelte';
+  let text = $state('hi');
+  let editing = $state(false);
+  let csrf = $state('token');
+  let note = $state('');
+  const editor = {
+    get text() { return text; },
+    get editing() { return editing; },
+    setEditing(next) { editing = next; },
+    setText(next) { text = next; }
+  };
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    const sentence = data.content?.[0]?.text;
+    if (typeof sentence !== 'string') return;
+    text = sentence;
+  };
+</script>
+<input type="hidden" bind:value={csrf} />
+<Editor {editor} />
+<input bind:value={note} />
+<button onclick={() => onWordClick()}>go</button>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Page.svelte',
+        line: 3,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Page.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
+  });
 });

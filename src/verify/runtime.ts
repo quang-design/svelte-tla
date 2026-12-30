@@ -840,25 +840,71 @@ function bindName(node: AstNode): string | undefined {
   return undefined;
 }
 
-function fieldBinds(file: ParsedFile): Array<string | undefined> {
-  const names: Array<string | undefined> = [];
+type EditFieldKind = 'contenteditable' | 'textarea' | 'input';
+
+function astEditFieldKind(node: AstNode): EditFieldKind | undefined {
+  const tag = typeof node.name === 'string' ? node.name : '';
+  const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+  const contenteditable = attrs.some((item) => {
+    const attr = asNode(item);
+    return attr?.type === 'Attribute' && attr.name === 'contenteditable';
+  });
+  if (contenteditable) return 'contenteditable';
+  if (tag === 'textarea') return 'textarea';
+  if (tag === 'input') return 'input';
+  return undefined;
+}
+
+function astEditFields(file: ParsedFile): Array<{ kind: EditFieldKind; bind: string | undefined }> {
+  const fields: Array<{ kind: EditFieldKind; bind: string | undefined }> = [];
   const template = asNode(file.template);
-  if (!template) return names;
+  if (!template) return fields;
   walkAst(template, (node) => {
     if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
-    const tag = typeof node.name === 'string' ? node.name : '';
-    const attrs = Array.isArray(node.attributes) ? node.attributes : [];
-    const editable =
-      tag === 'input' ||
-      tag === 'textarea' ||
-      attrs.some((item) => {
-        const attr = asNode(item);
-        return attr?.type === 'Attribute' && attr.name === 'contenteditable';
-      });
-    if (!editable) return;
-    names.push(bindName(node));
+    const kind = astEditFieldKind(node);
+    if (!kind) return;
+    fields.push({ kind, bind: bindName(node) });
   });
-  return names;
+  return fields;
+}
+
+function fieldBinds(file: ParsedFile): Array<string | undefined> {
+  return astEditFields(file).map((field) => field.bind);
+}
+
+function liveFieldKind(node: HTMLElement): EditFieldKind | undefined {
+  if (node.hasAttribute('contenteditable')) return 'contenteditable';
+  if (node instanceof HTMLTextAreaElement) return 'textarea';
+  if (node instanceof HTMLInputElement) return 'input';
+  return undefined;
+}
+
+function liveFieldBindIfKnown(
+  node: HTMLElement,
+  target: HTMLElement,
+  file: ParsedFile
+): { known: true; bind: string | undefined } | { known: false } {
+  const kind = liveFieldKind(node);
+  if (!kind) return { known: false };
+  const ast = astEditFields(file).filter((field) => field.kind === kind);
+  const live = liveEditFields(target).filter((field) => liveFieldKind(field) === kind);
+  if (ast.length === 0) return { known: true, bind: undefined };
+  if (ast.length === 1 && live.length === 1 && live[0] === node) {
+    return { known: true, bind: ast[0]?.bind };
+  }
+  return { known: false };
+}
+
+function liveFieldAllowed(
+  node: HTMLElement,
+  target: HTMLElement,
+  file: ParsedFile | undefined,
+  cell: string | undefined
+): boolean {
+  if (!cell || !file) return true;
+  const known = liveFieldBindIfKnown(node, target, file);
+  if (!known.known || !known.bind) return true;
+  return known.bind === cell;
 }
 
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
@@ -894,20 +940,11 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
 }
 
 function driveLiveEdit(target: HTMLElement, value: string, file?: ParsedFile, cell?: string): boolean {
-  const fields = liveEditFields(target);
-  const binds = file ? fieldBinds(file) : [];
-  const ranked = fields.map((node, index) => ({
-    node,
-    bind: index < binds.length ? binds[index] : undefined
-  }));
-  const usable = ranked.filter((item) => !cell || !item.bind || item.bind === cell);
+  const usable = liveEditFields(target).filter((node) => liveFieldAllowed(node, target, file, cell));
   const editable =
-    usable.find((item) => item.node.hasAttribute('contenteditable'))?.node ??
-    usable.find((item) => item.node instanceof HTMLTextAreaElement)?.node ??
-    usable.find(
-      (item) =>
-        item.node instanceof HTMLInputElement && item.node.type !== 'hidden' && item.node.type !== 'submit'
-    )?.node;
+    usable.find((node) => node.hasAttribute('contenteditable')) ??
+    usable.find((node) => node instanceof HTMLTextAreaElement) ??
+    usable.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
   if (!editable) return false;
   if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
     editable.value = value;
