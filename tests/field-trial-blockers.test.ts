@@ -1780,6 +1780,56 @@ export function createPlayback() {
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   }, 60_000);
 
+  it('resolves the import entry when a package also ships a require build', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'dual-i18n-app',
+        type: 'module',
+        dependencies: { 'dual-i18n': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/dual-i18n/package.json': JSON.stringify({
+        name: 'dual-i18n',
+        type: 'module',
+        main: './index.cjs',
+        module: './index.js',
+        exports: {
+          '.': {
+            require: './index.cjs',
+            import: './index.js'
+          }
+        }
+      }),
+      'node_modules/dual-i18n/index.cjs': `module.exports = { default: { default: class {} } };\n`,
+      'node_modules/dual-i18n/index.js': `export default class DualI18n {
+  constructor() {
+    this.ok = true;
+  }
+}
+`,
+      'src/App.svelte': `<script>
+  import DualI18n from 'dual-i18n';
+  const i18n = new DualI18n();
+</script>
+<p>{i18n.ok ? 'ready' : 'no'}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain(join(root, 'node_modules/dual-i18n/index.js'));
+    expect(emitted).not.toContain('index.cjs');
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('ready');
+    unmount(instance);
+    target.remove();
+  });
+
   it('rewrites $app imports from an installed TypeScript package', async () => {
     const root = fixture({
       'package.json': JSON.stringify({

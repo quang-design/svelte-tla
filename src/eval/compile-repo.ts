@@ -322,7 +322,7 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     return names.some((name) => specifier === name || specifier.startsWith(name + '/'));
   }
 
-  function installedPath(specifier: string): string | undefined {
+  function installedPath(specifier: string, fromFile = checkout): string | undefined {
     if (stubbedAppPackage(specifier)) return undefined;
     try {
       const fromTool = require.resolve(specifier);
@@ -337,7 +337,17 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
       } catch {
       }
     }
-    if (!appRequire || pinnedRuntime(specifier)) return undefined;
+    if (pinnedRuntime(specifier)) return undefined;
+    const roots = [dirname(fromFile), checkout];
+    for (const root of roots) {
+      try {
+        const resolved = Bun.resolveSync(specifier, root);
+        if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
+        if (isFile(resolved)) return resolved;
+      } catch {
+      }
+    }
+    if (!appRequire) return undefined;
     try {
       const resolved = appRequire.resolve(specifier);
       if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
@@ -358,8 +368,8 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
     }
   }
 
-  function installedHref(specifier: string): string | undefined {
-    const resolved = installedPath(specifier);
+  function installedHref(specifier: string, fromFile = checkout): string | undefined {
+    const resolved = installedPath(specifier, fromFile);
     if (!resolved || installedNeedsEmit(resolved)) return undefined;
     return pathToFileURL(resolved).href;
   }
@@ -1207,7 +1217,7 @@ export default z;
     if (specifier.startsWith('$app/') || specifier.startsWith('$env/') || stubbedAppPackage(specifier)) {
       return stubHref(specifier, statement);
     }
-    const installed = installedPath(specifier);
+    const installed = installedPath(specifier, fromFile);
     if (installed) return installedNeedsEmit(installed) ? emit(installed, generate) : pathToFileURL(installed).href;
     return stubHref(specifier, statement);
   }
