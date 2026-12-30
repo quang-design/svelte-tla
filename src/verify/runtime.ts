@@ -893,12 +893,13 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
   );
 }
 
-function driveLiveEdit(target: HTMLElement, value: string): boolean {
+function driveLiveEdit(target: HTMLElement, value: string, contentEditableOnly = false): boolean {
   const fields = liveEditFields(target);
-  const editable =
-    fields.find((node) => node.hasAttribute('contenteditable')) ??
-    fields.find((node) => node instanceof HTMLTextAreaElement) ??
-    fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
+  const editable = contentEditableOnly
+    ? fields.find((node) => node.hasAttribute('contenteditable'))
+    : (fields.find((node) => node.hasAttribute('contenteditable')) ??
+      fields.find((node) => node instanceof HTMLTextAreaElement) ??
+      fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit'));
   if (!editable) return false;
   if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
     editable.value = value;
@@ -982,7 +983,7 @@ async function confirmStaleAsyncWrite(
     );
     for (const field of boundFields) {
       if (field.value) continue;
-      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'user-edit';
+      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'fixture-prefill';
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.dispatchEvent(new Event('change', { bubbles: true }));
       counts.edit = (counts.edit ?? 0) + 1;
@@ -1007,17 +1008,25 @@ async function confirmStaleAsyncWrite(
     flushSync();
     await yieldRuntime(flushSync);
     const cell = cellFromFinding(finding);
-    const droveBind =
-      driveBoundEdit(target, textAfterEdit, file, cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)) ||
-      driveLiveEdit(target, textAfterEdit);
+    const droveBound = driveBoundEdit(
+      target,
+      textAfterEdit,
+      file,
+      cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)
+    );
+    const droveLive = droveBound ? false : driveLiveEdit(target, textAfterEdit, Boolean(cell));
+    const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
-    if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source) && /\$props\s*\(/.test(file.source)) {
+    const replayedTextChange =
+      typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source) && /\$props\s*\(/.test(file.source);
+    if (replayedTextChange) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
     flushSync();
     const editedView = viewSnapshot(target);
-    const editApplied =
-      droveBind || fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
+    const landedEdit = fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
+    const editApplied = ((droveBound || droveLive) && landedEdit) || replayedTextChange;
+    const fieldsDuringEdit = liveEditFields(target).length;
     if (!form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
       counts.edit = (counts.edit ?? 0) + 1;
       flushSync();
@@ -1025,7 +1034,10 @@ async function confirmStaleAsyncWrite(
     }
     const midEdit = viewSnapshot(target);
     const typed = fieldShows(target, textAfterEdit) || midEdit.includes(textAfterEdit);
-    const editLanded = typed || (liveEditFields(target).length === 0 && midEdit !== beforeEdit);
+    const fieldsCleared = liveEditFields(target).length === 0;
+    const viewChanged = midEdit !== beforeEdit;
+    const editLanded =
+      typed || (editApplied && fieldsCleared && viewChanged) || (fieldsDuringEdit === 0 && fieldsCleared && viewChanged);
     resolveIntercepts(intercepts, { content: [{ text: 'fromFetch' }] });
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {
