@@ -2084,17 +2084,12 @@ function defaultFetchJson(): unknown[] {
 }
 
 function defaultFetchResponse(): Response {
-  const payload = defaultFetchJson();
-  return {
-    ok: true,
-    status: 200,
-    headers: new Headers({ 'Content-Type': 'application/json' }),
-    json: async () => payload,
-    text: async () => '[]',
-    clone() {
-      return defaultFetchResponse();
-    }
-  } as unknown as Response;
+  const res = new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  Object.defineProperty(res, 'json', {
+    configurable: true,
+    value: async () => defaultFetchJson()
+  });
+  return res;
 }
 
 const TIMEOUT = Symbol('timeout');

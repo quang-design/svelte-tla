@@ -1639,14 +1639,13 @@ export function createPlayback() {
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
     const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
     const emitted = readFileSync(fileURLToPath(href), 'utf8');
-    expect(emitted).toContain('svelte-tla-eval');
-    expect(emitted).not.toContain(join(root, 'node_modules/frame-loop'));
+    expect(emitted).toContain(join(root, 'node_modules/frame-loop'));
     const { findings } = await verifyRepo(root);
     const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   }, 60_000);
 
-  it('rewrites nested app package imports through emit', async () => {
+  it('resolves nested app package imports from the installed file', async () => {
     const root = fixture({
       'package.json': JSON.stringify({
         name: 'raf-kit-app',
@@ -1694,17 +1693,10 @@ export function createPlayback() {
 `
     });
     const { createCompiler } = await import('../src/eval/compile-repo.ts');
-    const compiler = createCompiler(root);
-    const href = compiler.emit(join(root, 'src/playback.ts'));
+    const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
     const emitted = readFileSync(fileURLToPath(href), 'utf8');
-    expect(emitted).toContain('svelte-tla-eval');
-    expect(emitted).not.toContain(join(root, 'node_modules/raf-kit'));
-    const entryHref = compiler.emit(join(root, 'node_modules/raf-kit/index.js'));
-    const entry = readFileSync(fileURLToPath(entryHref), 'utf8');
-    expect(entryHref).toContain('svelte-tla-eval');
-    expect(entry).toContain('svelte-tla-eval');
-    expect(entry).not.toContain(join(root, 'node_modules/raf-kit/child.js'));
-    expect(entry).not.toMatch(/from ['"]\.\/child\.js['"]/);
+    expect(emitted).toContain(join(root, 'node_modules/raf-kit'));
+    expect(readFileSync(join(root, 'node_modules/raf-kit/index.js'), 'utf8')).toMatch(/from ['"]\.\/child\.js['"]/);
     const { findings } = await verifyRepo(root);
     const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
     expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');

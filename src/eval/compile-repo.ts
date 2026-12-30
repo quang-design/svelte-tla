@@ -319,18 +319,14 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
 
   function installedHref(specifier: string): string | undefined {
     if (stubbedAppPackage(specifier)) return undefined;
-    return toolHref(specifier);
-  }
-
-  function appPackagePath(specifier: string): string | undefined {
-    if (stubbedAppPackage(specifier) || pinnedRuntime(specifier)) return undefined;
-    if (toolHref(specifier)) return undefined;
-    if (!appRequire) return undefined;
+    const fromTool = toolHref(specifier);
+    if (fromTool) return fromTool;
+    if (!appRequire || pinnedRuntime(specifier)) return undefined;
     try {
       const resolved = appRequire.resolve(specifier);
       if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
       if (!isFile(resolved)) return undefined;
-      return resolved;
+      return pathToFileURL(resolved).href;
     } catch {
       return undefined;
     }
@@ -1181,8 +1177,6 @@ export default z;
     }
     const installed = installedHref(specifier);
     if (installed) return installed;
-    const appPath = appPackagePath(specifier);
-    if (appPath) return emit(appPath, generate);
     return stubHref(specifier, statement);
   }
 

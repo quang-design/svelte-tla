@@ -3494,6 +3494,40 @@ export async function load({ fetch }) {
     expect(result.evidence ?? '').toMatch(/lateWrite=true/);
   });
 
+  it('fulfills default intercept fetch with a real Response that supports arrayBuffer', async () => {
+    const root = fixture({
+      'src/FetchShape.svelte': `<script>
+  function paint(node) {
+    fetch('/shape').then(async (res) => {
+      if (!(res instanceof Response)) throw new Error('fetch result was not a Response');
+      const buf = await res.clone().arrayBuffer();
+      if (!(buf instanceof ArrayBuffer)) throw new Error('arrayBuffer failed');
+      const data = await res.json();
+      node.textContent = data.content[0].text;
+    });
+  }
+</script>
+<div {@attach paint}></div>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('FetchShape.svelte'));
+    expect(file).toBeDefined();
+    const result = await confirmEffectAsync(root, file, {
+      file: file!.file,
+      line: 12,
+      hazard: 'attach-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'attach'
+    });
+    expect(result.evidence ?? '').not.toMatch(/could not mount/);
+    expect(result.evidence ?? '').not.toMatch(/was not a Response/);
+    expect(result.evidence ?? '').not.toMatch(/arrayBuffer failed/);
+    expect(result.evidence ?? '').not.toMatch(/Cannot read propert/);
+    expect(result.verdict).toBe('CONFIRMED_BUG');
+    expect(result.evidence ?? '').toMatch(/lateWrite=true/);
+  });
+
   it('confirms a telescopic fromFetch overwrite when expand guards are removed', async () => {
     const root = fixture({
       'src/Expand.svelte': `<script>
