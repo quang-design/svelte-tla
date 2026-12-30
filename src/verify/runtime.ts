@@ -822,6 +822,16 @@ function fieldShows(target: HTMLElement, value: string): boolean {
   return [...target.querySelectorAll('input, textarea, [contenteditable]')].some((node) => fieldValue(node) === value);
 }
 
+function renderedCellText(target: HTMLElement): string {
+  const clone = target.cloneNode(true) as HTMLElement;
+  for (const node of clone.querySelectorAll('input, textarea, [contenteditable]')) node.remove();
+  return clone.textContent ?? '';
+}
+
+function cellRendered(target: HTMLElement, value: string): boolean {
+  return renderedCellText(target).includes(value);
+}
+
 function fieldShowsValue(snapshot: string, value: string): boolean {
   return snapshot.split('\n').includes(value);
 }
@@ -862,35 +872,6 @@ function fieldBinds(file: ParsedFile): Array<string | undefined> {
   return names;
 }
 
-function fileHasChildComponent(file: ParsedFile): boolean {
-  const template = asNode(file.template);
-  if (!template) return false;
-  let found = false;
-  walkAst(template, (node) => {
-    if (node.type === 'Component' || node.type === 'InlineComponent' || node.type === 'SvelteComponent') {
-      found = true;
-    }
-  });
-  return found;
-}
-
-function liveFieldAllowed(
-  node: HTMLElement,
-  target: HTMLElement,
-  file: ParsedFile | undefined,
-  cell: string | undefined
-): boolean {
-  if (!cell || !file) return true;
-  if (fileHasChildComponent(file)) return true;
-  const fields = liveEditFields(target);
-  const binds = fieldBinds(file);
-  if (fields.length !== binds.length) return true;
-  const index = fields.indexOf(node);
-  if (index < 0) return true;
-  const bind = binds[index];
-  return !bind || bind === cell;
-}
-
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
   if (!cell) return false;
   const fields = [...target.querySelectorAll('input, textarea, [contenteditable]')];
@@ -923,20 +904,14 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
   );
 }
 
-function liveEditCandidates(
-  target: HTMLElement,
-  file: ParsedFile | undefined,
-  cell: string | undefined,
-  before: HTMLElement[]
-): HTMLElement[] {
+function liveEditCandidates(target: HTMLElement, before: HTMLElement[]): HTMLElement[] {
   const live = liveEditFields(target);
   const appeared = live.filter((node) => !before.includes(node));
-  const source = appeared.length > 0 ? appeared : live;
-  const usable = source.filter((node) => liveFieldAllowed(node, target, file, cell));
+  const source = [...appeared, ...live.filter((node) => before.includes(node))];
   const ranked = [
-    ...usable.filter((node) => node.hasAttribute('contenteditable')),
-    ...usable.filter((node) => node instanceof HTMLTextAreaElement),
-    ...usable.filter(
+    ...source.filter((node) => node.hasAttribute('contenteditable')),
+    ...source.filter((node) => node instanceof HTMLTextAreaElement),
+    ...source.filter(
       (node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit'
     )
   ];
@@ -958,19 +933,6 @@ function restoreLiveFields(snapshot: Array<{ node: HTMLElement; value: string }>
   for (const field of snapshot) {
     typeLiveField(field.node, field.value);
   }
-}
-
-function driveLiveEdit(
-  target: HTMLElement,
-  value: string,
-  file?: ParsedFile,
-  cell?: string,
-  before: HTMLElement[] = []
-): boolean {
-  const editable = liveEditCandidates(target, file, cell, before)[0];
-  if (!editable) return false;
-  typeLiveField(editable, value);
-  return true;
 }
 
 function clickMatchingButton(target: HTMLElement, pattern: RegExp): boolean {
@@ -1079,37 +1041,33 @@ async function confirmStaleAsyncWrite(
     let droveLive = false;
     let committedLive = false;
     if (!droveBound) {
-      const candidates = liveEditCandidates(target, file, cell, fieldsBeforeEdit);
       const saved = liveEditFields(target).map((node) => ({ node, value: fieldValue(node) }));
-      for (const candidate of candidates) {
+      const candidateCount = liveEditCandidates(target, fieldsBeforeEdit).length;
+      for (let index = 0; index < candidateCount; index++) {
         restoreLiveFields(saved.filter((field) => field.node.isConnected));
-        if (!form && !liveEditFields(target).includes(candidate)) editBtn?.click();
+        if (!form && liveEditCandidates(target, fieldsBeforeEdit).length === 0) editBtn?.click();
         flushSync();
         await yieldRuntime(flushSync);
-        const liveCandidate =
-          liveEditFields(target).find((node) => node === candidate) ??
-          liveEditCandidates(target, file, cell, fieldsBeforeEdit)[0];
+        const liveCandidate = liveEditCandidates(target, fieldsBeforeEdit)[index];
         if (!liveCandidate) continue;
         typeLiveField(liveCandidate, textAfterEdit);
         flushSync();
-        if (!fieldShows(target, textAfterEdit)) continue;
-        if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
-          flushSync();
-          await yieldRuntime(flushSync);
-        }
-        if ((target.textContent ?? '').includes(textAfterEdit)) {
+        if (cellRendered(target, textAfterEdit)) {
           droveLive = true;
           committedLive = true;
           break;
         }
+        if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+          flushSync();
+          await yieldRuntime(flushSync);
+          if (cellRendered(target, textAfterEdit)) {
+            droveLive = true;
+            committedLive = true;
+            break;
+          }
+        }
       }
-      if (!droveLive) {
-        restoreLiveFields(saved.filter((field) => field.node.isConnected));
-        if (!form && liveEditCandidates(target, file, cell, fieldsBeforeEdit).length === 0) editBtn?.click();
-        flushSync();
-        await yieldRuntime(flushSync);
-        droveLive = driveLiveEdit(target, textAfterEdit, file, cell, fieldsBeforeEdit);
-      }
+      if (!droveLive) restoreLiveFields(saved.filter((field) => field.node.isConnected));
     }
     const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
@@ -1133,7 +1091,9 @@ async function confirmStaleAsyncWrite(
     const fieldsCleared = liveEditFields(target).length === 0;
     const viewChanged = midEdit !== beforeEdit;
     const editLanded =
-      typed || (editApplied && fieldsCleared && viewChanged) || (fieldsDuringEdit === 0 && fieldsCleared && viewChanged);
+      typed ||
+      (editApplied && fieldsCleared && viewChanged) ||
+      (!droveBind && fieldsBeforeEdit.length === 0 && fieldsDuringEdit === 0 && fieldsCleared && viewChanged);
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {

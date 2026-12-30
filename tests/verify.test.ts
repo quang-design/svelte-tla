@@ -4013,4 +4013,138 @@ export async function load({ fetch }) {
     expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
     expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
   });
+
+  it('confirms a visible cell editor when Edit also reveals another input', async () => {
+    const root = fixture({
+      'src/Page.svelte': `<script>
+  let text = $state('hi');
+  let extra = $state(false);
+  let search = $state('');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    const sentence = data.content?.[0]?.text;
+    if (typeof sentence !== 'string') return;
+    text = sentence;
+  };
+</script>
+<input value={text} oninput={(event) => text = event.currentTarget.value} />
+<p>{text}</p>
+<button onclick={() => extra = true}>Edit</button>
+{#if extra}<input bind:value={search} />{/if}
+<button onclick={() => onWordClick()}>go</button>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Page.svelte',
+        line: 3,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Page.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
+  });
+
+  it('confirms a cell input when an earlier contenteditable is not the cell', async () => {
+    const root = fixture({
+      'src/Page.svelte': `<script>
+  let text = $state('hi');
+  let note = $state('note');
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    const sentence = data.content?.[0]?.text;
+    if (typeof sentence !== 'string') return;
+    text = sentence;
+  };
+</script>
+<div contenteditable="true">{note}</div>
+<input value={text} oninput={(event) => text = event.currentTarget.value} />
+<p>{text}</p>
+<button onclick={() => onWordClick()}>go</button>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Page.svelte',
+        line: 3,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Page.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
+  });
+
+  it('confirms a draft editor after Done discards a wrong earlier field', async () => {
+    const root = fixture({
+      'src/Page.svelte': `<script>
+  let text = $state('hi');
+  let editing = $state(false);
+  let draft = $state('');
+  let note = $state('');
+  let showNote = $state(false);
+  const onWordClick = async () => {
+    const res = await fetch('/expand');
+    const data = await res.json();
+    const sentence = data.content?.[0]?.text;
+    if (typeof sentence !== 'string') return;
+    text = sentence;
+  };
+  function start() {
+    draft = text;
+    editing = true;
+    showNote = true;
+  }
+  function done() {
+    text = draft;
+    editing = false;
+    showNote = false;
+  }
+</script>
+<button onclick={start}>Edit</button>
+{#if showNote}<input bind:value={note} />{/if}
+{#if editing}
+  <input bind:value={draft} />
+  <button onclick={done}>Done</button>
+{:else}
+  <p>{text}</p>
+{/if}
+<button onclick={() => onWordClick()}>go</button>`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Page.svelte',
+        line: 3,
+        hazard: 'stale-async-write',
+        contract: 'noStaleOverwrite',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'async writer can overwrite a concurrent edit of src/Page.svelte#text (noStaleOverwrite)',
+        engine: 'tla-ts',
+        trace: [
+          { action: 'onWordClick', state: {} },
+          { action: 'onWordClickResolve', state: {} }
+        ]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
+  });
 });
