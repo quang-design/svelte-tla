@@ -312,7 +312,12 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
       '@internationalized/date',
       'dequal',
       'lz-string',
-      'zod'
+      'zod',
+      '@codemirror',
+      'codemirror',
+      '@lezer',
+      'codemirror-lang-hcl',
+      'codemirror-lang-elixir'
     ];
     return names.some((name) => specifier === name || specifier.startsWith(name + '/'));
   }

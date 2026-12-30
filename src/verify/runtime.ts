@@ -1431,7 +1431,7 @@ export function onMount(fn) {
     const mod = (await import(observedHref)) as { default: unknown };
     const instance = mount(mod.default as never, { target });
     flushSync();
-    const deadline = Date.now() + 250;
+    const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
       await Promise.resolve();
       await Promise.resolve();

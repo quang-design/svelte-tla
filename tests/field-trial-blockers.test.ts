@@ -259,7 +259,7 @@ describe('field-trial blockers', () => {
       'src/DelayedCleanup.svelte': `<script>
   import { onMount } from 'svelte';
   onMount(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 400));
     return () => {};
   });
 </script>
@@ -1744,5 +1744,39 @@ export function createPlayback() {
     const { findings } = await verifyRepo(root);
     expect(findings.some((finding) => (finding.evidence ?? '').includes('MailIcon is not a function'))).toBe(false);
     expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(true);
+  }, 60_000);
+
+  it('stubs installed @codemirror packages instead of resolving file URLs', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'codemirror-app',
+        type: 'module',
+        dependencies: { '@codemirror/language-data': '6.5.1', svelte: '5.59.2' }
+      }),
+      'node_modules/@codemirror/language-data/package.json': JSON.stringify({
+        name: '@codemirror/language-data',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/@codemirror/language-data/index.js': `export const languages = [];\n`,
+      'src/Editor.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { languages } from '@codemirror/language-data';
+  onMount(async () => {
+    await Promise.resolve(languages);
+    return () => {};
+  });
+</script>
+<p>ok</p>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Editor.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain('node_modules/@codemirror/language-data');
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'async-onmount-cleanup');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
   }, 60_000);
 });
