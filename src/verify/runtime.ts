@@ -1015,7 +1015,10 @@ async function confirmStaleAsyncWrite(
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
     flushSync();
-    if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+    const editedView = viewSnapshot(target);
+    const editApplied =
+      droveBind || fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
+    if (!form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
       counts.edit = (counts.edit ?? 0) + 1;
       flushSync();
       await yieldRuntime(flushSync);

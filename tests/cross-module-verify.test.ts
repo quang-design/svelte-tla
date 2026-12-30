@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import { discoverRepo } from '../src/verify/discover.ts';
-import { extractAppModel } from '../src/verify/ir.ts';
+import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
+import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import { verifyRepo } from '../src/verify/index.ts';
 import { confirmEffectAsync, confirmFindings } from '../src/verify/runtime.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
@@ -258,6 +259,43 @@ describe('cross-module verify', () => {
       hits.length === 0 || hits.some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS' || finding.verdict === 'FALSE_POSITIVE_RULED_OUT')
     ).toBe(true);
   }, 60_000);
+
+  it('gates a class editor that only compares gen when resolve checks editing', () => {
+    const root = fixture({
+      'src/editor.svelte.ts': `export class EditorState {
+  text = $state('hi');
+  editing = $state(false);
+  gen = $state(0);
+  setText(next) {
+    if (this.gen === 0) this.text = next;
+    else this.text = next;
+  }
+  async expand() {
+    const snap = this.gen;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    if (this.editing || this.gen !== snap) return;
+    this.text = data.t ?? 'late';
+  }
+}
+`,
+      'src/Page.svelte': `<script>
+  import { EditorState } from './editor.svelte.ts';
+  const editor = new EditorState();
+</script>
+<p>{editor.text}</p>
+<button onclick={() => editor.expand()}>go</button>
+<button onclick={() => editor.setText(editor.text + '!')}>edit</button>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find(
+      (item) => item.kind === 'stale-write' && item.cellName === 'text'
+    );
+    expect(slice).toBeDefined();
+    const editor = slice?.kind === 'stale-write' ? slice.editors.find((item) => item.name.startsWith('setText')) : undefined;
+    expect(editor).toBeDefined();
+    expect(editor?.body.some((line) => /^\s*editing\s*=/.test(line))).toBe(true);
+    expect(emitTlaTs(slice!)).toContain('editing =');
+  });
 
   it('checks a parent async onClick callback without an undeclared binding', async () => {
     const root = fixture({

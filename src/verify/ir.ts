@@ -3017,10 +3017,14 @@ export function extractAppModel(files: ParsedFile[], bounds: Bounds = DEFAULT_BO
           );
           const editorBumpsGen = (body: string[]): boolean =>
             body.some((line) =>
-              [...genNames].some(
-                (name) =>
-                  new RegExp(`\\b${name}\\s*=`).test(line) || new RegExp(`if \\(\\s*${name}\\s*<`).test(line)
-              )
+              [...genNames].some((name) => {
+                const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return (
+                  new RegExp(`\\b${escaped}\\s*=(?!=)`).test(line) ||
+                  new RegExp(`\\b${escaped}\\s*\\+=`).test(line) ||
+                  new RegExp(`(?:\\+\\+|--)\\s*${escaped}\\b|\\b${escaped}\\s*(?:\\+\\+|--)`).test(line)
+                );
+              })
             );
           const gatedEditors = resolveGatesEditing
             ? editors.map((editor) =>
