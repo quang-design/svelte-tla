@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'bun:test';
 import { discoverRepo } from '../src/verify/discover.ts';
-import { extractAppModel } from '../src/verify/ir.ts';
+import { extractAppModel, slicesOf } from '../src/verify/ir.ts';
+import { emitTlaTs } from '../src/verify/emit-tla-ts.ts';
 import { verifyRepo } from '../src/verify/index.ts';
 import { confirmEffectAsync, confirmFindings } from '../src/verify/runtime.ts';
 import type { HazardFinding, HazardKind } from '../src/types.ts';
@@ -24,6 +25,89 @@ function ofHazard(findings: HazardFinding[], hazard: HazardKind): HazardFinding[
 
 function reported(findings: HazardFinding[], hazard: HazardKind): HazardFinding[] {
   return ofHazard(findings, hazard).filter((finding) => finding.verdict !== 'VERIFIED_AT_BOUNDS');
+}
+
+function editorPageFiles(options: {
+  guards: boolean;
+  bumpGenOnSetText: boolean;
+  clearLoadingInFinally?: boolean;
+}): Record<string, string> {
+  const afterAwait = options.guards
+    ? `      if (token !== this.gen || this.editing) return;
+`
+    : '';
+  const setTextBody = options.bumpGenOnSetText
+    ? `    this.text = next;
+    this.gen += 1;`
+    : `    this.text = next;`;
+  const loadingField = options.clearLoadingInFinally ? `  loading = $state(false);\n` : '';
+  const loadingStart = options.clearLoadingInFinally ? `    this.loading = true;\n` : '';
+  const loadingFinally = options.clearLoadingInFinally
+    ? `    } finally {
+      this.loading = false;
+    }
+`
+    : `    }
+`;
+  return {
+    'src/editor.svelte.ts': `export class EditorState {
+  text = $state('hi');
+  editing = $state(false);
+${loadingField}  gen = 0;
+  snap = '';
+  setEditing(next) {
+    this.editing = next;
+    if (!next) return;
+    this.gen += 1;
+    this.text = this.snap;
+  }
+  setText(next) {
+${setTextBody}
+  }
+  async expand() {
+    if (this.editing) return;
+    const token = ++this.gen;
+    this.snap = this.text;
+${loadingStart}    try {
+      const res = await fetch('/expand');
+      const data = await res.json();
+${afterAwait}      const sentence = data.content?.[0]?.text;
+      if (typeof sentence !== 'string') {
+        this.text = this.snap;
+        return;
+      }
+      this.text = sentence;
+    } catch {
+${afterAwait}      this.text = this.snap;
+${loadingFinally}  }
+}
+`,
+    'src/Editor.svelte': `<script>
+  let { editor } = $props();
+  let draft = $derived(editor.text);
+  function handleClick() {
+    if (!editor.editing) {
+      editor.setEditing(true);
+      return;
+    }
+    editor.setText(draft);
+    editor.setEditing(false);
+  }
+</script>
+<button onclick={handleClick}>{editor.editing ? 'Done' : 'Edit'}</button>
+{#if editor.editing}
+  <div contenteditable="true" bind:textContent={draft}></div>
+{:else}
+  <p>{editor.text}</p>
+{/if}`,
+    'src/Page.svelte': `<script>
+  import Editor from './Editor.svelte';
+  import { EditorState } from './editor.svelte.ts';
+  const editor = new EditorState();
+</script>
+<button onclick={() => editor.expand()}>Go</button>
+<Editor {editor} />`
+  };
 }
 
 const leakyPlayback = `export function createPlayback() {
@@ -176,6 +260,43 @@ describe('cross-module verify', () => {
     ).toBe(true);
   }, 60_000);
 
+  it('gates a class editor that only compares gen when resolve checks editing', () => {
+    const root = fixture({
+      'src/editor.svelte.ts': `export class EditorState {
+  text = $state('hi');
+  editing = $state(false);
+  gen = $state(0);
+  setText(next) {
+    if (this.gen === 0) this.text = next;
+    else this.text = next;
+  }
+  async expand() {
+    const snap = this.gen;
+    const res = await fetch('/expand');
+    const data = await res.json();
+    if (this.editing || this.gen !== snap) return;
+    this.text = data.t ?? 'late';
+  }
+}
+`,
+      'src/Page.svelte': `<script>
+  import { EditorState } from './editor.svelte.ts';
+  const editor = new EditorState();
+</script>
+<p>{editor.text}</p>
+<button onclick={() => editor.expand()}>go</button>
+<button onclick={() => editor.setText(editor.text + '!')}>edit</button>`
+    });
+    const slice = slicesOf(extractAppModel(discoverRepo(root))).find(
+      (item) => item.kind === 'stale-write' && item.cellName === 'text'
+    );
+    expect(slice).toBeDefined();
+    const editor = slice?.kind === 'stale-write' ? slice.editors.find((item) => item.name.startsWith('setText')) : undefined;
+    expect(editor).toBeDefined();
+    expect(editor?.body.some((line) => /^\s*editing\s*=/.test(line))).toBe(true);
+    expect(emitTlaTs(slice!)).toContain('editing =');
+  });
+
   it('checks a parent async onClick callback without an undeclared binding', async () => {
     const root = fixture({
       'src/Child.svelte': `<script>
@@ -286,6 +407,96 @@ describe('cross-module verify', () => {
     expect(hits.some((finding) => finding.verdict === 'CONFIRMED_BUG' || finding.verdict === 'FALSE_POSITIVE_RULED_OUT')).toBe(
       true
     );
+  }, 60_000);
+
+  it('confirms a class expand that overwrites text when token and editing guards are missing', async () => {
+    const root = fixture(editorPageFiles({ guards: false, bumpGenOnSetText: false }));
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(true);
+  }, 60_000);
+
+  it('does not confirm a guarded class expand and prefers a bounds pass for the gated text cell', async () => {
+    const root = fixture(editorPageFiles({ guards: true, bumpGenOnSetText: false }));
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  }, 60_000);
+
+  it('verifies a guarded class expand whose finally writes a different cell', async () => {
+    const root = fixture(editorPageFiles({ guards: true, bumpGenOnSetText: false, clearLoadingInFinally: true }));
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict !== 'CONFIRMED_BUG')).toBe(true);
+    expect(hits.some((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+    expect(hits.every((finding) => finding.verdict !== 'FALSE_POSITIVE_RULED_OUT')).toBe(true);
+  }, 60_000);
+
+  it('verifies a guarded class expand when setText also bumps the generation', async () => {
+    const root = fixture(editorPageFiles({ guards: true, bumpGenOnSetText: true }));
+    const { findings } = await verifyRepo(root);
+    const hits = ofHazard(findings, 'stale-async-write');
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((finding) => finding.verdict === 'VERIFIED_AT_BOUNDS')).toBe(true);
+  }, 60_000);
+
+  it('confirms an attach that starts animate on an element and returns no cleanup', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let { animate } = $props();
+  const attach = (el) => {
+    animate(el);
+  };
+</script>
+<div {@attach attach}></div>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Card.svelte'));
+    expect(file).toBeDefined();
+    const finding: HazardFinding = {
+      file: file!.file,
+      line: 6,
+      hazard: 'attach-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'attach starts async work that can finish after teardown (noLateAfterDestroy)'
+    };
+    const direct = await confirmEffectAsync(root, file, finding);
+    expect(direct.verdict).toBe('CONFIRMED_BUG');
+    const confirmed = await confirmFindings(root, files, [finding]);
+    expect(confirmed[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('does not confirm an attach that returns the animate cleanup', async () => {
+    const root = fixture({
+      'src/Card.svelte': `<script>
+  let { animate } = $props();
+  const attach = (el) => {
+    return animate(el);
+  };
+</script>
+<div {@attach attach}></div>`
+    });
+    const files = discoverRepo(root);
+    const file = files.find((item) => item.file.endsWith('Card.svelte'));
+    expect(file).toBeDefined();
+    const finding: HazardFinding = {
+      file: file!.file,
+      line: 6,
+      hazard: 'attach-async-no-cancel',
+      contract: 'noLateAfterDestroy',
+      verdict: 'NEEDS_RUNTIME_CHECK',
+      message: 'attach starts async work that can finish after teardown (noLateAfterDestroy)'
+    };
+    const direct = await confirmEffectAsync(root, file, finding);
+    expect(direct.verdict).not.toBe('CONFIRMED_BUG');
+    const { findings } = await verifyRepo(root);
+    expect(reported(findings, 'attach-async-no-cancel').every((item) => item.verdict !== 'CONFIRMED_BUG')).toBe(true);
   }, 60_000);
 
   it('extracts circular imported helpers that eventually await', () => {

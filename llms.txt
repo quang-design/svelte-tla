@@ -1,6 +1,6 @@
 # @quang.design/svelte-tla
 
-> @quang.design/svelte-tla 0.10.4: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and app-as-model verify for Svelte 5 / SvelteKit. Verify translates the app's own state, actions, and written conditions into tla-ts models, then confirms traces on the pin. Checker docs: https://tla-ts.com/llms.txt. Alpha: large-repo runtime confirm is slow; static hits stay NEEDS_RUNTIME_CHECK until reproduced. A pass is checked at the `.cfg` bounds, not a proof of every program.
+> @quang.design/svelte-tla 0.10.5: bounded TLA+ models, seedable conformance against svelte@5.59.2 and @sveltejs/kit@2.70.4, and app-as-model verify for Svelte 5 / SvelteKit. Verify translates the app's own state, actions, and written conditions into tla-ts models, then confirms traces on the pin. Checker docs: https://tla-ts.com/llms.txt. Alpha: large-repo runtime confirm is slow; static hits stay NEEDS_RUNTIME_CHECK until reproduced. A pass is checked at the `.cfg` bounds, not a proof of every program.
 
 App and library authors: `svelte-tla verify --repo .`
 Svelte / Kit core: `svelte-tla conformance --svelte-path <packages/svelte>`

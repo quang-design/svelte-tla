@@ -164,21 +164,42 @@ function attachPropNames(file: ParsedFile): Set<string> {
 
 function functionPropDrivers(file: ParsedFile): Record<string, unknown> {
   const props: Record<string, unknown> = {};
-  if (!/\bIntersectionObserver\b/.test(relatedSource(file))) return props;
+  const source = relatedSource(file);
+  const wantsAttachDrivers = /\bIntersectionObserver\b/.test(source);
+  const wantsAnimateDrivers = /\banimate\b/i.test(source) || wantsAttachDrivers;
+  if (!wantsAttachDrivers && !wantsAnimateDrivers) return props;
   const attachProps = attachPropNames(file);
   for (const name of propsFromFile(file)) {
-    if (/^on[A-Z]/.test(name) || !attachProps.has(name)) continue;
+    if (/^on[A-Z]/.test(name)) continue;
+    if (!attachProps.has(name) && !/^animate/i.test(name)) continue;
     props[name] = (...args: unknown[]) => {
-      const el = args.find((item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object));
+      const el = args.find(
+        (item): item is Element => Boolean(item) && typeof item === 'object' && 'nodeType' in (item as object)
+      );
       if (!el) return () => {};
-      const id = setTimeout(() => {
+      let live = true;
+      const timers = new Set<ReturnType<typeof setTimeout>>();
+      const touch = () => {
+        if (!live) return;
         try {
           el.setAttribute('data-svelte-tla-fn', '1');
         } catch {
-          /* detached */
+          live = false;
         }
-      }, 10);
-      return () => clearTimeout(id);
+      };
+      timers.add(setTimeout(touch, 5));
+      timers.add(
+        setTimeout(() => {
+          touch();
+          if (!live) return;
+          timers.add(setTimeout(touch, 5));
+        }, 10)
+      );
+      return () => {
+        live = false;
+        for (const id of timers) clearTimeout(id);
+        timers.clear();
+      };
     };
   }
   return props;
@@ -256,8 +277,14 @@ function collectPatternNames(node: AstNode | undefined, names: string[]): void {
     for (const item of props) {
       const prop = asNode(item);
       if (!prop) continue;
-      if (prop.type === 'RestElement') collectPatternNames(prop, names);
-      else collectPatternNames(asNode(prop.value) ?? asNode(prop.key), names);
+      if (prop.type === 'RestElement') {
+        collectPatternNames(prop, names);
+        continue;
+      }
+      const key = asNode(prop.key);
+      const keyName = !prop.computed ? identName(key) : undefined;
+      if (keyName) names.push(keyName);
+      else collectPatternNames(asNode(prop.value) ?? key, names);
     }
     return;
   }
@@ -386,7 +413,7 @@ function installAsyncIntercepts(wrapFetch: boolean): AsyncIntercepts {
   return state;
 }
 
-function resolveIntercepts(state: AsyncIntercepts): void {
+function resolveIntercepts(state: AsyncIntercepts, fetchBody?: unknown): void {
   for (const resolve of state.gumResolvers.splice(0)) {
     state.streamDelivered = true;
     resolve(
@@ -397,7 +424,7 @@ function resolveIntercepts(state: AsyncIntercepts): void {
   }
   for (const resolve of state.fetchResolvers.splice(0)) {
     state.fetchDelivered = true;
-    resolve(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    resolve(fetchBody === undefined ? defaultFetchResponse() : jsonResponse(fetchBody));
   }
 }
 
@@ -489,62 +516,23 @@ function popRejectionSwallow(): void {
   }
 }
 
-function installTimerProbe(counts: Record<string, number>): TimerControls {
-  const originalTimeout = globalThis.setTimeout.bind(globalThis);
-  const originalInterval = globalThis.setInterval.bind(globalThis);
-  const originalMicrotask = globalThis.queueMicrotask.bind(globalThis);
-  const originalRaf =
-    typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame.bind(globalThis) : undefined;
-  const held: Array<() => void> = [];
-  globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalTimeout(handler as never, timeout, ...args);
-  }) as unknown as typeof setTimeout;
-  globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-    return originalInterval(handler as never, timeout, ...args);
-  }) as unknown as typeof setInterval;
-  if (originalRaf) {
-    globalThis.requestAnimationFrame = ((handler: FrameRequestCallback) => {
-      counts.timerCalls = (counts.timerCalls ?? 0) + 1;
-      return originalRaf(handler);
-    }) as typeof requestAnimationFrame;
+function timerOwnedByFile(stack: string, file: string): boolean {
+  const base = file.slice(file.lastIndexOf('/') + 1);
+  for (const line of stack.split('\n')) {
+    if (line.includes('/src/verify/runtime.ts') || line.includes('/node_modules/')) continue;
+    if (!line.includes('.svelte') && !line.includes('svelte-tla-eval/')) continue;
+    if (line.includes('.svelte')) return line.includes(base);
+    const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')).split('/').pop() ?? '' : '';
+    return stack.includes(base) || (folder !== '' && line.includes(folder));
   }
-  globalThis.queueMicrotask = ((handler: VoidFunction) => {
-    held.push(handler);
-  }) as typeof queueMicrotask;
-  const discard = () => {
-    held.length = 0;
-  };
-  return Object.assign(
-    () => {
-      discard();
-      globalThis.setTimeout = originalTimeout as typeof setTimeout;
-      globalThis.setInterval = originalInterval as typeof setInterval;
-      if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
-      globalThis.queueMicrotask = originalMicrotask;
-    },
-    {
-      flush: () => {
-        while (held.length > 0) {
-          const run = held.shift();
-          if (run) {
-            try {
-              run();
-            } catch {
-              /* mount/effect noise */
-            }
-          }
-        }
-      },
-      endDrain: () => {},
-      discard,
-      beginTeardown: () => {}
-    }
-  );
+  return false;
 }
 
-function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): TimerControls {
+function installTimerIntercepts(
+  unmounted: { value: boolean },
+  counts: Record<string, number>,
+  file: string
+): TimerControls {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
   const originalClearTimeout = globalThis.clearTimeout.bind(globalThis);
@@ -560,16 +548,18 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
   const trackedRafs = new Set<number>();
   const ownedBeforeUnmount = new WeakSet<object>();
   const ownedTimerIds = new Set<ReturnType<typeof setTimeout> | number>();
+  const ownedStacks = new WeakMap<object, string>();
   let drainingPreUnmountWork = false;
   let tearingDown = false;
   const noteOwned = (id: ReturnType<typeof setTimeout> | number, token: object) => {
     if ((!unmounted.value && !tearingDown) || drainingPreUnmountWork) {
       ownedBeforeUnmount.add(token);
       ownedTimerIds.add(id);
+      ownedStacks.set(token, new Error().stack ?? '');
     }
   };
   const countIfOwned = (token: object) => {
-    if (unmounted.value && ownedBeforeUnmount.has(token)) {
+    if (unmounted.value && ownedBeforeUnmount.has(token) && timerOwnedByFile(ownedStacks.get(token) ?? '', file)) {
       counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
     }
   };
@@ -625,7 +615,6 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
     }) as typeof requestAnimationFrame;
   }
   globalThis.queueMicrotask = ((handler: VoidFunction) => {
-    counts.timerCalls = (counts.timerCalls ?? 0) + 1;
     held.push(handler);
   }) as typeof queueMicrotask;
   const restore = Object.assign(
@@ -713,9 +702,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(source) ||
     /\bIntersectionObserver\b/.test(source);
   const restoreObserver = /\bIntersectionObserver\b/.test(source) ? installIntersectingObserver() : () => {};
-  const restoreTimers: TimerControls = wantsTimers
-    ? installTimerIntercepts(unmounted, counts)
-    : installTimerProbe(counts);
+  const restoreTimers: TimerControls = installTimerIntercepts(unmounted, counts, file.file);
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];
@@ -853,6 +840,57 @@ function fieldShows(target: HTMLElement, value: string): boolean {
   return [...target.querySelectorAll('input, textarea, [contenteditable]')].some((node) => fieldValue(node) === value);
 }
 
+function renderedCellText(target: HTMLElement): string {
+  const clone = target.cloneNode(true) as HTMLElement;
+  for (const node of clone.querySelectorAll('input, textarea, [contenteditable]')) node.remove();
+  return clone.textContent ?? '';
+}
+
+function renderedPieces(target: HTMLElement, skipButtons = true): string[] {
+  const pieces: string[] = [];
+  const walk = (node: Node) => {
+    if (node instanceof HTMLElement && node.matches(skipButtons ? 'input, textarea, button, [contenteditable]' : 'input, textarea, [contenteditable]')) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.textContent ?? '').trim();
+      if (text) pieces.push(text);
+      return;
+    }
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(target);
+  return pieces;
+}
+
+function renderedPieceClobber(painted: string[], mid: string[], after: string[], value: string): boolean {
+  if (painted.length !== mid.length || mid.length !== after.length) return false;
+  return mid.some((piece, index) => {
+    const before = painted[index] ?? '';
+    const later = after[index] ?? '';
+    return (
+      before !== '' &&
+      piece.includes(value) &&
+      before !== piece &&
+      later !== '' &&
+      later !== before &&
+      !later.includes(value)
+    );
+  });
+}
+
+function cellRendered(target: HTMLElement, value: string, beforeRendered: string, typed?: HTMLElement): boolean {
+  const now = renderedCellText(target);
+  if (now.includes(value) && !(beforeRendered && now.includes(beforeRendered) && !beforeRendered.includes(value))) {
+    return true;
+  }
+  if (!typed?.hasAttribute('contenteditable') || fieldValue(typed) !== value) return false;
+  let rest = beforeRendered;
+  for (const node of target.querySelectorAll('button')) {
+    const label = node.textContent ?? '';
+    if (label) rest = rest.split(label).join('');
+  }
+  return rest.trim() === '' && now === beforeRendered;
+}
+
 function fieldShowsValue(snapshot: string, value: string): boolean {
   return snapshot.split('\n').includes(value);
 }
@@ -871,25 +909,78 @@ function bindName(node: AstNode): string | undefined {
   return undefined;
 }
 
+function astEditField(node: AstNode): boolean {
+  const tag = typeof node.name === 'string' ? node.name : '';
+  const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+  const contenteditable = attrs.some((item) => {
+    const attr = asNode(item);
+    return attr?.type === 'Attribute' && attr.name === 'contenteditable';
+  });
+  return tag === 'input' || tag === 'textarea' || contenteditable;
+}
+
 function fieldBinds(file: ParsedFile): Array<string | undefined> {
   const names: Array<string | undefined> = [];
   const template = asNode(file.template);
   if (!template) return names;
   walkAst(template, (node) => {
     if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
-    const tag = typeof node.name === 'string' ? node.name : '';
-    const attrs = Array.isArray(node.attributes) ? node.attributes : [];
-    const editable =
-      tag === 'input' ||
-      tag === 'textarea' ||
-      attrs.some((item) => {
-        const attr = asNode(item);
-        return attr?.type === 'Attribute' && attr.name === 'contenteditable';
-      });
-    if (!editable) return;
+    if (!astEditField(node)) return;
     names.push(bindName(node));
   });
   return names;
+}
+
+function visitExpr(value: unknown, visit: (node: AstNode) => void): void {
+  if (Array.isArray(value)) {
+    for (const item of value) visitExpr(item, visit);
+    return;
+  }
+  const node = asNode(value);
+  if (!node) return;
+  visit(node);
+  for (const child of Object.values(node)) visitExpr(child, visit);
+}
+
+function expressionWrites(value: unknown, cell: string): boolean {
+  let wrote = false;
+  visitExpr(value, (node) => {
+    if (node.type === 'AssignmentExpression' && identName(asNode(node.left)) === cell) wrote = true;
+  });
+  return wrote;
+}
+
+function fieldWritesCell(node: AstNode, file: ParsedFile, cell: string): boolean {
+  const bound = bindName(node);
+  if (bound === cell) return true;
+  if (bound && new RegExp(`\\b${cell}\\s*=\\s*${bound}\\b`).test(file.source)) return true;
+  const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+  for (const item of attrs) {
+    const attr = asNode(item);
+    if (!attr) continue;
+    if (attr.type === 'BindDirective' && identName(asNode(attr.expression)) === cell) return true;
+    if (attr.type !== 'Attribute') continue;
+    const value = attr.value;
+    if (attr.name === 'value' || attr.name === 'textContent') {
+      const expression = asNode(value)?.type === 'ExpressionTag' ? asNode(asNode(value)?.expression) : undefined;
+      if (identName(expression) === cell) return true;
+    }
+    if (expressionWrites(value, cell)) return true;
+  }
+  return false;
+}
+
+function cellEditorMask(file: ParsedFile, cell: string | undefined): boolean[] | undefined {
+  if (!cell) return undefined;
+  const template = asNode(file.template);
+  if (!template) return undefined;
+  const mask: boolean[] = [];
+  walkAst(template, (node) => {
+    if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
+    if (!astEditField(node)) return;
+    mask.push(fieldWritesCell(node, file, cell));
+  });
+  return mask;
 }
 
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
@@ -913,17 +1004,70 @@ function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, ce
   return false;
 }
 
+function cellFromFinding(finding: HazardFinding): string | undefined {
+  const match = /concurrent edit of (?:\S+#)?([A-Za-z_$][\w$]*)/.exec(finding.message);
+  return match?.[1];
+}
+
+function liveEditFields(target: HTMLElement): HTMLElement[] {
+  return [...target.querySelectorAll('input, textarea, [contenteditable]')].filter(
+    (node): node is HTMLElement => node instanceof HTMLElement
+  );
+}
+
+function liveEditCandidates(target: HTMLElement, before: HTMLElement[]): HTMLElement[] {
+  const live = liveEditFields(target);
+  const appeared = live.filter((node) => !before.includes(node));
+  const source = [...appeared, ...live.filter((node) => before.includes(node))];
+  const ranked = [
+    ...source.filter((node) => node.hasAttribute('contenteditable')),
+    ...source.filter((node) => node instanceof HTMLTextAreaElement),
+    ...source.filter(
+      (node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit'
+    )
+  ];
+  return ranked.filter((node, index) => ranked.indexOf(node) === index);
+}
+
+function typeLiveField(node: HTMLElement, value: string): void {
+  if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) {
+    node.value = value;
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  node.textContent = value;
+  node.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function restoreLiveFields(snapshot: Array<{ node: HTMLElement; value: string }>): void {
+  for (const field of snapshot) {
+    typeLiveField(field.node, field.value);
+  }
+}
+
+function clickMatchingButton(target: HTMLElement, pattern: RegExp): boolean {
+  const buttons = [...target.querySelectorAll('button, [role="button"]')].filter(
+    (node): node is HTMLElement => node instanceof HTMLElement
+  );
+  const hit = buttons.find((node) => pattern.test((node.textContent ?? '').trim()));
+  if (!hit) return false;
+  hit.click();
+  return true;
+}
+
 async function confirmStaleAsyncWrite(
   repo: string,
   file: ParsedFile | undefined,
-  finding: HazardFinding
+  finding: HazardFinding,
+  liveSkip = 0
 ): Promise<Confirm> {
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale async write check' };
   }
   if (!file.abs.endsWith('.svelte')) {
     const importer = importingComponent(discoverRepo(repo), finding, file);
-    if (importer) return confirmStaleAsyncWrite(repo, importer, finding);
+    if (importer) return confirmStaleAsyncWrite(repo, importer, finding, liveSkip);
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file} is not a component, stale async write was not mounted`
@@ -974,7 +1118,7 @@ async function confirmStaleAsyncWrite(
     );
     for (const field of boundFields) {
       if (field.value) continue;
-      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'user-edit';
+      field.value = field.type === 'email' || field.required ? 'user@example.com' : 'fixture-prefill';
       field.dispatchEvent(new Event('input', { bubbles: true }));
       field.dispatchEvent(new Event('change', { bubbles: true }));
       counts.edit = (counts.edit ?? 0) + 1;
@@ -995,23 +1139,101 @@ async function confirmStaleAsyncWrite(
     flushSync();
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
+    const paintedPieces = renderedPieces(target);
+    const paintedCellPieces = renderedPieces(target, false);
+    const fieldsBeforeEdit = liveEditFields(target);
     if (!form) editBtn?.click();
-    const staleFlow = extractAppModel(discoverRepo(repo)).flows.find(
-      (item) => item.kind === 'stale-write' && item.file === file.file && item.line === finding.line
-    ) ?? extractAppModel(discoverRepo(repo)).flows.find((item) => item.kind === 'stale-write' && item.file === file.file);
-    const droveBind = driveBoundEdit(
+    flushSync();
+    await yieldRuntime(flushSync);
+    const cell = cellFromFinding(finding);
+    const editors = cellEditorMask(file, cell);
+    const droveBound = driveBoundEdit(
       target,
       textAfterEdit,
       file,
-      staleFlow?.kind === 'stale-write' ? staleFlow.cellName : boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined
+      cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)
     );
+    let droveLive = false;
+    let committedLive = false;
+    let liveCount = 0;
+    if (!droveBound) {
+      const saved = liveEditFields(target).map((node) => ({ node, value: fieldValue(node) }));
+      const openedFields = liveEditCandidates(target, fieldsBeforeEdit);
+      const renderedBeforeEdit = renderedCellText(target);
+      liveCount = Math.max(openedFields.length, 1);
+      for (let index = liveSkip; index < liveSkip + 8; index++) {
+        restoreLiveFields(saved.filter((field) => field.node.isConnected));
+        if (!form && liveEditCandidates(target, fieldsBeforeEdit).length === 0) {
+          const reopen = [...target.querySelectorAll('button')].find((node) =>
+            /edit|start-edit/i.test(node.textContent ?? '')
+          );
+          if (reopen instanceof HTMLElement) reopen.click();
+        }
+        flushSync();
+        await yieldRuntime(flushSync);
+        const mounted = liveEditFields(target);
+        const opened = liveEditCandidates(target, fieldsBeforeEdit);
+        const candidates =
+          editors && editors.length === mounted.length && editors.some(Boolean)
+            ? opened.filter((node) => editors[mounted.indexOf(node)])
+            : opened;
+        liveCount = Math.max(liveCount, candidates.length);
+        if (index >= candidates.length) break;
+        const liveCandidate = candidates[index];
+        if (!liveCandidate) continue;
+        const renderedBeforeType = renderedCellText(target) || renderedBeforeEdit;
+        typeLiveField(liveCandidate, textAfterEdit);
+        flushSync();
+        const commit = /^(done|save|commit|apply)$/i;
+        if (!form && [...target.querySelectorAll('button')].some((node) => commit.test((node.textContent ?? '').trim()))) {
+          clickMatchingButton(target, commit);
+          flushSync();
+          await yieldRuntime(flushSync);
+        }
+        if (cellRendered(target, textAfterEdit, renderedBeforeType, liveCandidate)) {
+          droveLive = true;
+          committedLive = true;
+          break;
+        }
+        if (index > liveSkip) break;
+        if (!form && openedFields.some((node) => !node.isConnected)) {
+          const reopen = [...target.querySelectorAll('button')].find((node) =>
+            /edit|start-edit/i.test(node.textContent ?? '')
+          );
+          if (reopen instanceof HTMLElement) reopen.click();
+          flushSync();
+          await yieldRuntime(flushSync);
+        }
+      }
+      if (!droveLive) restoreLiveFields(saved.filter((field) => field.node.isConnected));
+    }
+    const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
-    if (typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source)) {
+    const replayedTextChange =
+      typeof props.onTextChange === 'function' && /\bonTextChange\b/.test(file.source) && /\$props\s*\(/.test(file.source);
+    if (replayedTextChange) {
       (props.onTextChange as (v: string) => void)(textAfterEdit);
     }
     flushSync();
+    const editedView = viewSnapshot(target);
+    const landedEdit = fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
+    const editApplied = (droveBound || droveLive) && landedEdit;
+    const fieldsDuringEdit = liveEditFields(target).length;
+    if (!committedLive && !form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+      counts.edit = (counts.edit ?? 0) + 1;
+      flushSync();
+      await yieldRuntime(flushSync);
+    }
     const midEdit = viewSnapshot(target);
-    const editLanded = midEdit !== beforeEdit || fieldShows(target, textAfterEdit);
+    const renderedMid = renderedCellText(target);
+    const midPieces = renderedPieces(target);
+    const typed = fieldShows(target, textAfterEdit) || midEdit.includes(textAfterEdit);
+    const fieldsCleared = liveEditFields(target).length === 0;
+    const viewChanged = midEdit !== beforeEdit;
+    const editLanded =
+      typed ||
+      (editApplied && fieldsCleared && viewChanged) ||
+      (!droveBind && fieldsBeforeEdit.length === 0 && fieldsDuringEdit === 0 && fieldsCleared && viewChanged);
     resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {
@@ -1021,15 +1243,27 @@ async function confirmStaleAsyncWrite(
       flushSync();
     }
     const after = viewSnapshot(target);
+    const renderedAfter = renderedCellText(target);
+    const afterPieces = renderedPieces(target);
     unmount(instance as never);
     flushSync();
     const asyncSeen = intercepts.fetchCalls > 0 || /\b(?:setTimeout|Promise)\b/.test(file.source);
+    const pieceClobber = renderedPieceClobber(paintedPieces, midPieces, afterPieces, textAfterEdit);
+    const renderedClobber =
+      renderedMid.includes(textAfterEdit) && !renderedAfter.includes(textAfterEdit) && renderedAfter !== renderedMid;
+    const lostCellPieces = paintedCellPieces.filter(
+      (piece) => piece.length > 1 && !renderedMid.includes(piece)
+    );
+    const cellDisplayReplaced = lostCellPieces.length > 0 && renderedMid.includes(textAfterEdit);
     const clobbered =
       asyncSeen &&
       editLanded &&
-      after !== midEdit &&
-      !fieldShowsValue(after, textAfterEdit) &&
-      (droveBind ? !after.includes(textAfterEdit) : true);
+      (droveLive
+        ? pieceClobber || (cellDisplayReplaced && renderedClobber)
+        : renderedClobber ||
+          (after !== midEdit &&
+            !fieldShowsValue(after, textAfterEdit) &&
+            (droveBind ? !after.includes(textAfterEdit) : true)));
     if (clobbered) {
       return {
         verdict: 'CONFIRMED_BUG',
@@ -1037,10 +1271,20 @@ async function confirmStaleAsyncWrite(
       };
     }
     if (intercepts.fetchCalls > 0 && editLanded && after === midEdit) {
+      if (!droveBound && liveSkip + 1 < liveCount) {
+        intercepts.restore();
+        target.remove();
+        return confirmStaleAsyncWrite(repo, file, finding, liveSkip + 1);
+      }
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
         evidence: `runtime: ${file.file}:${finding.line} late async write respected the edit gate`
       };
+    }
+    if (!droveBound && liveSkip + 1 < liveCount) {
+      intercepts.restore();
+      target.remove();
+      return confirmStaleAsyncWrite(repo, file, finding, liveSkip + 1);
     }
     void textBefore;
     return {
@@ -1090,15 +1334,6 @@ export async function confirmEffectAsync(
       evidence: `runtime: could not remount ${file.file}: ${experiment.error ?? 'unknown error'}`
     };
   }
-    if (
-    control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
-    !/\b(?:XMLHttpRequest|Promise)\b/.test(relatedSource(file))
-  ) {
-    return {
-      verdict: 'FALSE_POSITIVE_RULED_OUT',
-      evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`
-    };
-  }
   const tracksLeaked = experiment.streamDelivered && experiment.stopCalls === 0;
   const callbackRan = experiment.callbacksAfterUnmount > 0;
   const mutated = experiment.htmlAfter !== experiment.htmlBefore;
@@ -1115,6 +1350,15 @@ export async function confirmEffectAsync(
     return {
       verdict: 'CONFIRMED_BUG',
       evidence: `runtime: ${file.file}:${finding.line} async ${label} continued after unmount (stopCalls=${experiment.stopCalls}, streamDelivered=${experiment.streamDelivered}, callbacksAfterUnmount=${experiment.callbacksAfterUnmount}, lateWrite=${lateWrite}, controlStopCalls=${control.stopCalls})`
+    };
+  }
+  if (
+    control.gumCalls + control.fetchCalls + experiment.gumCalls + experiment.fetchCalls === 0 &&
+    !/\b(?:XMLHttpRequest|Promise)\b/.test(relatedSource(file))
+  ) {
+    return {
+      verdict: 'FALSE_POSITIVE_RULED_OUT',
+      evidence: `runtime: ${file.file} mounted with no interceptable getUserMedia/fetch and no post-unmount mutation under harness`
     };
   }
   if (experiment.streamDelivered && experiment.stopCalls >= 1 && control.stopCalls >= 1) {
@@ -1396,7 +1640,7 @@ export function onMount(fn) {
     const mod = (await import(observedHref)) as { default: unknown };
     const instance = mount(mod.default as never, { target });
     flushSync();
-    const deadline = Date.now() + 250;
+    const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
       await Promise.resolve();
       await Promise.resolve();
@@ -2041,6 +2285,33 @@ function observedHostText(
 
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+}
+
+function defaultFetchJson(): unknown[] {
+  const content = [{ text: 'fromFetch' }];
+  return new Proxy([] as unknown[], {
+    get(target, prop, receiver) {
+      if (prop === 'content') return content;
+      return Reflect.get(target, prop, receiver);
+    },
+    has(target, prop) {
+      if (prop === 'content') return true;
+      return Reflect.has(target, prop);
+    }
+  });
+}
+
+function defaultFetchResponse(): Response {
+  const res = new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  Object.defineProperty(res, 'json', {
+    configurable: true,
+    value: async () => defaultFetchJson()
+  });
+  Object.defineProperty(res, 'clone', {
+    configurable: true,
+    value: () => defaultFetchResponse()
+  });
+  return res;
 }
 
 const TIMEOUT = Symbol('timeout');

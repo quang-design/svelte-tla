@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -259,7 +259,7 @@ describe('field-trial blockers', () => {
       'src/DelayedCleanup.svelte': `<script>
   import { onMount } from 'svelte';
   onMount(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 400));
     return () => {};
   });
 </script>
@@ -1588,5 +1588,325 @@ export const user = writable({ id: 'u1', name: 'n' });
       message: 'onMount starts async work that can finish after teardown (noLateAfterDestroy)'
     });
     expect(result.evidence ?? '').not.toMatch(/LinkPreview|could not mount/);
+  });
+
+  it('resolves a non-allowlisted app package that starts requestAnimationFrame', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'frame-loop-app',
+        type: 'module',
+        dependencies: { 'frame-loop': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/frame-loop/package.json': JSON.stringify({
+        name: 'frame-loop',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/frame-loop/index.js': `export function start(el) {
+  let live = true;
+  let frame = 0;
+  const tick = () => {
+    if (!live) return;
+    el.setAttribute('data-frame-loop', '1');
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+  return () => { live = false; cancelAnimationFrame(frame); };
+}
+`,
+      'src/playback.ts': `import type { Attachment } from 'svelte/attachments';
+import { start } from 'frame-loop';
+export function createPlayback() {
+  let ticks = 0;
+  const attach: Attachment<HTMLElement> = (el) => {
+    start(el);
+    setTimeout(() => {
+      ticks += 1;
+      el.setAttribute('data-ticks', String(ticks));
+    }, 10000);
+  };
+  return { attach };
+}
+`,
+      'src/Card.svelte': `<script>
+  import { createPlayback } from './playback.ts';
+  const playback = createPlayback();
+</script>
+<div {@attach playback.attach}></div>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain(join(root, 'node_modules/frame-loop'));
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('resolves nested app package imports from the installed file', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'raf-kit-app',
+        type: 'module',
+        dependencies: { 'raf-kit': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/raf-kit/package.json': JSON.stringify({
+        name: 'raf-kit',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/raf-kit/index.js': `export { start } from './child.js';\n`,
+      'node_modules/raf-kit/child.js': `export function start(el) {
+  let live = true;
+  let frame = 0;
+  const tick = () => {
+    if (!live) return;
+    el.setAttribute('data-raf-kit', '1');
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
+  return () => { live = false; cancelAnimationFrame(frame); };
+}
+`,
+      'src/playback.ts': `import type { Attachment } from 'svelte/attachments';
+import { start } from 'raf-kit';
+export function createPlayback() {
+  let ticks = 0;
+  const attach: Attachment<HTMLElement> = (el) => {
+    start(el);
+    setTimeout(() => {
+      ticks += 1;
+      el.setAttribute('data-ticks', String(ticks));
+    }, 10000);
+  };
+  return { attach };
+}
+`,
+      'src/Card.svelte': `<script>
+  import { createPlayback } from './playback.ts';
+  const playback = createPlayback();
+</script>
+<div {@attach playback.attach}></div>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/playback.ts'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain(join(root, 'node_modules/raf-kit'));
+    expect(readFileSync(join(root, 'node_modules/raf-kit/index.js'), 'utf8')).toMatch(/from ['"]\.\/child\.js['"]/);
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'attach-async-no-cancel');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('stubs installed @lucide/svelte icon entrypoints', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'lucide-app',
+        type: 'module',
+        dependencies: { '@lucide/svelte': '1.81.0', svelte: '5.59.2' }
+      }),
+      'node_modules/@lucide/svelte/package.json': JSON.stringify({
+        name: '@lucide/svelte',
+        type: 'module',
+        exports: {
+          './icons/*': {
+            svelte: './dist/icons/*.js',
+            default: './dist/icons/*.js'
+          }
+        }
+      }),
+      'node_modules/@lucide/svelte/dist/icons/mail.js': `export { default } from "./mail.svelte";\n`,
+      'node_modules/@lucide/svelte/dist/icons/mail.svelte': `<svg></svg>\n`,
+      'src/Mail.svelte': `<script>
+  import MailIcon from '@lucide/svelte/icons/mail';
+  let email = $state('');
+  async function save() {
+    const res = await fetch('/save');
+    const data = await res.json();
+    email = data.content?.[0]?.text ?? email;
+  }
+</script>
+<form>
+  <MailIcon />
+  <input bind:value={email} />
+  <button type="button" onclick={save}>Save</button>
+</form>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Mail.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain('node_modules/@lucide/svelte');
+    const { findings } = await verifyRepo(root);
+    expect(findings.some((finding) => (finding.evidence ?? '').includes('MailIcon is not a function'))).toBe(false);
+    expect(findings.some((finding) => finding.verdict === 'CONFIRMED_BUG')).toBe(true);
+  }, 60_000);
+
+  it('stubs installed @codemirror packages instead of resolving file URLs', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'codemirror-app',
+        type: 'module',
+        dependencies: { '@codemirror/language-data': '6.5.1', svelte: '5.59.2' }
+      }),
+      'node_modules/@codemirror/language-data/package.json': JSON.stringify({
+        name: '@codemirror/language-data',
+        type: 'module',
+        main: 'index.js',
+        exports: './index.js'
+      }),
+      'node_modules/@codemirror/language-data/index.js': `export const languages = [];\n`,
+      'src/Editor.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { languages } from '@codemirror/language-data';
+  onMount(async () => {
+    await Promise.resolve(languages);
+    return () => {};
+  });
+</script>
+<p>ok</p>
+`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/Editor.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain('node_modules/@codemirror/language-data');
+    const { findings } = await verifyRepo(root);
+    const hits = findings.filter((finding) => finding.hazard === 'async-onmount-cleanup');
+    expect(hits[0]?.verdict).toBe('CONFIRMED_BUG');
+  }, 60_000);
+
+  it('resolves the import entry when a package also ships a require build', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'dual-i18n-app',
+        type: 'module',
+        dependencies: { 'dual-i18n': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/dual-i18n/package.json': JSON.stringify({
+        name: 'dual-i18n',
+        type: 'module',
+        main: './index.cjs',
+        module: './index.js',
+        exports: {
+          '.': {
+            require: './index.cjs',
+            import: './index.js'
+          }
+        }
+      }),
+      'node_modules/dual-i18n/index.cjs': `module.exports = { default: { default: class {} } };\n`,
+      'node_modules/dual-i18n/index.js': `export default class DualI18n {
+  constructor() {
+    this.ok = true;
+  }
+}
+`,
+      'src/App.svelte': `<script>
+  import DualI18n from 'dual-i18n';
+  const i18n = new DualI18n();
+</script>
+<p>{i18n.ok ? 'ready' : 'no'}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).toContain(join(root, 'node_modules/dual-i18n/index.js'));
+    expect(emitted).not.toContain('index.cjs');
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('ready');
+    unmount(instance);
+    target.remove();
+  });
+
+  it('strips an installed .mts package before mount', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'mts-app',
+        type: 'module',
+        dependencies: { 'mts-ui': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/mts-ui/package.json': JSON.stringify({
+        name: 'mts-ui',
+        type: 'module',
+        exports: { '.': './index.mts' }
+      }),
+      'node_modules/mts-ui/index.mts': `export function label(): string {
+  return 'mts-ok';
+}
+`,
+      'src/App.svelte': `<script>
+  import { label } from 'mts-ui';
+</script>
+<p>{label()}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('mts-ok');
+    unmount(instance);
+    target.remove();
+  });
+
+  it('rewrites $app imports from an installed TypeScript package', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'kit-ui-app',
+        type: 'module',
+        dependencies: { 'kit-ui': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/kit-ui/package.json': JSON.stringify({
+        name: 'kit-ui',
+        type: 'module',
+        exports: { '.': './index.ts' }
+      }),
+      'node_modules/kit-ui/index.ts': `import { page } from '$app/state';
+export function path() {
+  return page.url.pathname;
+}
+`,
+      'src/App.svelte': `<script>
+  import { onMount } from 'svelte';
+  import { path } from 'kit-ui';
+  let href = $state('');
+  onMount(() => {
+    href = path();
+  });
+</script>
+<p>{href}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const emitted = readFileSync(fileURLToPath(href), 'utf8');
+    expect(emitted).not.toContain(join(root, 'node_modules/kit-ui/index.ts'));
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('/');
+    unmount(instance);
+    target.remove();
   });
 });

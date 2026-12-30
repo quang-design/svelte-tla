@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'acorn';
 import { compile, compileModule } from 'svelte/compiler';
 import { repoRoot, resolvePackageFile } from '../models.ts';
@@ -256,12 +256,15 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
   const emitted = new Map<string, string>();
   const require = createRequire(join(repoRoot(), 'package.json'));
+  const appRequire = existsSync(join(checkout, 'package.json'))
+    ? createRequire(join(checkout, 'package.json'))
+    : undefined;
   const packages = new Map<string, string>();
   walkPackages(checkout, packages);
   const aliasCache = new Map<string, AliasRule[]>();
   const proxyHrefs = new Set<string>();
 
-  function installedHref(specifier: string): string | undefined {
+  function toolHref(specifier: string): string | undefined {
     try {
       return pathToFileURL(require.resolve(specifier)).href;
     } catch {
@@ -271,6 +274,104 @@ export function createCompiler(checkout: string, options: CompilerOptions = {}):
         return undefined;
       }
     }
+  }
+
+  function pinnedRuntime(specifier: string): boolean {
+    return (
+      specifier === 'svelte' ||
+      specifier.startsWith('svelte/') ||
+      specifier === '@sveltejs/kit' ||
+      specifier.startsWith('@sveltejs/kit/')
+    );
+  }
+
+  function stubbedAppPackage(specifier: string): boolean {
+    if (specifier === 'cn' || specifier.endsWith('.css')) return true;
+    if (specifier.includes('$types') || specifier.startsWith('@atproto/')) return true;
+    if (specifier.startsWith('$app/') || specifier.startsWith('$env/')) return true;
+    const names = [
+      '@lucide/svelte',
+      'lucide-svelte',
+      'phosphor-svelte',
+      'clsx',
+      'tailwind-merge',
+      'tailwind-variants',
+      'svelte-sonner',
+      'mode-watcher',
+      'embla-carousel-svelte',
+      'bits-ui',
+      'shiki',
+      'svelte-toolbelt',
+      '@svecodocs/kit',
+      'esm-env',
+      'runed',
+      'three',
+      '@floating-ui/dom',
+      '@floating-ui/core',
+      'tabbable',
+      '@internationalized/date',
+      'dequal',
+      'lz-string',
+      'zod',
+      '@codemirror',
+      'codemirror',
+      '@lezer',
+      'codemirror-lang-hcl',
+      'codemirror-lang-elixir'
+    ];
+    return names.some((name) => specifier === name || specifier.startsWith(name + '/'));
+  }
+
+  function installedPath(specifier: string, fromFile = checkout): string | undefined {
+    if (stubbedAppPackage(specifier)) return undefined;
+    try {
+      const fromTool = require.resolve(specifier);
+      if (isFile(fromTool)) return fromTool;
+    } catch {
+      try {
+        const href = import.meta.resolve(specifier);
+        if (href.startsWith('file:')) {
+          const resolved = fileURLToPath(href);
+          if (isFile(resolved)) return resolved;
+        }
+      } catch {
+      }
+    }
+    if (pinnedRuntime(specifier)) return undefined;
+    const roots = [dirname(fromFile), checkout];
+    for (const root of roots) {
+      try {
+        const resolved = Bun.resolveSync(specifier, root);
+        if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
+        if (isFile(resolved)) return resolved;
+      } catch {
+      }
+    }
+    if (!appRequire) return undefined;
+    try {
+      const resolved = appRequire.resolve(specifier);
+      if (resolved.endsWith('.svelte') || resolved.includes('.svelte.')) return undefined;
+      if (!isFile(resolved)) return undefined;
+      return resolved;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function installedNeedsEmit(absPath: string): boolean {
+    if (absPath.endsWith('.ts') || absPath.endsWith('.mts') || absPath.endsWith('.cts')) return true;
+    if (!absPath.endsWith('.js') && !absPath.endsWith('.mjs')) return false;
+    try {
+      return /['"]\$(?:app|env|lib)\//.test(readFileSync(absPath, 'utf8'));
+    } catch {
+      return false;
+    }
+  }
+
+  function installedHref(specifier: string, fromFile = checkout): string | undefined {
+    const resolved = installedPath(specifier, fromFile);
+    if (!resolved || installedNeedsEmit(resolved)) return undefined;
+    return pathToFileURL(resolved).href;
   }
 
   function writeOut(name: string, source: string): string {
@@ -1095,6 +1196,7 @@ export default z;
       const base = bare.startsWith('/') ? bare : join(dirname(fromFile), bare);
       const found = resolveFile(base);
       if (isAsset) return emitAssetModule(found, query, `${fromFile}:${specifier}`);
+      if (bare.endsWith('.css') || found?.endsWith('.css')) return stubHref(bare, statement);
       if (!found) throw new Error(`missing relative import ${specifier} from ${fromFile}`);
       return emit(found, generate);
     }
@@ -1112,9 +1214,11 @@ export default z;
     }
     const workspace = resolveWorkspace(specifier);
     if (workspace) return emit(workspace, generate);
-    if (specifier.startsWith('$app/') || specifier.startsWith('$env/')) return stubHref(specifier, statement);
-    const installed = installedHref(specifier);
-    if (installed) return installed;
+    if (specifier.startsWith('$app/') || specifier.startsWith('$env/') || stubbedAppPackage(specifier)) {
+      return stubHref(specifier, statement);
+    }
+    const installed = installedPath(specifier, fromFile);
+    if (installed) return installedNeedsEmit(installed) ? emit(installed, generate) : pathToFileURL(installed).href;
     return stubHref(specifier, statement);
   }
 
@@ -1154,7 +1258,7 @@ export default z;
           generate,
           dev: false
         }).js.code;
-      } else if (absPath.endsWith('.ts')) {
+      } else if (absPath.endsWith('.ts') || absPath.endsWith('.mts') || absPath.endsWith('.cts')) {
         js = stripTs(source);
       }
       const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));
