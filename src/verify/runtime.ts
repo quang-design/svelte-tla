@@ -846,10 +846,10 @@ function renderedCellText(target: HTMLElement): string {
   return clone.textContent ?? '';
 }
 
-function renderedPieces(target: HTMLElement): string[] {
+function renderedPieces(target: HTMLElement, skipButtons = true): string[] {
   const pieces: string[] = [];
   const walk = (node: Node) => {
-    if (node instanceof HTMLElement && node.matches('input, textarea, button, [contenteditable]')) return;
+    if (node instanceof HTMLElement && node.matches(skipButtons ? 'input, textarea, button, [contenteditable]' : 'input, textarea, [contenteditable]')) return;
     if (node.nodeType === Node.TEXT_NODE) {
       const text = (node.textContent ?? '').trim();
       if (text) pieces.push(text);
@@ -929,6 +929,58 @@ function fieldBinds(file: ParsedFile): Array<string | undefined> {
     names.push(bindName(node));
   });
   return names;
+}
+
+function visitExpr(value: unknown, visit: (node: AstNode) => void): void {
+  if (Array.isArray(value)) {
+    for (const item of value) visitExpr(item, visit);
+    return;
+  }
+  const node = asNode(value);
+  if (!node) return;
+  visit(node);
+  for (const child of Object.values(node)) visitExpr(child, visit);
+}
+
+function expressionWrites(value: unknown, cell: string): boolean {
+  let wrote = false;
+  visitExpr(value, (node) => {
+    if (node.type === 'AssignmentExpression' && identName(asNode(node.left)) === cell) wrote = true;
+  });
+  return wrote;
+}
+
+function fieldWritesCell(node: AstNode, file: ParsedFile, cell: string): boolean {
+  const bound = bindName(node);
+  if (bound === cell) return true;
+  if (bound && new RegExp(`\\b${cell}\\s*=\\s*${bound}\\b`).test(file.source)) return true;
+  const attrs = Array.isArray(node.attributes) ? node.attributes : [];
+  for (const item of attrs) {
+    const attr = asNode(item);
+    if (!attr) continue;
+    if (attr.type === 'BindDirective' && identName(asNode(attr.expression)) === cell) return true;
+    if (attr.type !== 'Attribute') continue;
+    const value = attr.value;
+    if (attr.name === 'value' || attr.name === 'textContent') {
+      const expression = asNode(value)?.type === 'ExpressionTag' ? asNode(asNode(value)?.expression) : undefined;
+      if (identName(expression) === cell) return true;
+    }
+    if (expressionWrites(value, cell)) return true;
+  }
+  return false;
+}
+
+function cellEditorMask(file: ParsedFile, cell: string | undefined): boolean[] | undefined {
+  if (!cell) return undefined;
+  const template = asNode(file.template);
+  if (!template) return undefined;
+  const mask: boolean[] = [];
+  walkAst(template, (node) => {
+    if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
+    if (!astEditField(node)) return;
+    mask.push(fieldWritesCell(node, file, cell));
+  });
+  return mask;
 }
 
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
@@ -1088,11 +1140,13 @@ async function confirmStaleAsyncWrite(
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
     const paintedPieces = renderedPieces(target);
+    const paintedCellPieces = renderedPieces(target, false);
     const fieldsBeforeEdit = liveEditFields(target);
     if (!form) editBtn?.click();
     flushSync();
     await yieldRuntime(flushSync);
     const cell = cellFromFinding(finding);
+    const editors = cellEditorMask(file, cell);
     const droveBound = driveBoundEdit(
       target,
       textAfterEdit,
@@ -1117,7 +1171,12 @@ async function confirmStaleAsyncWrite(
         }
         flushSync();
         await yieldRuntime(flushSync);
-        const candidates = liveEditCandidates(target, fieldsBeforeEdit);
+        const mounted = liveEditFields(target);
+        const opened = liveEditCandidates(target, fieldsBeforeEdit);
+        const candidates =
+          editors && editors.length === mounted.length && editors.some(Boolean)
+            ? opened.filter((node) => editors[mounted.indexOf(node)])
+            : opened;
         liveCount = Math.max(liveCount, candidates.length);
         if (index >= candidates.length) break;
         const liveCandidate = candidates[index];
@@ -1192,11 +1251,15 @@ async function confirmStaleAsyncWrite(
     const pieceClobber = renderedPieceClobber(paintedPieces, midPieces, afterPieces, textAfterEdit);
     const renderedClobber =
       renderedMid.includes(textAfterEdit) && !renderedAfter.includes(textAfterEdit) && renderedAfter !== renderedMid;
+    const lostCellPieces = paintedCellPieces.filter(
+      (piece) => piece.length > 1 && !renderedMid.includes(piece)
+    );
+    const cellDisplayReplaced = lostCellPieces.length > 0 && renderedMid.includes(textAfterEdit);
     const clobbered =
       asyncSeen &&
       editLanded &&
       (droveLive
-        ? pieceClobber
+        ? pieceClobber || (cellDisplayReplaced && renderedClobber)
         : renderedClobber ||
           (after !== midEdit &&
             !fieldShowsValue(after, textAfterEdit) &&
