@@ -516,7 +516,23 @@ function popRejectionSwallow(): void {
   }
 }
 
-function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<string, number>): TimerControls {
+function timerOwnedByFile(stack: string, file: string): boolean {
+  const base = file.slice(file.lastIndexOf('/') + 1);
+  for (const line of stack.split('\n')) {
+    if (line.includes('/src/verify/runtime.ts') || line.includes('/node_modules/')) continue;
+    if (!line.includes('.svelte') && !line.includes('svelte-tla-eval/')) continue;
+    if (line.includes('.svelte')) return line.includes(base);
+    const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/')).split('/').pop() ?? '' : '';
+    return stack.includes(base) || (folder !== '' && line.includes(folder));
+  }
+  return false;
+}
+
+function installTimerIntercepts(
+  unmounted: { value: boolean },
+  counts: Record<string, number>,
+  file: string
+): TimerControls {
   const originalTimeout = globalThis.setTimeout.bind(globalThis);
   const originalInterval = globalThis.setInterval.bind(globalThis);
   const originalClearTimeout = globalThis.clearTimeout.bind(globalThis);
@@ -532,16 +548,18 @@ function installTimerIntercepts(unmounted: { value: boolean }, counts: Record<st
   const trackedRafs = new Set<number>();
   const ownedBeforeUnmount = new WeakSet<object>();
   const ownedTimerIds = new Set<ReturnType<typeof setTimeout> | number>();
+  const ownedStacks = new WeakMap<object, string>();
   let drainingPreUnmountWork = false;
   let tearingDown = false;
   const noteOwned = (id: ReturnType<typeof setTimeout> | number, token: object) => {
     if ((!unmounted.value && !tearingDown) || drainingPreUnmountWork) {
       ownedBeforeUnmount.add(token);
       ownedTimerIds.add(id);
+      ownedStacks.set(token, new Error().stack ?? '');
     }
   };
   const countIfOwned = (token: object) => {
-    if (unmounted.value && ownedBeforeUnmount.has(token)) {
+    if (unmounted.value && ownedBeforeUnmount.has(token) && timerOwnedByFile(ownedStacks.get(token) ?? '', file)) {
       counts.afterUnmount = (counts.afterUnmount ?? 0) + 1;
     }
   };
@@ -684,7 +702,7 @@ async function runAsyncPass(repo: string, file: ParsedFile, resolveBeforeUnmount
     /\b(?:setTimeout|setInterval|requestAnimationFrame|queueMicrotask)\s*\(/.test(source) ||
     /\bIntersectionObserver\b/.test(source);
   const restoreObserver = /\bIntersectionObserver\b/.test(source) ? installIntersectingObserver() : () => {};
-  const restoreTimers: TimerControls = installTimerIntercepts(unmounted, counts);
+  const restoreTimers: TimerControls = installTimerIntercepts(unmounted, counts, file.file);
   await loadSvelte();
   if (document.body) {
     for (const key of Object.keys(document.body.dataset)) delete document.body.dataset[key];

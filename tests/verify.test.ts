@@ -4092,6 +4092,44 @@ export async function load({ fetch }) {
     expect(confirmed[0]?.evidence ?? '').toMatch(/late async write overwrote an in-flight user edit/);
   });
 
+  it('does not confirm a parent onMount from a child editor timer', async () => {
+    const root = fixture({
+      'src/Editor.svelte': `<script>
+  import { onDestroy } from 'svelte';
+  let destroyed = false;
+  setTimeout(() => {
+    if (destroyed) return;
+  }, 0);
+  onDestroy(() => {
+    destroyed = true;
+  });
+</script>
+<p>editor</p>`,
+      'src/Page.svelte': `<script>
+  import { onDestroy, onMount } from 'svelte';
+  import Editor from './Editor.svelte';
+  onMount(() => {});
+  onDestroy(() => {});
+</script>
+<Editor />`
+    });
+    const files = discoverRepo(root);
+    const confirmed = await confirmFindings(root, files, [
+      {
+        file: 'src/Page.svelte',
+        line: 4,
+        hazard: 'onmount-async-no-cancel',
+        contract: 'noLateAfterDestroy',
+        verdict: 'NEEDS_RUNTIME_CHECK',
+        message: 'onmount starts async work that can finish after teardown (noLateAfterDestroy)',
+        engine: 'tla-ts',
+        trace: [{ action: 'onMount', state: {} }]
+      }
+    ]);
+    expect(confirmed[0]?.verdict).not.toBe('CONFIRMED_BUG');
+    expect(confirmed[0]?.evidence ?? '').not.toMatch(/callbacksAfterUnmount=[1-9]/);
+  });
+
   it('confirms a draft editor after Done discards a wrong earlier field', async () => {
     const root = fixture({
       'src/Page.svelte': `<script>
