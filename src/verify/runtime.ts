@@ -893,13 +893,19 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
   );
 }
 
-function driveLiveEdit(target: HTMLElement, value: string, contentEditableOnly = false): boolean {
+function liveFieldsBelongToOtherCells(file: ParsedFile, target: HTMLElement, cell: string | undefined): boolean {
+  if (!cell) return false;
   const fields = liveEditFields(target);
-  const editable = contentEditableOnly
-    ? fields.find((node) => node.hasAttribute('contenteditable'))
-    : (fields.find((node) => node.hasAttribute('contenteditable')) ??
-      fields.find((node) => node instanceof HTMLTextAreaElement) ??
-      fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit'));
+  const binds = fieldBinds(file);
+  return fields.length > 0 && binds.length === fields.length && !binds.includes(cell);
+}
+
+function driveLiveEdit(target: HTMLElement, value: string): boolean {
+  const fields = liveEditFields(target);
+  const editable =
+    fields.find((node) => node.hasAttribute('contenteditable')) ??
+    fields.find((node) => node instanceof HTMLTextAreaElement) ??
+    fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
   if (!editable) return false;
   if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
     editable.value = value;
@@ -1014,7 +1020,10 @@ async function confirmStaleAsyncWrite(
       file,
       cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)
     );
-    const droveLive = droveBound ? false : driveLiveEdit(target, textAfterEdit, Boolean(cell));
+    const droveLive =
+      droveBound || liveFieldsBelongToOtherCells(file, target, cell)
+        ? false
+        : driveLiveEdit(target, textAfterEdit);
     const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
     const replayedTextChange =
@@ -1025,7 +1034,7 @@ async function confirmStaleAsyncWrite(
     flushSync();
     const editedView = viewSnapshot(target);
     const landedEdit = fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
-    const editApplied = ((droveBound || droveLive) && landedEdit) || replayedTextChange;
+    const editApplied = (droveBound || droveLive) && landedEdit;
     const fieldsDuringEdit = liveEditFields(target).length;
     if (!form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
       counts.edit = (counts.edit ?? 0) + 1;
