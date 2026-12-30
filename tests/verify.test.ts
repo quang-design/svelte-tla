@@ -3502,6 +3502,8 @@ export async function load({ fetch }) {
       if (!(res instanceof Response)) throw new Error('fetch result was not a Response');
       const buf = await res.clone().arrayBuffer();
       if (!(buf instanceof ArrayBuffer)) throw new Error('arrayBuffer failed');
+      const cloned = await res.clone().json();
+      if (cloned.content?.[0]?.text !== 'fromFetch') throw new Error('clone lost content');
       const data = await res.json();
       node.textContent = data.content[0].text;
     });

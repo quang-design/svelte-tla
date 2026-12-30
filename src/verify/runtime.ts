@@ -893,19 +893,21 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
   );
 }
 
-function liveFieldsBelongToOtherCells(file: ParsedFile, target: HTMLElement, cell: string | undefined): boolean {
-  if (!cell) return false;
+function driveLiveEdit(target: HTMLElement, value: string, file?: ParsedFile, cell?: string): boolean {
   const fields = liveEditFields(target);
-  const binds = fieldBinds(file);
-  return fields.length > 0 && binds.length === fields.length && !binds.includes(cell);
-}
-
-function driveLiveEdit(target: HTMLElement, value: string): boolean {
-  const fields = liveEditFields(target);
+  const binds = file ? fieldBinds(file) : [];
+  const ranked = fields.map((node, index) => ({
+    node,
+    bind: index < binds.length ? binds[index] : undefined
+  }));
+  const usable = ranked.filter((item) => !cell || !item.bind || item.bind === cell);
   const editable =
-    fields.find((node) => node.hasAttribute('contenteditable')) ??
-    fields.find((node) => node instanceof HTMLTextAreaElement) ??
-    fields.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
+    usable.find((item) => item.node.hasAttribute('contenteditable'))?.node ??
+    usable.find((item) => item.node instanceof HTMLTextAreaElement)?.node ??
+    usable.find(
+      (item) =>
+        item.node instanceof HTMLInputElement && item.node.type !== 'hidden' && item.node.type !== 'submit'
+    )?.node;
   if (!editable) return false;
   if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
     editable.value = value;
@@ -1020,10 +1022,7 @@ async function confirmStaleAsyncWrite(
       file,
       cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)
     );
-    const droveLive =
-      droveBound || liveFieldsBelongToOtherCells(file, target, cell)
-        ? false
-        : driveLiveEdit(target, textAfterEdit);
+    const droveLive = droveBound ? false : driveLiveEdit(target, textAfterEdit, file, cell);
     const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
     const replayedTextChange =
@@ -2097,6 +2096,10 @@ function defaultFetchResponse(): Response {
   Object.defineProperty(res, 'json', {
     configurable: true,
     value: async () => defaultFetchJson()
+  });
+  Object.defineProperty(res, 'clone', {
+    configurable: true,
+    value: () => defaultFetchResponse()
   });
   return res;
 }
