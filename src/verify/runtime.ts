@@ -1046,7 +1046,7 @@ async function confirmStaleAsyncWrite(
     const viewChanged = midEdit !== beforeEdit;
     const editLanded =
       typed || (editApplied && fieldsCleared && viewChanged) || (fieldsDuringEdit === 0 && fieldsCleared && viewChanged);
-    resolveIntercepts(intercepts, { content: [{ text: 'fromFetch' }] });
+    resolveIntercepts(intercepts);
     await yieldTimer(flushSync);
     if (/\bsetTimeout\s*\(/.test(file.source)) {
       await new Promise<void>((resolve) => {
