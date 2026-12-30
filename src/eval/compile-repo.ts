@@ -1258,7 +1258,7 @@ export default z;
           generate,
           dev: false
         }).js.code;
-      } else if (absPath.endsWith('.ts')) {
+      } else if (absPath.endsWith('.ts') || absPath.endsWith('.mts') || absPath.endsWith('.cts')) {
         js = stripTs(source);
       }
       const rewritten = applyDefines(shimImportMetaGlob(rewrite(absPath, js, generate)));

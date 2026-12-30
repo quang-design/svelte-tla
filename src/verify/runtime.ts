@@ -846,8 +846,49 @@ function renderedCellText(target: HTMLElement): string {
   return clone.textContent ?? '';
 }
 
-function cellRendered(target: HTMLElement, value: string): boolean {
-  return renderedCellText(target).includes(value);
+function renderedPieces(target: HTMLElement): string[] {
+  const pieces: string[] = [];
+  const walk = (node: Node) => {
+    if (node instanceof HTMLElement && node.matches('input, textarea, button, [contenteditable]')) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = (node.textContent ?? '').trim();
+      if (text) pieces.push(text);
+      return;
+    }
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(target);
+  return pieces;
+}
+
+function renderedPieceClobber(painted: string[], mid: string[], after: string[], value: string): boolean {
+  if (painted.length !== mid.length || mid.length !== after.length) return false;
+  return mid.some((piece, index) => {
+    const before = painted[index] ?? '';
+    const later = after[index] ?? '';
+    return (
+      before !== '' &&
+      piece.includes(value) &&
+      before !== piece &&
+      later !== '' &&
+      later !== before &&
+      !later.includes(value)
+    );
+  });
+}
+
+function cellRendered(target: HTMLElement, value: string, beforeRendered: string, typed?: HTMLElement): boolean {
+  const now = renderedCellText(target);
+  if (now.includes(value) && !(beforeRendered && now.includes(beforeRendered) && !beforeRendered.includes(value))) {
+    return true;
+  }
+  if (!typed?.hasAttribute('contenteditable') || fieldValue(typed) !== value) return false;
+  let rest = beforeRendered;
+  for (const node of target.querySelectorAll('button')) {
+    const label = node.textContent ?? '';
+    if (label) rest = rest.split(label).join('');
+  }
+  return rest.trim() === '' && now === beforeRendered;
 }
 
 function fieldShowsValue(snapshot: string, value: string): boolean {
@@ -966,14 +1007,15 @@ function clickMatchingButton(target: HTMLElement, pattern: RegExp): boolean {
 async function confirmStaleAsyncWrite(
   repo: string,
   file: ParsedFile | undefined,
-  finding: HazardFinding
+  finding: HazardFinding,
+  liveSkip = 0
 ): Promise<Confirm> {
   if (!file) {
     return { verdict: 'NEEDS_RUNTIME_CHECK', evidence: 'runtime: source file missing for stale async write check' };
   }
   if (!file.abs.endsWith('.svelte')) {
     const importer = importingComponent(discoverRepo(repo), finding, file);
-    if (importer) return confirmStaleAsyncWrite(repo, importer, finding);
+    if (importer) return confirmStaleAsyncWrite(repo, importer, finding, liveSkip);
     return {
       verdict: 'NEEDS_RUNTIME_CHECK',
       evidence: `runtime: ${file.file} is not a component, stale async write was not mounted`
@@ -1045,6 +1087,7 @@ async function confirmStaleAsyncWrite(
     flushSync();
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
+    const paintedPieces = renderedPieces(target);
     const fieldsBeforeEdit = liveEditFields(target);
     if (!form) editBtn?.click();
     flushSync();
@@ -1058,31 +1101,49 @@ async function confirmStaleAsyncWrite(
     );
     let droveLive = false;
     let committedLive = false;
+    let liveCount = 0;
     if (!droveBound) {
       const saved = liveEditFields(target).map((node) => ({ node, value: fieldValue(node) }));
-      const candidateCount = liveEditCandidates(target, fieldsBeforeEdit).length;
-      for (let index = 0; index < candidateCount; index++) {
+      const openedFields = liveEditCandidates(target, fieldsBeforeEdit);
+      const renderedBeforeEdit = renderedCellText(target);
+      liveCount = Math.max(openedFields.length, 1);
+      for (let index = liveSkip; index < liveSkip + 8; index++) {
         restoreLiveFields(saved.filter((field) => field.node.isConnected));
-        if (!form && liveEditCandidates(target, fieldsBeforeEdit).length === 0) editBtn?.click();
+        if (!form && liveEditCandidates(target, fieldsBeforeEdit).length === 0) {
+          const reopen = [...target.querySelectorAll('button')].find((node) =>
+            /edit|start-edit/i.test(node.textContent ?? '')
+          );
+          if (reopen instanceof HTMLElement) reopen.click();
+        }
         flushSync();
         await yieldRuntime(flushSync);
-        const liveCandidate = liveEditCandidates(target, fieldsBeforeEdit)[index];
+        const candidates = liveEditCandidates(target, fieldsBeforeEdit);
+        liveCount = Math.max(liveCount, candidates.length);
+        if (index >= candidates.length) break;
+        const liveCandidate = candidates[index];
         if (!liveCandidate) continue;
+        const renderedBeforeType = renderedCellText(target) || renderedBeforeEdit;
         typeLiveField(liveCandidate, textAfterEdit);
         flushSync();
-        if (cellRendered(target, textAfterEdit)) {
+        const commit = /^(done|save|commit|apply)$/i;
+        if (!form && [...target.querySelectorAll('button')].some((node) => commit.test((node.textContent ?? '').trim()))) {
+          clickMatchingButton(target, commit);
+          flushSync();
+          await yieldRuntime(flushSync);
+        }
+        if (cellRendered(target, textAfterEdit, renderedBeforeType, liveCandidate)) {
           droveLive = true;
           committedLive = true;
           break;
         }
-        if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+        if (index > liveSkip) break;
+        if (!form && openedFields.some((node) => !node.isConnected)) {
+          const reopen = [...target.querySelectorAll('button')].find((node) =>
+            /edit|start-edit/i.test(node.textContent ?? '')
+          );
+          if (reopen instanceof HTMLElement) reopen.click();
           flushSync();
           await yieldRuntime(flushSync);
-          if (cellRendered(target, textAfterEdit)) {
-            droveLive = true;
-            committedLive = true;
-            break;
-          }
         }
       }
       if (!droveLive) restoreLiveFields(saved.filter((field) => field.node.isConnected));
@@ -1105,6 +1166,8 @@ async function confirmStaleAsyncWrite(
       await yieldRuntime(flushSync);
     }
     const midEdit = viewSnapshot(target);
+    const renderedMid = renderedCellText(target);
+    const midPieces = renderedPieces(target);
     const typed = fieldShows(target, textAfterEdit) || midEdit.includes(textAfterEdit);
     const fieldsCleared = liveEditFields(target).length === 0;
     const viewChanged = midEdit !== beforeEdit;
@@ -1121,15 +1184,23 @@ async function confirmStaleAsyncWrite(
       flushSync();
     }
     const after = viewSnapshot(target);
+    const renderedAfter = renderedCellText(target);
+    const afterPieces = renderedPieces(target);
     unmount(instance as never);
     flushSync();
     const asyncSeen = intercepts.fetchCalls > 0 || /\b(?:setTimeout|Promise)\b/.test(file.source);
+    const pieceClobber = renderedPieceClobber(paintedPieces, midPieces, afterPieces, textAfterEdit);
+    const renderedClobber =
+      renderedMid.includes(textAfterEdit) && !renderedAfter.includes(textAfterEdit) && renderedAfter !== renderedMid;
     const clobbered =
       asyncSeen &&
       editLanded &&
-      after !== midEdit &&
-      !fieldShowsValue(after, textAfterEdit) &&
-      (droveBind ? !after.includes(textAfterEdit) : true);
+      (droveLive
+        ? pieceClobber
+        : renderedClobber ||
+          (after !== midEdit &&
+            !fieldShowsValue(after, textAfterEdit) &&
+            (droveBind ? !after.includes(textAfterEdit) : true)));
     if (clobbered) {
       return {
         verdict: 'CONFIRMED_BUG',
@@ -1137,10 +1208,20 @@ async function confirmStaleAsyncWrite(
       };
     }
     if (intercepts.fetchCalls > 0 && editLanded && after === midEdit) {
+      if (!droveBound && liveSkip + 1 < liveCount) {
+        intercepts.restore();
+        target.remove();
+        return confirmStaleAsyncWrite(repo, file, finding, liveSkip + 1);
+      }
       return {
         verdict: 'FALSE_POSITIVE_RULED_OUT',
         evidence: `runtime: ${file.file}:${finding.line} late async write respected the edit gate`
       };
+    }
+    if (!droveBound && liveSkip + 1 < liveCount) {
+      intercepts.restore();
+      target.remove();
+      return confirmStaleAsyncWrite(repo, file, finding, liveSkip + 1);
     }
     void textBefore;
     return {

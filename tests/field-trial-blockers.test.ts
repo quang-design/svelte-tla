@@ -1830,6 +1830,42 @@ export function createPlayback() {
     target.remove();
   });
 
+  it('strips an installed .mts package before mount', async () => {
+    const root = fixture({
+      'package.json': JSON.stringify({
+        name: 'mts-app',
+        type: 'module',
+        dependencies: { 'mts-ui': '1.0.0', svelte: '5.59.2' }
+      }),
+      'node_modules/mts-ui/package.json': JSON.stringify({
+        name: 'mts-ui',
+        type: 'module',
+        exports: { '.': './index.mts' }
+      }),
+      'node_modules/mts-ui/index.mts': `export function label(): string {
+  return 'mts-ok';
+}
+`,
+      'src/App.svelte': `<script>
+  import { label } from 'mts-ui';
+</script>
+<p>{label()}</p>`
+    });
+    const { createCompiler } = await import('../src/eval/compile-repo.ts');
+    const href = createCompiler(root).emit(join(root, 'src/App.svelte'));
+    const { mount, unmount, flushSync } = await import('svelte');
+    const { ensureDom } = await import('../src/harness/runtime.ts');
+    await ensureDom();
+    const mod = (await import(`${href}?t=${Date.now()}`)) as { default: unknown };
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const instance = mount(mod.default as never, { target });
+    flushSync();
+    expect(target.textContent).toContain('mts-ok');
+    unmount(instance);
+    target.remove();
+  });
+
   it('rewrites $app imports from an installed TypeScript package', async () => {
     const root = fixture({
       'package.json': JSON.stringify({
