@@ -840,59 +840,38 @@ function bindName(node: AstNode): string | undefined {
   return undefined;
 }
 
-type EditFieldKind = 'contenteditable' | 'textarea' | 'input';
-
-function astEditFieldKind(node: AstNode): EditFieldKind | undefined {
+function astEditField(node: AstNode): boolean {
   const tag = typeof node.name === 'string' ? node.name : '';
   const attrs = Array.isArray(node.attributes) ? node.attributes : [];
   const contenteditable = attrs.some((item) => {
     const attr = asNode(item);
     return attr?.type === 'Attribute' && attr.name === 'contenteditable';
   });
-  if (contenteditable) return 'contenteditable';
-  if (tag === 'textarea') return 'textarea';
-  if (tag === 'input') return 'input';
-  return undefined;
-}
-
-function astEditFields(file: ParsedFile): Array<{ kind: EditFieldKind; bind: string | undefined }> {
-  const fields: Array<{ kind: EditFieldKind; bind: string | undefined }> = [];
-  const template = asNode(file.template);
-  if (!template) return fields;
-  walkAst(template, (node) => {
-    if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
-    const kind = astEditFieldKind(node);
-    if (!kind) return;
-    fields.push({ kind, bind: bindName(node) });
-  });
-  return fields;
+  return tag === 'input' || tag === 'textarea' || contenteditable;
 }
 
 function fieldBinds(file: ParsedFile): Array<string | undefined> {
-  return astEditFields(file).map((field) => field.bind);
+  const names: Array<string | undefined> = [];
+  const template = asNode(file.template);
+  if (!template) return names;
+  walkAst(template, (node) => {
+    if (node.type !== 'RegularElement' && node.type !== 'SvelteElement') return;
+    if (!astEditField(node)) return;
+    names.push(bindName(node));
+  });
+  return names;
 }
 
-function liveFieldKind(node: HTMLElement): EditFieldKind | undefined {
-  if (node.hasAttribute('contenteditable')) return 'contenteditable';
-  if (node instanceof HTMLTextAreaElement) return 'textarea';
-  if (node instanceof HTMLInputElement) return 'input';
-  return undefined;
-}
-
-function liveFieldBindIfKnown(
-  node: HTMLElement,
-  target: HTMLElement,
-  file: ParsedFile
-): { known: true; bind: string | undefined } | { known: false } {
-  const kind = liveFieldKind(node);
-  if (!kind) return { known: false };
-  const ast = astEditFields(file).filter((field) => field.kind === kind);
-  const live = liveEditFields(target).filter((field) => liveFieldKind(field) === kind);
-  if (ast.length === 0) return { known: true, bind: undefined };
-  if (ast.length === 1 && live.length === 1 && live[0] === node) {
-    return { known: true, bind: ast[0]?.bind };
-  }
-  return { known: false };
+function fileHasChildComponent(file: ParsedFile): boolean {
+  const template = asNode(file.template);
+  if (!template) return false;
+  let found = false;
+  walkAst(template, (node) => {
+    if (node.type === 'Component' || node.type === 'InlineComponent' || node.type === 'SvelteComponent') {
+      found = true;
+    }
+  });
+  return found;
 }
 
 function liveFieldAllowed(
@@ -902,9 +881,14 @@ function liveFieldAllowed(
   cell: string | undefined
 ): boolean {
   if (!cell || !file) return true;
-  const known = liveFieldBindIfKnown(node, target, file);
-  if (!known.known || !known.bind) return true;
-  return known.bind === cell;
+  if (fileHasChildComponent(file)) return true;
+  const fields = liveEditFields(target);
+  const binds = fieldBinds(file);
+  if (fields.length !== binds.length) return true;
+  const index = fields.indexOf(node);
+  if (index < 0) return true;
+  const bind = binds[index];
+  return !bind || bind === cell;
 }
 
 function driveBoundEdit(target: HTMLElement, value: string, file: ParsedFile, cell: string | undefined): boolean {
@@ -939,21 +923,53 @@ function liveEditFields(target: HTMLElement): HTMLElement[] {
   );
 }
 
-function driveLiveEdit(target: HTMLElement, value: string, file?: ParsedFile, cell?: string): boolean {
-  const usable = liveEditFields(target).filter((node) => liveFieldAllowed(node, target, file, cell));
-  const editable =
-    usable.find((node) => node.hasAttribute('contenteditable')) ??
-    usable.find((node) => node instanceof HTMLTextAreaElement) ??
-    usable.find((node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit');
-  if (!editable) return false;
-  if (editable instanceof HTMLInputElement || editable instanceof HTMLTextAreaElement) {
-    editable.value = value;
-    editable.dispatchEvent(new Event('input', { bubbles: true }));
-    editable.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+function liveEditCandidates(
+  target: HTMLElement,
+  file: ParsedFile | undefined,
+  cell: string | undefined,
+  before: HTMLElement[]
+): HTMLElement[] {
+  const live = liveEditFields(target);
+  const appeared = live.filter((node) => !before.includes(node));
+  const source = appeared.length > 0 ? appeared : live;
+  const usable = source.filter((node) => liveFieldAllowed(node, target, file, cell));
+  const ranked = [
+    ...usable.filter((node) => node.hasAttribute('contenteditable')),
+    ...usable.filter((node) => node instanceof HTMLTextAreaElement),
+    ...usable.filter(
+      (node) => node instanceof HTMLInputElement && node.type !== 'hidden' && node.type !== 'submit'
+    )
+  ];
+  return ranked.filter((node, index) => ranked.indexOf(node) === index);
+}
+
+function typeLiveField(node: HTMLElement, value: string): void {
+  if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) {
+    node.value = value;
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
   }
-  editable.textContent = value;
-  editable.dispatchEvent(new Event('input', { bubbles: true }));
+  node.textContent = value;
+  node.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function restoreLiveFields(snapshot: Array<{ node: HTMLElement; value: string }>): void {
+  for (const field of snapshot) {
+    typeLiveField(field.node, field.value);
+  }
+}
+
+function driveLiveEdit(
+  target: HTMLElement,
+  value: string,
+  file?: ParsedFile,
+  cell?: string,
+  before: HTMLElement[] = []
+): boolean {
+  const editable = liveEditCandidates(target, file, cell, before)[0];
+  if (!editable) return false;
+  typeLiveField(editable, value);
   return true;
 }
 
@@ -1049,6 +1065,7 @@ async function confirmStaleAsyncWrite(
     flushSync();
     await yieldRuntime(flushSync);
     const beforeEdit = viewSnapshot(target);
+    const fieldsBeforeEdit = liveEditFields(target);
     if (!form) editBtn?.click();
     flushSync();
     await yieldRuntime(flushSync);
@@ -1059,7 +1076,41 @@ async function confirmStaleAsyncWrite(
       file,
       cell ?? (boundFields.length > 0 ? fieldBinds(file).find(Boolean) : undefined)
     );
-    const droveLive = droveBound ? false : driveLiveEdit(target, textAfterEdit, file, cell);
+    let droveLive = false;
+    let committedLive = false;
+    if (!droveBound) {
+      const candidates = liveEditCandidates(target, file, cell, fieldsBeforeEdit);
+      const saved = liveEditFields(target).map((node) => ({ node, value: fieldValue(node) }));
+      for (const candidate of candidates) {
+        restoreLiveFields(saved.filter((field) => field.node.isConnected));
+        if (!form && !liveEditFields(target).includes(candidate)) editBtn?.click();
+        flushSync();
+        await yieldRuntime(flushSync);
+        const liveCandidate =
+          liveEditFields(target).find((node) => node === candidate) ??
+          liveEditCandidates(target, file, cell, fieldsBeforeEdit)[0];
+        if (!liveCandidate) continue;
+        typeLiveField(liveCandidate, textAfterEdit);
+        flushSync();
+        if (!fieldShows(target, textAfterEdit)) continue;
+        if (!form && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+          flushSync();
+          await yieldRuntime(flushSync);
+        }
+        if ((target.textContent ?? '').includes(textAfterEdit)) {
+          droveLive = true;
+          committedLive = true;
+          break;
+        }
+      }
+      if (!droveLive) {
+        restoreLiveFields(saved.filter((field) => field.node.isConnected));
+        if (!form && liveEditCandidates(target, file, cell, fieldsBeforeEdit).length === 0) editBtn?.click();
+        flushSync();
+        await yieldRuntime(flushSync);
+        droveLive = driveLiveEdit(target, textAfterEdit, file, cell, fieldsBeforeEdit);
+      }
+    }
     const droveBind = droveBound || droveLive;
     if (droveBind) counts.edit = (counts.edit ?? 0) + 1;
     const replayedTextChange =
@@ -1072,7 +1123,7 @@ async function confirmStaleAsyncWrite(
     const landedEdit = fieldShows(target, textAfterEdit) || editedView.includes(textAfterEdit);
     const editApplied = (droveBound || droveLive) && landedEdit;
     const fieldsDuringEdit = liveEditFields(target).length;
-    if (!form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
+    if (!committedLive && !form && editApplied && clickMatchingButton(target, /^(done|save|commit|apply)$/i)) {
       counts.edit = (counts.edit ?? 0) + 1;
       flushSync();
       await yieldRuntime(flushSync);
